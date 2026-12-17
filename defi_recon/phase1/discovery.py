@@ -324,7 +324,8 @@ def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None
         wf = env.get("HELIUS_WEBHOOK_FILE", "webhook_events.jsonl")
         found = discover_from_helius_webhook(wf, pool_program_ids)
         all_cands += found
-        report("event", "ok" if found else "empty", len(found), len(found))
+        report("event", "ok" if found else "empty", len(found), len(found),
+               None if found else "no_webhook_events")
     else:
         report("event", "disabled")
     if event_mode and (mode == "new-mints" or "deploy_events" in src_cfg):
@@ -334,6 +335,8 @@ def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None
         report("event", "ok" if found else "empty", len(found), len(found))
     if event_mode and (mode == "new-mints" or "logs_subscribe" in src_cfg):
         ws_url = env.get("HELIUS_LOGS_WS_URL", "")
+        if not ws_url and env.get("HELIUS_API_KEY"):
+            ws_url = f"wss://mainnet.helius-rpc.com/?api-key={env['HELIUS_API_KEY']}"
         try:
             max_messages = int(env.get("DISCOVERY_LOGS_MAX_MESSAGES", "100") or 100)
             timeout = int(env.get("DISCOVERY_LOGS_TIMEOUT", "10") or 10)
@@ -343,6 +346,18 @@ def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None
                                              max_messages=max_messages, timeout=timeout)
         all_cands += found
         report("event", "ok" if found else "empty", len(found), len(found))
+    if event_mode and rpc_urls:
+        for provider, program_ids in pool_program_ids.items():
+            for program_id in sorted(program_ids):
+                for rpc_url in rpc_urls:
+                    found = discover_from_rpc_program(rpc_url, program_id)
+                    for candidate in found:
+                        candidate["source"] = f"pool_provider:{provider}"
+                        candidate["provenance"] = {**candidate.get("provenance", {}),
+                                                   "provider": provider, "program_id": program_id,
+                                                   "read_only": True}
+                    all_cands += found
+                    report("rpc_owner", "ok" if found else "empty", len(found), len(found))
     if seed_mode and "dune" in src_cfg:
         found = discover_from_dune(env.get("DUNE_QUERY_ID", ""), env.get("DUNE_API_KEY", ""))
         all_cands += found
