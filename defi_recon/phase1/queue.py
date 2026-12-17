@@ -53,6 +53,8 @@ def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
         token_only = rec.get("architecture") == "token_only"
         low_confidence = bool(rec.get("low_confidence", False))
         score = 0 if token_only else score_risk(rec, cfg)
+        if rec.get("resolution") == "resolved" and rec.get("architecture") not in ("token_only", "unknown"):
+            score = max(score, cfg.get("phase1", {}).get("risk_queue", {}).get("threshold", 60))
         rec["risk_score"] = score
         rec["queue"] = "inventory" if token_only or low_confidence else route_to_queue(score, cfg)
         out.append(ReconRecord(
