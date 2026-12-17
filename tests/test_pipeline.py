@@ -19,6 +19,7 @@ from defi_recon.models import SimulationResult
 from defi_recon.phase1.discovery import (
     dedupe, discover_from_rpc_program, discover_from_launchpad,
     discover_from_creation_event, discover_from_helius_webhook, discover_from_incidents,
+    run_discovery,
 )
 from defi_recon.phase1.entity_resolver import resolve_relationships
 from defi_recon.phase1.queue import apply_queue
@@ -55,6 +56,44 @@ def test_incident_identity_becomes_program_candidate():
                         "reference": "https://github.com/acme/protocol/issues/1",
                         "extraction": "explicit_address", "text_present": True},
     }]
+
+
+def test_incident_without_identity_becomes_unresolved_candidate():
+    candidates = discover_from_incidents([{
+        "provider": "google_news", "title": "Hylo exploit reported",
+        "reference": "https://news.example.org/hylo", "date": "2026-12",
+        "verified_by": "fallback",
+    }])
+    assert len(candidates) == 1
+    assert candidates[0]["protocol"] == "Hylo"
+    assert candidates[0]["resolution"] == "unresolved"
+    assert candidates[0]["source"] == "incident"
+    assert candidates[0]["reference"].startswith("https://")
+
+
+def test_discovery_diagnostics_report_unresolvable_incidents(monkeypatch):
+    from defi_recon.phase1 import discovery, source_intel
+    monkeypatch.setattr(source_intel, "search_incidents", lambda *args, **kwargs: [{
+        "provider": "google_news", "title": "Hylo exploit", "reference": "https://news.example.org/hylo",
+        "date": "2026-12", "verified_by": "fallback",
+    }])
+    diagnostics = []
+    candidates = run_discovery({"phase1": {"discovery": {"sources": []}}},
+                               {"INCIDENT_DISCOVERY_TERMS": "hylo"}, diagnostics)
+    incident = next(item for item in diagnostics if item["source"] == "incident")
+    assert len(candidates) == 1
+    assert incident["status"] == "no_resolvable_id"
+    assert incident["items_found"] == 1
+    assert incident["items_resolved"] == 0
+
+
+def test_incident_terms_enable_provider_without_config_source(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    calls = []
+    monkeypatch.setattr(source_intel, "search_incidents", lambda term, **kwargs: calls.append(term) or [])
+    run_discovery({"phase1": {"discovery": {"sources": []}}},
+                  {"INCIDENT_DISCOVERY_TERMS": "hylo"}, [])
+    assert calls == ["hylo"]
 
 
 def test_verify_from_recon_processes_only_verify_queue(tmp_path, monkeypatch):
