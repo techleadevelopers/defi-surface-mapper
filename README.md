@@ -49,6 +49,32 @@ python -m defi_recon.cli storage import --from findings.jsonl --to sqlite
 discover, recon e verify permanecem compatíveis. dry-run evita fork e escritas.
 A migração de storage é explícita e não altera o JSONL de origem.
 
+### Recon aberto para alvos novos
+
+Para investigar protocolos ainda não conhecidos, configure um launchpad ou outro
+program owner no `.env` e mantenha um RPC read-only:
+
+~~~powershell
+LAUNCHPAD_PROGRAM_ID=6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P
+python -m defi_recon.cli discover --out recon_candidates.jsonl
+python -m defi_recon.cli recon --input recon_candidates.jsonl --out recon.jsonl
+~~~
+
+`discover` usa `getProgramAccounts`, preserva `source`, `slot` e provenance, e
+deduplica contas encontradas por múltiplos RPCs. `recon` resolve as contas como
+programa/owner e pool candidato, classifica a arquitetura e aplica a fila:
+
+- `token_only` fica em `inventory` e nunca é enviado a `verify`;
+- `financial`/arquiteturas financeiras atingem `verify` somente quando o score
+  ultrapassa `phase1.risk_queue.threshold`;
+- `unknown` permanece em `inventory` até haver evidência suficiente;
+- somente candidatos na fila `verify` devem ser encaminhados à fase fechada:
+  `python -m defi_recon.cli verify --case <case.json>`.
+
+O fluxo aberto não presume que uma conta de launchpad seja um pool financeiro:
+ownership é evidência de relação, enquanto a função econômica continua sujeita
+à resolução de entidade, source intelligence e detectors da risk surface.
+
 ## Arquitetura e funções
 
 ### Entrada
