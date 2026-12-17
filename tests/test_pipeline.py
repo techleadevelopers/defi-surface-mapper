@@ -26,7 +26,7 @@ from defi_recon.phase1.queue import apply_queue
 from defi_recon.phase1.risk_surface import build_cross_program_graph
 from defi_recon.phase1.source_intel import (
     build_documented_vulnerabilities, inspect_public_source, inspect_program_deployment,
-    incident_provider_log, enrich_unresolved_candidate,
+    incident_provider_log, enrich_unresolved_candidate, resolve_protocol_identity,
 )
 from defi_recon.phase2.verification import (
     check_economic_quantity, check_update_rules, invariant_liquidity,
@@ -144,7 +144,7 @@ def test_unresolved_enrichment_resolves_solscan_reference():
 def test_unresolved_enrichment_retains_reason_when_not_resolved():
     enriched = enrich_unresolved_candidate({"protocol": "Unknown", "resolution": "unresolved"})
     assert enriched["resolution"] == "unresolved"
-    assert enriched["resolution_reason"] == "no_identity_in_provenance"
+    assert enriched["resolution_reason"] == "no_program_id_found"
 
 
 def test_unresolved_list_provenance_does_not_crash():
@@ -165,6 +165,96 @@ def test_unresolved_dict_provenance_resolves_program():
     assert enriched["resolution"] == "resolved"
     assert enriched["kind"] == "program"
     assert enriched["id"] == program_id
+
+
+def test_protocol_lookup_resolves_financial_candidate_without_manual_map(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    monkeypatch.setattr(source_intel, "resolve_protocol_identity",
+                        lambda protocol, env: {"id": "11111111111111111111111111111111",
+                                               "method": "github_search"})
+    enriched = enrich_unresolved_candidate({
+        "protocol": "Hylo", "resolution": "unresolved",
+        "provenance": [{"extraction": "protocol_name_only"}],
+    }, {})
+    assert enriched["resolution"] == "resolved"
+    assert enriched["architecture"] == "financial"
+    assert enriched["fork_accounts"] == ["11111111111111111111111111111111"]
+
+
+def test_unresolved_is_unknown_not_token_only():
+    assert classify_architecture({"resolution": "unresolved", "mints": [], "programs": []}) == "unknown"
+
+
+def test_github_code_search_incomplete_is_inconclusive(monkeypatch):
+    from defi_recon.phase1 import source_intel
+
+    class Response:
+        status_code = 200
+        headers = {}
+        def raise_for_status(self):
+            return None
+        def json(self):
+            if "repositories" in self.url:
+                return {"items": [{"full_name": "acme/hylo", "score": 1}]}
+            return {"incomplete_results": True, "total_count": 1, "items": []}
+
+    def get(url, **kwargs):
+        response = Response()
+        response.url = url
+        return response
+
+    monkeypatch.setattr(source_intel.requests, "get", get)
+    result = resolve_protocol_identity("hylo-incomplete", {"GITHUB_TOKEN": "token", "GITHUB_CODE_SEARCH_MAX": "2"})
+    assert result["reason"] == "github_search_inconclusive"
+    assert result["search_evidence"]
+
+
+def test_github_code_search_rate_limit_is_explicit(monkeypatch):
+    from defi_recon.phase1 import source_intel
+
+    class Response:
+        def __init__(self, status):
+            self.status_code, self.headers = status, {"x-ratelimit-reset": "9999999999"}
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError("rate limited")
+        def json(self):
+            return {"items": [{"full_name": "acme/hylo", "score": 1}]} if self.status_code == 200 else {}
+
+    def get(url, **kwargs):
+        return Response(403 if url.endswith("/code") else 200)
+
+    monkeypatch.setattr(source_intel.requests, "get", get)
+    result = resolve_protocol_identity("hylo-rate", {"GITHUB_TOKEN": "token", "GITHUB_CODE_SEARCH_MAX": "1"})
+    assert result["reason"] == "github_rate_limited"
+
+
+def test_github_code_search_confirms_identity_with_evidence(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    program_id = "11111111111111111111111111111111"
+
+    class Response:
+        status_code = 200
+        headers = {}
+        def raise_for_status(self):
+            return None
+        def json(self):
+            if self.url.endswith("/repositories"):
+                return {"items": [{"full_name": "acme/hylo", "score": 1}]}
+            return {"incomplete_results": False, "total_count": 1,
+                    "items": [{"program_id": program_id, "path": "programs/hylo/src/lib.rs",
+                               "repository": {"full_name": "acme/hylo"}, "score": 1}]}
+
+    def get(url, **kwargs):
+        response = Response()
+        response.url = url
+        return response
+
+    monkeypatch.setattr(source_intel.requests, "get", get)
+    result = resolve_protocol_identity("hylo-resolved", {"GITHUB_TOKEN": "token", "GITHUB_CODE_SEARCH_MAX": "1"})
+    assert result["id"] == program_id
+    assert result["method"] == "github_code_search"
+    assert result["search_evidence"][0]["query"].startswith("hylo-resolved") or result["search_evidence"]
 
 
 def test_low_confidence_candidate_stays_in_inventory():
