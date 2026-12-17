@@ -1,0 +1,41 @@
+{
+  "total": 1,
+  "by_queue": {
+    "inventory": 1
+  },
+  "by_architecture": {
+    "token_only": 1
+  },
+  "by_source": {
+    "event": 1
+  },
+  "by_resolution": {
+    "unknown": 1
+  },
+  "by_risk_score": {
+    "0": 1
+  },
+  "by_confidence": {
+    "low": 1
+  },
+  "by_precision": {
+    "9": 1
+  },
+  "by_state": {
+    "unknown": 1
+  },
+  "by_priority": {
+    "P3": 1
+  },
+  "by_scheduler_queue": {
+    "unresolved": 1
+  },
+  "by_candidate_group": {
+    "event": 1
+  },
+  "by_resolution_source": {
+    "unresolved": 1
+  },
+  "verify_ready": 0,
+  "discovery_diagnostics": []
+}

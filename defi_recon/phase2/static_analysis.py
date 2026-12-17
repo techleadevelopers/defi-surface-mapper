@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 
-def analyze_static(record: dict[str, Any], hypotheses: list[str]) -> list[dict[str, Any]]:
+def analyze_static(record: dict[str, Any], hypotheses: list[Any]) -> list[dict[str, Any]]:
     evidence: list[dict[str, Any]] = []
 
     for a in record.get("audit", []):
@@ -20,5 +20,5 @@ def analyze_static(record: dict[str, Any], hypotheses: list[str]) -> list[dict[s
                 "note": "audit finding not remediated",
             })
     for h in hypotheses:
-        evidence.append({"source": "hypothesis", "text": h})
+        evidence.append({"source": "hypothesis", "text": str(h)})
     return evidence

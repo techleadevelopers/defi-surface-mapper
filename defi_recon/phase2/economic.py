@@ -1,0 +1,53 @@
+"""Economic impact assessment after invariant verification."""
+from __future__ import annotations
+
+from typing import Any
+
+
+def _value(source: Any, key: str, default: Any = None) -> Any:
+    if isinstance(source, dict):
+        return source.get(key, default)
+    return getattr(source, key, default)
+
+
+def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
+    """Classify economic impact without treating a positive gross PnL as proof."""
+    simulation = _value(finding, "simulation", {}) or {}
+    candidate_impact = _value(candidate, "economic_impact", {}) or {}
+    pnl = _value(simulation, "pnl_usd", None)
+    if pnl is None:
+        pnl = _value(finding, "pnl_usd", _value(candidate_impact, "pnl_usd", None))
+    fees = _value(simulation, "fees_costs_usd", None)
+    if fees is None:
+        fees = _value(finding, "fees_costs_usd", _value(candidate_impact, "fees_costs_usd", None))
+    exposure = _value(simulation, "exposure_usd", None)
+    if exposure is None:
+        exposure = _value(candidate, "exposure_usd", _value(candidate_impact, "exposure_usd", 0))
+    pnl = float(pnl) if pnl is not None else None
+    fees = float(fees) if fees is not None else None
+    net = (pnl - fees) if pnl is not None and fees is not None else None
+    reproduction = _value(finding, "reproduction", None)
+    if reproduction is None:
+        reproduction = _value(simulation, "reproduction", None)
+    state = _value(finding, "state", "candidate")
+    if reproduction is None:
+        reproduction = False
+    artificial = _value(finding, "artificial_conditions", None)
+    if artificial is None:
+        artificial = _value(simulation, "artificial_conditions", None)
+    if artificial is None:
+        artificial = _value(candidate, "artificial_conditions", None)
+    invariant_verified = state in {"verified_invariant", "economic_impact_confirmed"}
+    result_state = "verified_invariant" if invariant_verified else "candidate"
+    if invariant_verified and reproduction and net is not None and net > 0 and artificial is False:
+        result_state = "economic_impact_confirmed"
+    return {
+        "asset": _value(candidate, "asset", _value(candidate, "protocol", "unknown")),
+        "exposure_usd": exposure,
+        "pnl_usd": pnl,
+        "fees_costs_usd": fees,
+        "net_usd": net,
+        "reproduction": bool(reproduction),
+        "artificial_conditions": artificial,
+        "state": result_state,
+    }

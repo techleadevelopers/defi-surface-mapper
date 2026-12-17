@@ -7,7 +7,11 @@ phase1:
       - launchpad
       - incidents
       - events
-    lookback_days: 30
+  lookback_days: 30
+  temporal:
+    enabled: false
+    slot_range: 0
+    lookback_slots: 0
   incidents:
     cache_ttl_seconds: 3600
     providers:
@@ -18,6 +22,11 @@ phase1:
       helius: true
   risk_queue:
     threshold: 60
+  precision:
+    verify_threshold: 60
+    gates:
+      evidence_quality_min: 0.5
+      verifiability_min: 0.4
   scoring:
     duplicate_price_source: 30
     cache_window_gt_block: 20

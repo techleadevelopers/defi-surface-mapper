@@ -15,6 +15,10 @@ from typing import Any
 from ..models import SimulationResult
 
 
+def _strict_bool(value: Any) -> bool:
+    return value if isinstance(value, bool) else False
+
+
 def validator_available(cfg: dict, env: dict) -> bool:
     surfpool = env.get("SURFPOOL_BIN") if env.get("SURFPOOL_ENABLED") else ""
     validator = env.get("SOLANA_TEST_VALIDATOR_BIN") or cfg.get("phase2", {}).get("fork", {}).get("bin") or "solana-test-validator"
@@ -30,10 +34,10 @@ def build_clone_args(accounts: list[str]) -> list[str]:
 
 def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) -> SimulationResult:
     if dry_run:
-        return SimulationResult(fork="dry_run")
+        return SimulationResult(fork="dry_run", status="dry_run")
 
     if not validator_available(cfg, env):
-        return SimulationResult(fork="unavailable")
+        return SimulationResult(fork="unavailable", status="unavailable")
 
     accounts = case.get("fork_accounts") or []
     surfpool = env.get("SURFPOOL_BIN") if env.get("SURFPOOL_ENABLED") else ""
@@ -46,19 +50,21 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         proc.wait(timeout=60)
     except Exception:
-        return SimulationResult(fork="error")
+        return SimulationResult(fork="error", status="error", error="validator_failed_or_timeout")
 
     # The actual exploit sequence (donation + redeem + flash loan) is
     # case-specific and must be provided by the operator as a script.
     script = case.get("simulation_script")
     if not script or not os.path.exists(script):
-        return SimulationResult(fork=fork_name, pnl_usd=0.0)
+        return SimulationResult(fork=fork_name, status="inconclusive", error="simulation_script_missing")
 
     try:
         command = [sys.executable, script] if str(script).lower().endswith(".py") else [script]
-        subprocess.run(command, timeout=300, check=False)
+        script_result = subprocess.run(command, timeout=300, check=False)
+        if getattr(script_result, "returncode", 0) != 0:
+            return SimulationResult(fork=fork_name, status="inconclusive", error="simulation_script_nonzero_exit")
     except Exception:
-        return SimulationResult(fork=fork_name, pnl_usd=0.0)
+        return SimulationResult(fork=fork_name, status="inconclusive", error="simulation_script_failed")
 
     result_path = case.get("simulation_result_path") or "simulation_result.json"
     sim = {}
@@ -66,12 +72,20 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         with open(result_path, "r", encoding="utf-8") as handle:
             sim = json.load(handle) or {}
     except (OSError, ValueError):
-        sim = case.get("expected_simulation") or {}
+        return SimulationResult(fork=fork_name, status="inconclusive", error="simulation_result_missing_or_invalid")
+    if not isinstance(sim, dict):
+        return SimulationResult(fork=fork_name, status="inconclusive", error="simulation_result_not_object")
     return SimulationResult(
         fork=fork_name,
+        status=str(sim.get("status") or "inconclusive"),
         donation_sol=sim.get("donation_sol"),
         rate_delta_pct=sim.get("rate_delta_pct"),
         flash_loan_size_sol=sim.get("flash_loan_size_sol"),
         pnl_usd=sim.get("pnl_usd"),
         pool_impact_pct=sim.get("pool_impact_pct"),
+        fees_costs_usd=sim.get("fees_costs_usd"),
+        reproduction=_strict_bool(sim.get("reproduction", False)),
+        invariant_violated=_strict_bool(sim.get("invariant_violated", False)),
+        artificial_conditions=sim.get("artificial_conditions"),
+        error=sim.get("error"),
     )

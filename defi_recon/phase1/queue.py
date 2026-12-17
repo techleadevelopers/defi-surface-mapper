@@ -4,6 +4,8 @@ from __future__ import annotations
 from typing import Any
 
 from ..models import ReconRecord, RiskSurface
+from .precision import score_precision
+from .scheduler import assign_priority
 
 
 def score_risk(record: dict[str, Any], cfg: dict) -> int:
@@ -42,8 +44,14 @@ def score_risk(record: dict[str, Any], cfg: dict) -> int:
     return max(0, min(100, s))
 
 
-def route_to_queue(score: int, cfg: dict) -> str:
+def route_to_queue(score: int, cfg: dict, precision: dict[str, Any] | None = None) -> str:
     threshold = cfg.get("phase1", {}).get("risk_queue", {}).get("threshold", 60)
+    if precision is not None:
+        precision_cfg = cfg.get("phase1", {}).get("precision", {})
+        precision_threshold = precision_cfg.get("verify_threshold", 60)
+        if precision.get("gates_passed") and precision.get("precision_score", 0) >= precision_threshold:
+            return "verify"
+        return "research" if score >= threshold else "inventory"
     return "verify" if score >= threshold else "inventory"
 
 
@@ -56,7 +64,16 @@ def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
         if rec.get("resolution") == "resolved" and rec.get("architecture") not in ("token_only", "unknown"):
             score = max(score, cfg.get("phase1", {}).get("risk_queue", {}).get("threshold", 60))
         rec["risk_score"] = score
-        rec["queue"] = "inventory" if token_only or low_confidence else route_to_queue(score, cfg)
+        precision = rec.get("precision") or score_precision(rec, cfg)
+        rec.update(precision)
+        scheduling = assign_priority(rec)
+        rec["scheduler_priority"] = scheduling["priority"]
+        rec["scheduler_queue"] = scheduling["queue"]
+        rec["scheduler_cost"] = scheduling["cost_estimate"]
+        rec["scheduler_reason"] = scheduling["reason"]
+        precision_enabled = "precision" in cfg.get("phase1", {}) or "precision" in rec
+        rec["queue"] = "inventory" if token_only or low_confidence else route_to_queue(
+            score, cfg, precision if precision_enabled else None)
         out.append(ReconRecord(
             id=rec.get("id", "unknown"),
             discovered_at=rec.get("discovered_at", ""),
@@ -88,5 +105,18 @@ def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
             discovery_diagnostics=rec.get("discovery_diagnostics", []),
             fork_accounts=rec.get("fork_accounts", []),
             simulation_script=rec.get("simulation_script"),
+            precision_score=rec.get("precision_score", 0),
+            precision_breakdown=rec.get("precision_breakdown", {}),
+            precision_gates=rec.get("gates", rec.get("precision_gates", [])),
+            gates_passed=bool(rec.get("gates_passed", False)),
+            confidence=rec.get("confidence", "low"),
+            dependency_graph=rec.get("dependency_graph", {}),
+            risk_correlation=rec.get("risk_correlation", []),
+            temporal_state=rec.get("temporal_state", {}),
+            temporal_anomalies=rec.get("temporal_anomalies", []),
+            state_freshness=rec.get("state_freshness", {}),
+            scheduler_priority=rec.get("scheduler_priority", "P3"),
+            scheduler_queue=rec.get("scheduler_queue", "unresolved"),
+            scheduler_cost=rec.get("scheduler_cost", "unknown"),
         ))
     return out
