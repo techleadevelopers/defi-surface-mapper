@@ -1,29 +1,13 @@
 #!/usr/bin/env python3
 """
-hunt_solana_ids.py — Local fixture template
+hunt_solana_ids.py — Local fixture template (com prints de progresso)
 Busca em massa PROGRAM IDS e MINTS Solana via GitHub code search
 (sem clonar repos), com filtro temporal por commit e validação read-only.
-
-MEMORIA PROPRIA: solana_ids.txt (uma linha por repo "perfil/repo")
- - Repo ja listado e PULADO.
- - Ao analisar repo novo, grava "perfil/repo" (append+flush).
- - Dedupe de arquivo DENTRO da execucao: PROCESSED_THIS_RUN.
-
-SAIDA:
- - <out>/program_live.jsonl / program_dead.jsonl
- - <out>/mint_live.jsonl    / mint_dead.jsonl
- - <out>/_cursor.json
 """
 from __future__ import annotations
 import argparse, json, os, re, sys, time, math, socket, threading
 import requests
 from datetime import datetime, timezone
-
-try:
-    import base58
-    HAVE_BASE58 = True
-except ImportError:
-    HAVE_BASE58 = False
 
 # =========================================================================
 # THROTTLE (code search = 10 req/min autenticado)
@@ -38,6 +22,7 @@ def _throttle():
         now = time.time()
         wait = _MIN_INTERVAL - (now - _last_ts)
         if wait > 0:
+            print(f"    [throttle] aguardando {wait:.1f}s (rate 10/min)", flush=True)
             time.sleep(wait)
         _last_ts = time.time()
 
@@ -51,42 +36,35 @@ def R(name, pat, flags=re.I, prio=50):
     RULES[name] = re.compile(pat, flags)
     PRIORITY[name] = prio
 
-# ── 1) PROGRAM ID explicito (nome de variavel) ───────────────────────────
 R("program_id_named",
   r'(?i)\b(?:PROGRAM_ID|PROGRAMID|PROGRAM_ID_PUBKEY|SOLANA_PROGRAM_ID|'
   r'DEPLOY_PROGRAM_ID|IDL_ADDRESS|ANCHOR_PROGRAM_ID|VAULT_PROGRAM_ID|'
   r'POOL_PROGRAM_ID|MARKET_PROGRAM_ID)["\'\s:=]{1,8}([1-9A-HJ-NP-Za-km-z]{32,44})',
   prio=1)
 
-# ── 2) Program ID em declaração Anchor / solana ──────────────────────────
 R("program_id_anchor",
   r'(?i)(?:declare_id!\s*\(\s*["\']|Program ID:\s*|programId\s*[:=]\s*["\'])'
   r'([1-9A-HJ-NP-Za-km-z]{32,44})',
   prio=2)
 
-# ── 3) Program ID em .json IDL / anchor ──────────────────────────────────
 R("program_id_idl",
   r'"address"\s*:\s*"([1-9A-HJ-NP-Za-km-z]{32,44})"',
   prio=3)
 
-# ── 4) Program id genérico base58 (32-44 chars) próximo a "program" ──────
 R("program_id_context",
   r'(?i)(?:program(?:_| )?id|programId|program_address)[^\n]{0,40}?([1-9A-HJ-NP-Za-km-z]{32,44})',
   prio=5)
 
-# ── 5) MINT explicito (nome de variavel) ─────────────────────────────────
 R("mint_named",
   r'(?i)\b(?:MINT|MINT_ADDRESS|MINT_PUBKEY|TOKEN_MINT|TOKEN_ADDRESS|'
   r'SPL_MINT|SOL_MINT|BASE_MINT|QUOTE_MINT|MINT_ID)["\'\s:=]{1,8}([1-9A-HJ-NP-Za-km-z]{32,44})',
   prio=10)
 
-# ── 6) Mint em contexto "mint" / "token" ─────────────────────────────────
 R("mint_context",
   r'(?i)(?:mint(?:_| )?address|mintAddress|token\s*[:=]\s*["\']|'
   r'mint\s*[:=]\s*["\'])([1-9A-HJ-NP-Za-km-z]{32,44})',
   prio=12)
 
-# ── 7) Token-2022 / account data (pubkey genérica) ───────────────────────
 R("pubkey_generic",
   r'\b([1-9A-HJ-NP-Za-km-z]{32,44})\b',
   prio=30)
@@ -112,24 +90,23 @@ PLACEHOLDER_PATTERNS = [
 ]
 PLACEHOLDER_RE = re.compile("|".join(PLACEHOLDER_PATTERNS), re.I)
 
-# IDs publicos conhecidos (wrapped SOL, sistema, etc.) que nao sao "vulneraveis"
 KNOWN_PUBLIC_IDS = {
-    "11111111111111111111111111111111",              # System Program
-    "So11111111111111111111111111111111111111112",   # Wrapped SOL
-    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",   # Token Program
-    "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",   # Token-2022
-    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",   # Associated Token
-    "BPFLoaderUpgradeab1e11111111111111111111111",   # Upgradeable Loader
-    "BPFLoader2111111111111111111111111111111111",   # Loader
-    "ComputeBudget111111111111111111111111111111",   # Compute Budget
-    "SysvarRent111111111111111111111111111111111",   # Rent
-    "SysvarC1ock11111111111111111111111111111111",   # Clock
-    "SysvarRecentB1ockHashes11111111111111111111",   # Recent Blockhashes
-    "SysvarFees111111111111111111111111111111111",   # Fees
-    "Sysvar1nstructions1111111111111111111111111",   # Instructions
-    "SysvarS1otHashes111111111111111111111111111",   # Slot Hashes
-    "SysvarStakeHistory1111111111111111111111111",   # Stake History
-    "MetaLexxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",  # placeholder
+    "11111111111111111111111111111111",
+    "So11111111111111111111111111111111111111112",
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    "BPFLoaderUpgradeab1e11111111111111111111111",
+    "BPFLoader2111111111111111111111111111111111",
+    "ComputeBudget111111111111111111111111111111",
+    "SysvarRent111111111111111111111111111111111",
+    "SysvarC1ock11111111111111111111111111111111",
+    "SysvarRecentB1ockHashes11111111111111111111",
+    "SysvarFees111111111111111111111111111111111",
+    "Sysvar1nstructions1111111111111111111111111",
+    "SysvarS1otHashes111111111111111111111111111",
+    "SysvarStakeHistory1111111111111111111111111",
+    "MetaLexxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
 }
 
 def placeholder_reason(s: str) -> str:
@@ -145,7 +122,6 @@ def placeholder_reason(s: str) -> str:
             return f"texto pt-br '{w}'"
     if len(set(s)) < 4:
         return "baixa diversidade"
-    # base58 plausivel: nao pode ter 0, O, I, l
     if re.search(r'[0OIl]', s):
         return "caractere base58 invalido (0/O/I/l)"
     return ""
@@ -172,7 +148,7 @@ def classify(name):
     return "misc"
 
 # =========================================================================
-# MEMORIA DE REPOS: solana_ids.txt
+# MEMORIA
 # =========================================================================
 KNOWN_REPOS = set()
 
@@ -186,11 +162,11 @@ def load_known_repos(filepath):
                     r = line.strip()
                     if r and not r.startswith("#"):
                         KNOWN_REPOS.add(r)
-            print(f"[+] solana_ids.txt: {len(KNOWN_REPOS)} repos ja analisados (serao PULADOS).")
+            print(f"[+] solana_ids.txt: {len(KNOWN_REPOS)} repos ja analisados.", flush=True)
         except Exception as e:
-            print(f"[!] Erro ao ler solana_ids.txt: {e}")
+            print(f"[!] Erro ao ler solana_ids.txt: {e}", flush=True)
     else:
-        print(f"[+] solana_ids.txt nao existe ainda ({filepath}); sera criado.")
+        print(f"[+] solana_ids.txt nao existe ainda ({filepath}); sera criado.", flush=True)
 
 def remember_repo(filepath, repo):
     if not repo or repo in KNOWN_REPOS:
@@ -239,7 +215,7 @@ def set_qstate(cursor, path, key, frontier, last_min_page, done=False):
     save_cursor(path, cursor)
 
 # =========================================================================
-# VALIDACAO READ-ONLY (RPC Solana)
+# VALIDACAO READ-ONLY
 # =========================================================================
 RPC_URL = os.environ.get("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com")
 
@@ -253,22 +229,11 @@ def rpc_call(method, params, timeout=15):
     except Exception:
         return None
 
-def solana_balance(pubkey: str) -> int | None:
-    j = rpc_call("getBalance", [pubkey])
-    if not j:
-        return None
-    return (j.get("result") or {}).get("value")
-
-def account_info(pubkey: str) -> dict | None:
+def account_info(pubkey: str):
     j = rpc_call("getAccountInfo", [pubkey, {"encoding": "base58"}])
     if not j:
         return None
     return (j.get("result") or {}).get("value")
-
-def is_executable_program(account: dict | None) -> bool:
-    if not account:
-        return False
-    return bool(account.get("executable"))
 
 def validate_program(pid: str):
     acc = account_info(pid)
@@ -276,9 +241,8 @@ def validate_program(pid: str):
         return False, "RPC unavailable"
     if not acc:
         return False, "account nao existe (dead)"
-    if is_executable_program(acc):
-        owner = acc.get("owner", "")
-        return True, f"PROGRAM executavel | owner={owner[:20]}"
+    if acc.get("executable"):
+        return True, f"PROGRAM executavel | owner={acc.get('owner','')[:20]}"
     return False, f"conta existe mas nao e programa executavel (owner={acc.get('owner','')[:20]})"
 
 def validate_mint(mint: str):
@@ -289,7 +253,6 @@ def validate_mint(mint: str):
         return False, "mint account nao existe (dead)"
     owner = acc.get("owner", "")
     if "Tokenkeg" in owner or "TokenzQd" in owner:
-        data = acc.get("data")
         return True, f"MINT valido | owner={owner[:24]}"
     return False, f"conta existe mas owner nao e Token program (owner={owner[:24]})"
 
@@ -301,10 +264,9 @@ def validate_target(kind, value):
     return True, "pubkey formato valido"
 
 # =========================================================================
-# QUERIES — Solana program id / mint
+# QUERIES
 # =========================================================================
 QUERIES = [
-    # Program ID
     '"declare_id!"',
     '"PROGRAM_ID" solana',
     '"programId" solana',
@@ -315,8 +277,6 @@ QUERIES = [
     '"IDL" "address" "metadata"',
     '"#[program]"',
     '"program-id" "solana"',
-
-    # Mint
     '"MINT_ADDRESS" solana',
     '"token mint" solana',
     '"mintAuthority"',
@@ -327,8 +287,6 @@ QUERIES = [
     '"getMint"',
     '"token-2022"',
     '"TOKEN_2022"',
-
-    # Genéricos com contexto Solana
     '"solana" "pubkey" "program"',
     '"solana" "program id"',
     '"solana" "mint address"',
@@ -350,42 +308,48 @@ def save_hit(path, rec):
         except Exception: pass
 
 # =========================================================================
-# GITHUB SEARCH
+# GITHUB SEARCH (com prints)
 # =========================================================================
 def gh_search(tokens, query, page):
     for _ in range(len(tokens)):
         token = tokens.pop(0); tokens.append(token)
         try:
             _throttle()
+            print(f"  [req] GET code_search page={page} q={query[:70]}", flush=True)
+            t0 = time.time()
             r = requests.get("https://api.github.com/search/code",
                              headers={"Authorization": f"token {token}",
                                       "Accept": "application/vnd.github.v3.text-match+json"},
                              params={"q": query, "per_page": 100, "page": page},
                              timeout=30)
+            dt = round(time.time() - t0, 2)
+            rem = r.headers.get("X-RateLimit-Remaining")
+            print(f"  [res] status={r.status_code} time={dt}s remaining={rem}", flush=True)
             if r.status_code == 200:
                 return r.json()
             if r.status_code == 422:
+                print("  [422] query invalida/limite", flush=True)
                 return {"__422__": True, "items": [], "total_count": 0}
             if r.status_code in (403, 429):
                 reset = int(r.headers.get("X-RateLimit-Reset", time.time()+60))
                 wait = max(1, reset - int(time.time()) + 2)
                 if wait > 90:
-                    print(f"\n  [rate] GitHub pediu {wait}s. Token {token[:8]}... exausto.")
+                    print(f"\n  [rate] GitHub pediu {wait}s. Token {token[:8]}... exausto.", flush=True)
                     return None
-                print(f"\n  [rate] Rate Limit. Dormindo {wait}s (token {token[:8]}...)")
+                print(f"\n  [rate] Rate Limit. Dormindo {wait}s (token {token[:8]}...)", flush=True)
                 for i in range(wait, 0, -1):
                     if i % 15 == 0 or i <= 5:
                         print(f"  [rate] Faltam {i}s...", end="\r", flush=True)
                     time.sleep(1)
                 continue
         except Exception as e:
-            print(f"\n  [err] {type(e).__name__}: {e}")
+            print(f"\n  [err] {type(e).__name__}: {e}", flush=True)
             time.sleep(5)
-    print(f"\n  [x] Todos os tokens em rate limit. Pulando query.")
+    print(f"\n  [x] Todos os tokens em rate limit. Pulando query.", flush=True)
     return None
 
 # =========================================================================
-# PROCESSAMENTO DE ITEM
+# PROCESSAMENTO
 # =========================================================================
 def process_item(it, args, skipped_placeholder):
     repo = (it.get("repository") or {}).get("full_name", "")
@@ -406,7 +370,6 @@ def process_item(it, args, skipped_placeholder):
                 continue
             if is_low_entropy(v):
                 continue
-            # pubkey generica: so aceita com contexto solana no fragmento
             if name == "pubkey_generic" and "solana" not in frags.lower():
                 continue
             found.setdefault(name, set()).add(v[:64])
@@ -415,7 +378,7 @@ def process_item(it, args, skipped_placeholder):
         return skipped_placeholder
 
     ordered = sorted(found.items(), key=lambda kv: PRIORITY.get(kv[0], 99))
-    print(f"\n  [ARQUIVO] {repo}/{path}")
+    print(f"\n  [ARQUIVO] {repo}/{path}", flush=True)
     for name, vals in ordered:
         cat = classify(name)
         for v in sorted(vals):
@@ -423,28 +386,31 @@ def process_item(it, args, skipped_placeholder):
             rec = {"repo": repo, "path": path, "type": name, "kind": cat,
                    "value": v, "at": datetime.now(timezone.utc).isoformat()}
             if ok:
-                print(f"  [LIVE] {cat} | {name} -> {detail}")
+                print(f"  [LIVE] {cat} | {name} -> {detail}", flush=True)
                 rec["validation"] = detail
                 save_hit(os.path.join(args.out, f"{cat}_live.jsonl"), rec)
             else:
-                print(f"  [DEAD] {cat} | {name} -> {detail}")
+                print(f"  [DEAD] {cat} | {name} -> {detail}", flush=True)
                 rec["status"] = detail
                 save_hit(os.path.join(args.out, f"{cat}_dead.jsonl"), rec)
     return skipped_placeholder
 
 # =========================================================================
-# PROBE
+# PROBE (com prints)
 # =========================================================================
 def probe_last_page(tokens, q_full):
+    print(f"  [probe] pagina 1: {q_full[:80]}", flush=True)
     d = gh_search(tokens, q_full, 1)
     if not d or d.get("__422__"):
         return 1, 0
     total = int(d.get("total_count", 0))
+    print(f"  [probe] total_count={total}", flush=True)
     if total == 0:
         return 1, 0
     last = min(10, max(1, (total + 99) // 100))
     if last <= 1:
         return 1, total
+    print(f"  [probe] ultima pagina={last}", flush=True)
     d2 = gh_search(tokens, q_full, last)
     if d2 and d2.get("items"):
         return last, total
@@ -469,15 +435,13 @@ def main():
     ap.add_argument("--shards", default="none")
     ap.add_argument("--direction", choices=["down", "up"], default="down")
     ap.add_argument("--retry-done", action="store_true")
-    # filtro temporal (GitHub code search: created/updated/committer-date)
-    ap.add_argument("--since", default="", help="YYYY-MM-DD (created:>=)")
-    ap.add_argument("--until", default="", help="YYYY-MM-DD (created:<=)")
-    ap.add_argument("--month", default="", help="YYYY-MM (created:YYYY-MM-01..-31)")
+    ap.add_argument("--since", default="")
+    ap.add_argument("--until", default="")
+    ap.add_argument("--month", default="")
     args = ap.parse_args()
 
     date_q = ""
     if args.month:
-        # cria range do mes
         y, m = args.month.split("-")
         import calendar
         last = calendar.monthrange(int(y), int(m))[1]
@@ -504,20 +468,21 @@ def main():
     start = time.time()
     skipped_known = skipped_placeholder = total_new = 0
 
-    print(f"[+] {len(tokens)} token(s) — {len(QUERIES)} queries x {len(active_shards)} shards")
-    print(f"[+] date_filter='{date_q.strip()}'")
-    print(f"[+] MEMORIA: {args.exclude_list} (perfil/repo) — repo ja listado e PULADO")
-    print(f"[+] RPC: {RPC_URL}")
+    print(f"[+] {len(tokens)} token(s) — {len(QUERIES)} queries x {len(active_shards)} shards", flush=True)
+    print(f"[+] date_filter='{date_q.strip()}'", flush=True)
+    print(f"[+] MEMORIA: {args.exclude_list} — repo ja listado e PULADO", flush=True)
+    print(f"[+] RPC: {RPC_URL}", flush=True)
 
     for q in QUERIES:
         if time.time() - start > args.time_budget:
-            print("\n[!] Tempo maximo atingido."); break
+            print("\n[!] Tempo maximo atingido.", flush=True); break
         for shard in active_shards:
             if time.time() - start > args.time_budget:
                 break
             q_full = build_shard_query(q + date_q, shard)
             st = get_qstate(cursor, q_full)
             if st["done"] and not args.retry_done:
+                print(f"[skip] {q_full[:60]} (done)", flush=True)
                 continue
 
             frontier = max(1, min(args.max_pages, st["frontier"]))
@@ -531,21 +496,21 @@ def main():
                 frontier = last_page if args.direction == "up" else 1
                 last_min = 1 if args.direction == "up" else last_page
                 set_qstate(cursor, cursor_file, q_full, frontier, last_min)
-                print(f"\n[gh] {q_full}  total={total}  pag {frontier}..{last_min}")
+                print(f"\n[gh] {q_full}  total={total}  pag {frontier}..{last_min}", flush=True)
 
-            print(f"[gh] {q_full}  frontier={frontier} ate={last_min}")
+            print(f"[gh] {q_full}  frontier={frontier} ate={last_min}", flush=True)
             new_seen = 0
             while (frontier >= last_min) if args.direction == "up" else (frontier <= last_min):
                 if time.time() - start > args.time_budget:
                     break
                 if new_seen >= args.new_budget:
                     break
-                print(f"  [*] pag {frontier} | novos {new_seen}/{args.new_budget}", end="\r")
+                print(f"  [*] pag {frontier} | novos {new_seen}/{args.new_budget}", end="\r", flush=True)
                 data = gh_search(tokens, q_full, frontier)
                 if data is None:
-                    print(f"\n  [!] falha pag {frontier}, parando shard."); break
+                    print(f"\n  [!] falha pag {frontier}, parando shard.", flush=True); break
                 if data.get("__422__") or not data.get("items"):
-                    print(f"\n  [-] pag {frontier} vazia/limite.")
+                    print(f"\n  [-] pag {frontier} vazia/limite.", flush=True)
                     frontier = frontier - 1 if args.direction == "up" else frontier + 1
                     set_qstate(cursor, cursor_file, q_full, frontier, last_min)
                     continue
@@ -566,23 +531,23 @@ def main():
                     PROCESSED_THIS_RUN.add(repo_path)
 
                     if remember_repo(args.exclude_list, repo):
-                        print(f"\n  [solana_ids.txt] + {repo}")
+                        print(f"\n  [solana_ids.txt] + {repo}", flush=True)
 
                     page_new += 1; new_seen += 1; total_new += 1
                     skipped_placeholder = process_item(it, args, skipped_placeholder)
                     if new_seen >= args.new_budget:
                         break
 
-                print(f"\n  [+] pag {frontier}: {len(items)} itens | novos {page_new} | pulados {page_skipped}")
+                print(f"\n  [+] pag {frontier}: {len(items)} itens | novos {page_new} | pulados {page_skipped}", flush=True)
                 frontier = frontier - 1 if args.direction == "up" else frontier + 1
                 done = (frontier < last_min) if args.direction == "up" else (frontier > last_min)
                 set_qstate(cursor, cursor_file, q_full, frontier, last_min, done=done)
                 if done:
-                    print(f"  [-] shard completo -> done (use --retry-done para refazer).")
+                    print(f"  [-] shard completo -> done (use --retry-done para refazer).", flush=True)
                     break
 
-    print(f"\n[+] Finalizado. Novos: {total_new} | pulados: {skipped_known} | placeholders: {skipped_placeholder}")
-    print(f"[+] Saida: {args.out} | memoria: {args.exclude_list} + {cursor_file}")
+    print(f"\n[+] Finalizado. Novos: {total_new} | pulados: {skipped_known} | placeholders: {skipped_placeholder}", flush=True)
+    print(f"[+] Saida: {args.out} | memoria: {args.exclude_list} + {cursor_file}", flush=True)
 
 if __name__ == "__main__":
     main()
