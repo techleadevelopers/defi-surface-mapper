@@ -804,8 +804,12 @@ def _github_request(url: str, params: dict[str, Any], headers: dict[str, str],
                                                             "requests": 0.0,
                                                             "blocked_until": 0.0})
              if token_index is not None else _GITHUB_RATE_STATE)
-    requester = id(requests.get)
-    if _GITHUB_RATE_STATE["requester"] not in (None, requester):
+    # Keep the callable itself, rather than ``id(callable)``.  Test doubles and
+    # short-lived adapters can otherwise reuse an object id and inherit stale
+    # rate/cache state from an unrelated requester.
+    requester = requests.get
+    previous_requester = _GITHUB_RATE_STATE["requester"]
+    if previous_requester is not None and previous_requester is not requester:
         _GITHUB_RATE_STATE.update(window_start=now, requests=0, blocked_until=0.0)
         _GITHUB_TOKEN_STATES.clear()
     _GITHUB_RATE_STATE["requester"] = requester

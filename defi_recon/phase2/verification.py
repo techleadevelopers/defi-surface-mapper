@@ -194,7 +194,7 @@ def check_onchain_observation(record: dict[str, Any], env: dict[str, str] | None
     expected = risk_surface.get("onchain_observation") or {}
     expected_accounts = set(expected.get("accounts") or [])
     observed_addresses = {item["address"] for item in observed if item["exists"]}
-    matches_account = not expected_accounts or bool(observed_addresses & expected_accounts)
+    matches_account = not expected_accounts or expected_accounts.issubset(observed_addresses)
     active = []
     if risk_surface.get("cache_window"):
         active.append(f"cache_window:{risk_surface['cache_window']}")

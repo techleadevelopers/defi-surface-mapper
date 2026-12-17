@@ -1,6 +1,7 @@
 """Precision scoring for deciding whether a candidate is ready for verification."""
 from __future__ import annotations
 
+import math
 from typing import Any
 
 
@@ -14,10 +15,21 @@ def _config(env: dict[str, Any] | None) -> dict[str, Any]:
     value = env or {}
     if "phase1" in value:
         value = value.get("phase1", {}).get("precision", {})
-    return {
-        "verify_threshold": value.get("verify_threshold", DEFAULT_PRECISION["verify_threshold"]),
-        "gates": {**DEFAULT_PRECISION["gates"], **(value.get("gates") or {})},
-    }
+    raw_threshold = value.get("verify_threshold", DEFAULT_PRECISION["verify_threshold"])
+    raw_gates = value.get("gates") or {}
+    threshold_valid = (isinstance(raw_threshold, (int, float)) and
+                       not isinstance(raw_threshold, bool) and math.isfinite(float(raw_threshold)) and
+                       0 <= float(raw_threshold) <= 100)
+    gate_values = {}
+    gates_valid = True
+    for name, default in DEFAULT_PRECISION["gates"].items():
+        raw = raw_gates.get(name, default)
+        valid = (isinstance(raw, (int, float)) and not isinstance(raw, bool) and
+                 math.isfinite(float(raw)) and 0 <= float(raw) <= 1)
+        gates_valid = gates_valid and valid
+        gate_values[name] = float(raw) if valid else default
+    return {"verify_threshold": float(raw_threshold) if threshold_valid else DEFAULT_PRECISION["verify_threshold"],
+            "gates": gate_values, "configuration_valid": threshold_valid and gates_valid}
 
 
 def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -44,7 +56,12 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
         state_freshness = 0.0
     elif freshness.get("status") == "observed":
         age_slots = freshness.get("age_slots")
-        state_freshness = max(0.0, 1.0 - (float(age_slots) / 100.0)) if age_slots is not None else 0.8
+        try:
+            age_slots = float(age_slots) if age_slots is not None else None
+        except (TypeError, ValueError):
+            age_slots = None
+        state_freshness = (max(0.0, 1.0 - (age_slots / 100.0))
+                           if age_slots is not None and math.isfinite(age_slots) else 0.0)
     else:
         state_freshness = 0.8 if risk.get("cache_window") not in (None, "", "none", "block") else 0.2
     accounting_risk = min(1.0, 0.4 * sum(risk.get(key) is False for key in (
@@ -75,6 +92,9 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
              {"name": "verifiability", "value": verifiability,
               "minimum": cfg["gates"]["verifiability_min"],
               "passed": verifiability >= cfg["gates"]["verifiability_min"]}]
+    if not cfg["configuration_valid"]:
+        gates.append({"name": "configuration", "value": False, "minimum": True,
+                      "passed": False, "reason": "invalid_precision_configuration"})
     gates_passed = all(gate["passed"] for gate in gates)
     if gates_passed and score >= cfg["verify_threshold"]:
         confidence = "high"

@@ -1,7 +1,10 @@
 """Economic impact assessment after invariant verification."""
 from __future__ import annotations
 
+import math
 from typing import Any
+
+from .state import VALID_STATES
 
 
 def _value(source: Any, key: str, default: Any = None) -> Any:
@@ -23,13 +26,22 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
     exposure = _value(simulation, "exposure_usd", None)
     if exposure is None:
         exposure = _value(candidate, "exposure_usd", _value(candidate_impact, "exposure_usd", 0))
-    pnl = float(pnl) if pnl is not None else None
-    fees = float(fees) if fees is not None else None
+    try:
+        pnl = float(pnl) if pnl is not None else None
+        fees = float(fees) if fees is not None else None
+    except (TypeError, ValueError):
+        pnl, fees = None, None
+    if pnl is not None and not math.isfinite(pnl):
+        pnl = None
+    if fees is not None and not math.isfinite(fees):
+        fees = None
     net = (pnl - fees) if pnl is not None and fees is not None else None
     reproduction = _value(finding, "reproduction", None)
     if reproduction is None:
         reproduction = _value(simulation, "reproduction", None)
     state = _value(finding, "state", "candidate")
+    if state not in VALID_STATES:
+        state = "candidate"
     if reproduction is None:
         reproduction = False
     artificial = _value(finding, "artificial_conditions", None)
@@ -37,9 +49,19 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
         artificial = _value(simulation, "artificial_conditions", None)
     if artificial is None:
         artificial = _value(candidate, "artificial_conditions", None)
+    verification_complete = _value(finding, "verification_complete", None)
+    validation_flags = (
+        _value(simulation, "economic_validation", None) or
+        _value(finding, "economic_validation", None) or {}
+    )
+    if isinstance(validation_flags, dict) and any(
+            validation_flags.get(key) is False
+            for key in ("units_valid", "slippage_valid", "costs_valid", "state_match")):
+        verification_complete = False
     invariant_verified = state in {"verified_invariant", "economic_impact_confirmed"}
     result_state = "verified_invariant" if invariant_verified else "candidate"
-    if invariant_verified and reproduction and net is not None and net > 0 and artificial is False:
+    if (invariant_verified and verification_complete is not False and reproduction and
+            net is not None and net > 0 and artificial is False):
         result_state = "economic_impact_confirmed"
     return {
         "asset": _value(candidate, "asset", _value(candidate, "protocol", "unknown")),
@@ -49,5 +71,6 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
         "net_usd": net,
         "reproduction": bool(reproduction),
         "artificial_conditions": artificial,
+        "verification_complete": verification_complete,
         "state": result_state,
     }
