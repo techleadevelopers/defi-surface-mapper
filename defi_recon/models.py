@@ -110,6 +110,7 @@ class ReconRecord:
     resolution_reason: Optional[str] = None
     low_confidence: bool = False
     discovery_diagnostics: list[dict[str, Any]] = field(default_factory=list)
+    fork_accounts: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
