@@ -102,6 +102,9 @@ class ReconRecord:
     discovery_provenance: list[dict[str, Any]] = field(default_factory=list)
     documented_vulnerabilities: list[dict[str, Any]] = field(default_factory=list)
     incident_providers: list[dict[str, Any]] = field(default_factory=list)
+    unverified_mentions: list[dict[str, Any]] = field(default_factory=list)
+    candidate_kind: Optional[str] = None
+    discovered_slot: Optional[int] = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -136,6 +139,7 @@ class FindingRecord:
     contradictions: list[dict[str, Any]] = field(default_factory=list)
     incident_providers: list[dict[str, Any]] = field(default_factory=list)
     onchain_observation: dict[str, Any] = field(default_factory=dict)
+    unverified_mentions: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
