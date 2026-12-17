@@ -79,6 +79,7 @@ def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
             discovered_slot=rec.get("discovered_slot"),
             protocol=rec.get("protocol"),
             resolution=rec.get("resolution"),
+            resolution_source=rec.get("resolution_source"),
             resolution_reason=rec.get("resolution_reason"),
             low_confidence=bool(rec.get("low_confidence", False)),
             discovery_diagnostics=rec.get("discovery_diagnostics", []),

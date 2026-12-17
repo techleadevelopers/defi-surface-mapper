@@ -220,6 +220,7 @@ def cmd_recon(args, cfg, env):
             "fork_accounts": c.get("fork_accounts", []),
             "protocol": c.get("protocol"),
             "resolution": c.get("resolution"),
+            "resolution_source": c.get("resolution_source") or (pool_resolution or {}).get("resolution_source"),
             "resolution_reason": c.get("resolution_reason"),
             "low_confidence": bool(c.get("low_confidence", False)),
             "discovery_diagnostics": c.get("discovery_diagnostics", []),

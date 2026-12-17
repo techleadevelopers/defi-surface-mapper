@@ -1,5 +1,6 @@
 """Smoke tests for the pipeline (no network, no mainnet)."""
 import json
+import base64
 import os
 import sys
 import sqlite3
@@ -21,7 +22,7 @@ from defi_recon.phase1.discovery import (
     discover_from_creation_event, discover_from_helius_webhook, discover_from_incidents,
     run_discovery,
 )
-from defi_recon.phase1.entity_resolver import resolve_relationships
+from defi_recon.phase1.entity_resolver import resolve_relationships, resolve_pool_account
 from defi_recon.phase1.queue import apply_queue
 from defi_recon.phase1.risk_surface import build_cross_program_graph
 from defi_recon.phase1.source_intel import (
@@ -300,6 +301,52 @@ def test_pool_provider_recon_decodes_pool_without_source_search(monkeypatch, tmp
         "QuoteMint11111111111111111111111111111111",
     ]
     assert record.programs[0]["program_id"] == owner
+    assert record.queue == "verify"
+
+
+def test_raydium_rpc_filters_zero_accounts_and_recon_decodes_layout(monkeypatch, tmp_path):
+    from defi_recon.phase1 import discovery, entity_resolver
+    raydium = "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8"
+    owner = raydium
+    pool_zero = "PoolZero111111111111111111111111111111111"
+    pool_valid = "PoolValid11111111111111111111111111111111"
+    raw = bytearray(496)
+    raw[400:432] = bytes(range(1, 33))
+    raw[432:464] = bytes(range(33, 65))
+    encoded_zero = base64.b64encode(bytes(496)).decode()
+    encoded_valid = base64.b64encode(raw).decode()
+
+    monkeypatch.setattr(discovery, "_rpc_call", lambda *args: {"result": [
+        {"pubkey": pool_zero, "account": {"data": [encoded_zero, "base64"]}},
+        {"pubkey": pool_valid, "account": {"data": [encoded_valid, "base64"]}},
+    ]})
+    candidates = discovery.discover_from_rpc_program("rpc", raydium)
+    assert [item["id"] for item in candidates] == [pool_valid]
+
+    monkeypatch.setattr(entity_resolver, "_rpc", lambda *args: {"result": {"value": {
+        "owner": owner, "data": [encoded_valid, "base64"]
+    }}})
+    parsed = resolve_pool_account("rpc", pool_valid, owner)
+    assert parsed["status"] == "resolved"
+    assert parsed["resolution_source"] == "rpc"
+    assert len(parsed["mints"]) == 2
+
+    candidate_file = tmp_path / "raydium.jsonl"
+    candidate_file.write_text(json.dumps({
+        "kind": "program_account", "id": pool_valid,
+        "source": "pool_provider:raydium", "provenance": [{"program_id": owner}]
+    }) + "\n", encoding="utf-8")
+    captured = {}
+    monkeypatch.setattr(cli, "attach_source_intel", lambda record, env, cfg: record)
+    monkeypatch.setattr(cli, "_persist_records", lambda env, collection, out, records:
+                        (captured.setdefault("records", records), len(records))[1])
+    cli.cmd_recon(SimpleNamespace(input=str(candidate_file), out="recon.jsonl"),
+                  {"phase1": {"risk_queue": {"threshold": 60}, "scoring": {}}},
+                  {"SOLANA_RPC_URL": "rpc"})
+    record = captured["records"][0]
+    assert record.architecture == "amm"
+    assert record.resolution == "resolved"
+    assert record.resolution_source == "rpc"
     assert record.queue == "verify"
 
 
