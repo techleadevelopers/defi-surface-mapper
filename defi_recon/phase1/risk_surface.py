@@ -6,6 +6,52 @@ from typing import Any
 from ..models import RiskSurface
 
 
+def detect_accounting_inconsistencies(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """Compare explicitly supplied quantities without guessing their units."""
+    findings = []
+    for name, expected_key, observed_key in (
+        ("share_accounting", "expected_share_rate", "observed_share_rate"),
+        ("collateral_valuation", "expected_collateral_value", "observed_collateral_value"),
+        ("liquidity_accounting", "expected_liquidity", "observed_liquidity"),
+    ):
+        expected = record.get(expected_key)
+        observed = record.get(observed_key)
+        if expected is None or observed is None:
+            continue
+        findings.append({"detector": name, "status": "consistent" if expected == observed else "inconsistent",
+                         "expected": expected, "observed": observed,
+                         "units": record.get(f"{name}_units")})
+    return findings
+
+
+def build_cross_program_graph(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """Emit dependency paths from explicit resolver relationships only."""
+    edges = record.get("relationships") or []
+    graph: dict[str, list[str]] = {}
+    for edge in edges:
+        source = edge.get("from")
+        target = edge.get("to")
+        if source and target:
+            graph.setdefault(source, []).append(target)
+    programs = [p.get("program_id") or p.get("id") for p in record.get("programs", [])]
+    dependencies = []
+    for start in programs:
+        queue = [(start, [start])]
+        visited = {start}
+        while queue:
+            node, path = queue.pop(0)
+            for target in graph.get(node, []):
+                if target in visited:
+                    continue
+                visited.add(target)
+                next_path = path + [target]
+                if target in programs and target != start:
+                    dependencies.append({"from": start, "to": target, "path": next_path,
+                                         "status": "inferred", "basis": "resolver relationship graph"})
+                queue.append((target, next_path))
+    return dependencies
+
+
 def extract_risk_surface(record: dict[str, Any]) -> RiskSurface:
     """Extract risk surface from case-provided fields plus static hints.
 
@@ -20,7 +66,34 @@ def extract_risk_surface(record: dict[str, Any]) -> RiskSurface:
         cooldown=rs.get("cooldown"),
         pausable=rs.get("pausable"),
         loss_absorber=rs.get("loss_absorber"),
+        duplicate_price_references=list(rs.get("duplicate_price_references") or []),
+        stale_pricing=rs.get("stale_pricing"),
+        share_accounting_consistent=rs.get("share_accounting_consistent"),
+        collateral_valuation_consistent=rs.get("collateral_valuation_consistent"),
+        liquidity_accounting_consistent=rs.get("liquidity_accounting_consistent"),
+        cross_program_dependencies=list(rs.get("cross_program_dependencies") or []),
+        accounting_inconsistencies=list(rs.get("accounting_inconsistencies") or []),
     )
+
+    if len(out.price_sources) > 1 and not out.duplicate_price_references:
+        out.duplicate_price_references = [{"sources": out.price_sources,
+                                           "status": "requires_verification"}]
+    if out.stale_pricing is None:
+        out.stale_pricing = bool(out.cache_window and out.cache_window.lower() not in ("none", "block"))
+
+    for field_name, marker in (("share_accounting_consistent", "share"),
+                               ("collateral_valuation_consistent", "collateral"),
+                               ("liquidity_accounting_consistent", "liquidity")):
+        if getattr(out, field_name) is None and marker in str(out.rate_derivation or "").lower():
+            setattr(out, field_name, None)
+
+    program_ids = [p.get("program_id") or p.get("id") for p in record.get("programs", [])]
+    if len(program_ids) > 1 and not out.cross_program_dependencies:
+        out.cross_program_dependencies = build_cross_program_graph(record)
+        if not out.cross_program_dependencies:
+            out.cross_program_dependencies = [{"programs": program_ids, "status": "unverified",
+                                               "basis": "no explicit resolver path"}]
+    out.accounting_inconsistencies = detect_accounting_inconsistencies(record)
 
     # static hints from program labels / metadata
     blob = " ".join(
