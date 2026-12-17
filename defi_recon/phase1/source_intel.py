@@ -576,13 +576,23 @@ def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] |
     result = dict(candidate)
     if result.get("resolution") != "unresolved":
         return result
-    reference = str(result.get("reference") or "")
+    raw_provenance = result.get("provenance") or {}
+    provenance_items = raw_provenance if isinstance(raw_provenance, list) else [raw_provenance]
+    provenance_items = [item for item in provenance_items if isinstance(item, dict)]
+    provenance_reference = next((item.get("reference") or item.get("url")
+                                 for item in provenance_items
+                                 if item.get("reference") or item.get("url")), None)
+    reference = str(result.get("reference") or provenance_reference or "")
     match = re.search(r"/(?:account|token|address)/([1-9A-HJ-NP-Za-km-z]{32,44})(?:$|[/?#])", reference)
     identity = match.group(1) if match else None
     method = "solscan_reference" if identity and "solscan" in reference.lower() else None
     if not identity:
-        provenance = result.get("provenance") or {}
-        identity = provenance.get("program_id") or provenance.get("mint")
+        identity = None
+        for provenance in provenance_items:
+            identity = (provenance.get("program_id") or provenance.get("mint") or
+                        provenance.get("id"))
+            if identity:
+                break
         method = "provenance" if identity else None
     if not identity and env:
         mappings = {}
@@ -593,12 +603,17 @@ def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] |
         identity = mappings.get(str(result.get("protocol", "")).lower())
         method = "protocol_map" if identity else None
     if not identity:
-        result["resolution_reason"] = "no_reproducible_program_or_mint_identity"
+        result["resolution_reason"] = "no_identity_in_provenance"
         return result
-    kind = "mint" if "/token/" in reference.lower() or (result.get("provenance") or {}).get("mint") else "program"
+    has_mint = any(item.get("mint") == identity for item in provenance_items)
+    kind = "mint" if "/token/" in reference.lower() or has_mint else "program"
+    resolution_evidence = {"resolution": method, "resolved_id": identity}
+    merged_provenance = ([*raw_provenance, resolution_evidence]
+                         if isinstance(raw_provenance, list)
+                         else {**raw_provenance, **resolution_evidence})
     result.update({"kind": kind, "id": identity, "resolution": "resolved",
-                   "provenance": {**(result.get("provenance") or {}),
-                                   "resolution": method, "resolved_id": identity}})
+                   "reference": result.get("reference") or provenance_reference,
+                   "provenance": merged_provenance})
     result.pop("resolution_reason", None)
     return result
 
