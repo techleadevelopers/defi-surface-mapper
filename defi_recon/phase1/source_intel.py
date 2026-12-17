@@ -566,6 +566,43 @@ def incident_to_candidates(incident: dict[str, Any], env: dict[str, str] | None 
     return deduped
 
 
+def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Resolve an incident candidate when a cited identity is available.
+
+    This is intentionally conservative: protocol names alone never become a
+    program ID.  Solscan account/token URLs, explicit provenance, and an
+    operator-provided protocol map are reproducible resolution sources.
+    """
+    result = dict(candidate)
+    if result.get("resolution") != "unresolved":
+        return result
+    reference = str(result.get("reference") or "")
+    match = re.search(r"/(?:account|token|address)/([1-9A-HJ-NP-Za-km-z]{32,44})(?:$|[/?#])", reference)
+    identity = match.group(1) if match else None
+    method = "solscan_reference" if identity and "solscan" in reference.lower() else None
+    if not identity:
+        provenance = result.get("provenance") or {}
+        identity = provenance.get("program_id") or provenance.get("mint")
+        method = "provenance" if identity else None
+    if not identity and env:
+        mappings = {}
+        for entry in str(env.get("PROTOCOL_PROGRAM_IDS", "")).split(","):
+            if "=" in entry:
+                name, value = entry.split("=", 1)
+                mappings[name.strip().lower()] = value.strip()
+        identity = mappings.get(str(result.get("protocol", "")).lower())
+        method = "protocol_map" if identity else None
+    if not identity:
+        result["resolution_reason"] = "no_reproducible_program_or_mint_identity"
+        return result
+    kind = "mint" if "/token/" in reference.lower() or (result.get("provenance") or {}).get("mint") else "program"
+    result.update({"kind": kind, "id": identity, "resolution": "resolved",
+                   "provenance": {**(result.get("provenance") or {}),
+                                   "resolution": method, "resolved_id": identity}})
+    result.pop("resolution_reason", None)
+    return result
+
+
 def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dict | None = None) -> dict[str, Any]:
     for prog in record.get("programs", []):
         result = inspect_public_source(prog.get("repo_url"), prog.get("program_id") or prog.get("id", ""), env)
