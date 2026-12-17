@@ -50,6 +50,35 @@ python -m defi_recon.cli storage import --from findings.jsonl --to sqlite
 discover, recon e verify permanecem compatíveis. dry-run evita fork e escritas.
 A migração de storage é explícita e não altera o JSONL de origem.
 
+### Modos explícitos de descoberta
+
+O modo padrão `all` mantém o fluxo compatível e combina incidentes, eventos e
+seeds de launchpad. Os modos especializados gravam arquivos separados:
+
+**Incidentes (HYLO):**
+~~~powershell
+$env:INCIDENT_DISCOVERY_TERMS = "hylo"
+python -m defi_recon.cli discover --mode incident
+python -m defi_recon.cli recon --input recon_candidates_incident.jsonl --out recon.jsonl
+python -m defi_recon.cli verify --from-recon recon.jsonl
+~~~
+
+**Novos mints/programas:**
+~~~powershell
+python -m defi_recon.cli discover --mode new-mints
+python -m defi_recon.cli recon --input recon_candidates_new_mints.jsonl --out recon.jsonl
+python -m defi_recon.cli verify --from-recon recon.jsonl
+~~~
+
+`new-mints` ingere `initializeMint`/`initializeMint2`, deploy BPF e criação de
+pools, preservando `kind`, `source: event`, `slot` e `tx`. O `recon` executa
+enrichment de entidade, architecture, risk surface e contas para fork antes da
+fila. É possível combinar arquivos com `recon --input incident.jsonl
+--input events.jsonl` (ou uma lista separada por vírgulas). `token_only` e
+`unknown` permanecem em `inventory` e não vão para `verify`; incidentes sem ID
+Solana geram `unresolved`, deixando a resolução protocolo→program ID para o
+enrichment posterior.
+
 ### Recon aberto para alvos novos
 
 Para investigar protocolos ainda não conhecidos, configure um launchpad ou outro
