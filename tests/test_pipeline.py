@@ -309,19 +309,30 @@ def test_raydium_rpc_filters_zero_accounts_and_recon_decodes_layout(monkeypatch,
     raydium = "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8"
     owner = raydium
     pool_zero = "PoolZero111111111111111111111111111111111"
+    pool_oversized = "PoolLarge11111111111111111111111111111111"
     pool_valid = "PoolValid11111111111111111111111111111111"
-    raw = bytearray(496)
+    raw = bytearray(752)
     raw[400:432] = bytes(range(1, 33))
     raw[432:464] = bytes(range(33, 65))
-    encoded_zero = base64.b64encode(bytes(496)).decode()
+    encoded_zero = base64.b64encode(bytes(752)).decode()
     encoded_valid = base64.b64encode(raw).decode()
+    oversized = bytearray(2208)
+    oversized[400:432] = raw[400:432]
+    oversized[432:464] = raw[432:464]
+    encoded_oversized = base64.b64encode(bytes(oversized)).decode()
+    request_config = {}
 
-    monkeypatch.setattr(discovery, "_rpc_call", lambda *args: {"result": [
-        {"pubkey": pool_zero, "account": {"data": [encoded_zero, "base64"]}},
-        {"pubkey": pool_valid, "account": {"data": [encoded_valid, "base64"]}},
-    ]})
+    def rpc_call(_url, _method, params):
+        request_config.update(params[1])
+        return {"result": [
+            {"pubkey": pool_zero, "account": {"data": [encoded_zero, "base64"]}},
+            {"pubkey": pool_oversized, "account": {"data": [encoded_oversized, "base64"]}},
+            {"pubkey": pool_valid, "account": {"data": [encoded_valid, "base64"]}},
+        ]}
+    monkeypatch.setattr(discovery, "_rpc_call", rpc_call)
     candidates = discovery.discover_from_rpc_program("rpc", raydium)
     assert [item["id"] for item in candidates] == [pool_valid]
+    assert request_config["filters"] == [{"dataSize": 752}]
 
     monkeypatch.setattr(entity_resolver, "_rpc", lambda *args: {"result": {"value": {
         "owner": owner, "data": [encoded_valid, "base64"]

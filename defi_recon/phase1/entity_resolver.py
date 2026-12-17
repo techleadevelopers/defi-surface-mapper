@@ -119,7 +119,7 @@ def resolve_pool_account(rpc_url: str, pool_account: str,
         except (ValueError, TypeError):
             raw = b""
         fields = (raw[336:368], raw[368:400], raw[400:432], raw[432:464], raw[464:496])
-        if len(raw) < 496 or not any(field and any(field) for field in fields):
+        if len(raw) != 752 or not any(field and any(field) for field in fields):
             return {"status": "unresolved", "pool": pool_account, "owner": owner,
                     "mints": [], "evidence": {"source": "getAccountInfo",
                                                  "encoding": "base64", "layout": "raydium_amm_v4",
