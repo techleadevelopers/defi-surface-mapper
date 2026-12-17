@@ -124,6 +124,8 @@ def cmd_verify(args, cfg, env):
     caps = check_caps(rec)
     finding = finalize_finding(rec, hs, ev, sim, caps, cfg)
     finding.verification = verify_finding(rec, finding.evidence, env)
+    finding.incident_providers = rec.get("incident_providers", [])
+    finding.onchain_observation = rec.get("onchain_observation", {})
 
     out = args.out or f"findings_{rec.get('id','target')}.jsonl"
     n = _persist_records(env, "findings", out, [finding])
