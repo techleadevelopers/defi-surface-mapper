@@ -8,7 +8,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from ..phase1.source_intel import build_documented_vulnerabilities
+from ..phase1.source_intel import (
+    build_documented_vulnerabilities,
+    incident_provider_log,
+    search_incidents,
+)
 
 try:
     import requests
@@ -121,6 +125,67 @@ def collect_source_evidence(sources: list[dict[str, Any]]) -> list[dict[str, Any
     return results
 
 
+def check_onchain_observation(record: dict[str, Any], env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Read pool/vault accounts and compare direct observations with risk_surface.
+
+    An account read alone is not proof that a detector is exploitable. Explicit
+    expected observations in risk_surface can produce confirmed_onchain;
+    otherwise a matching case remains inferred_from_case. RPC errors are
+    returned as unavailable and never clear an existing finding.
+    """
+    env = env or {}
+    rpc_url = env.get("SOLANA_RPC_URL", "")
+    pools = record.get("pools") or []
+    addresses = []
+    for pool in pools:
+        if isinstance(pool, str):
+            addresses.append(pool)
+        elif isinstance(pool, dict):
+            address = pool.get("account") or pool.get("address") or pool.get("vault")
+            if address:
+                addresses.append(address)
+    addresses.extend(record.get("pool_accounts") or [])
+    addresses = list(dict.fromkeys(addresses))
+    if not rpc_url or not addresses or requests is None:
+        return {"check": "onchain_observation", "status": "unavailable",
+                "reason": "rpc_or_pool_account_unavailable", "preserved_finding": True}
+    observed = []
+    for address in addresses:
+        try:
+            response = requests.post(
+                rpc_url,
+                json={"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo",
+                      "params": [address, {"encoding": "jsonParsed"}]},
+                timeout=30,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if "error" in payload:
+                raise RuntimeError(str(payload["error"]))
+            value = (payload.get("result") or {}).get("value")
+            observed.append({"address": address, "exists": value is not None,
+                             "owner": (value or {}).get("owner"), "lamports": (value or {}).get("lamports")})
+        except Exception as exc:
+            return {"check": "onchain_observation", "status": "unavailable",
+                    "reason": "rpc_request_failed", "error_type": type(exc).__name__,
+                    "address": address, "preserved_finding": True}
+    risk_surface = record.get("risk_surface") or {}
+    expected = risk_surface.get("onchain_observation") or {}
+    expected_accounts = set(expected.get("accounts") or [])
+    observed_addresses = {item["address"] for item in observed if item["exists"]}
+    matches_account = not expected_accounts or bool(observed_addresses & expected_accounts)
+    active = []
+    if risk_surface.get("cache_window"):
+        active.append(f"cache_window:{risk_surface['cache_window']}")
+    if len(risk_surface.get("price_sources") or []) > 1:
+        active.append(f"price_sources:{len(risk_surface['price_sources'])}")
+    expected_surface = set(expected.get("matched_risk_surface") or [])
+    matches_surface = not expected_surface or expected_surface.issubset(set(active))
+    status = "confirmed_onchain" if expected and matches_account and matches_surface else "inferred_from_case"
+    return {"check": "onchain_observation", "status": status, "accounts": observed,
+            "matched_risk_surface": active, "direct_evidence": status == "confirmed_onchain"}
+
+
 def verify_finding(record: dict[str, Any], evidence: list[dict[str, Any]],
                    env: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Recheck existing observations using supplied independent evidence.
@@ -131,6 +196,15 @@ def verify_finding(record: dict[str, Any], evidence: list[dict[str, Any]],
     the original observation.
     """
     verification: list[dict[str, Any]] = []
+    env = env or {}
+    if env:
+        term = record.get("protocol_id") or record.get("id") or ""
+        provider_results = search_incidents(term, config=record.get("config"), env=env)
+        existing_news = record.get("news") or []
+        record["news"] = existing_news + [item for item in provider_results if item not in existing_news]
+        record["incident_providers"] = incident_provider_log(term, config=record.get("config"), env=env)
+    else:
+        record.setdefault("incident_providers", [])
     documented = build_documented_vulnerabilities(record)
     record["documented_vulnerabilities"] = documented
     contradictions: list[dict[str, Any]] = []
@@ -148,6 +222,9 @@ def verify_finding(record: dict[str, Any], evidence: list[dict[str, Any]],
             contradictions.append(contradiction)
             verification.append({"check": "contradiction", "status": "contradictory", **contradiction})
     record["contradictions"] = contradictions
+    onchain = check_onchain_observation(record, env)
+    record["onchain_observation"] = onchain
+    verification.append(onchain)
     for item in evidence:
         verification.append({"check": "observation", "status": "inference",
                               "source": item.get("source", "unknown"),
