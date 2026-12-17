@@ -47,16 +47,36 @@ def resolve_pools(rpc_url: str, program_ids: list[str], limit: int = 50) -> list
             res = _rpc(rpc_url, "getProgramAccounts", [pid, {"encoding": "base64", "dataSlice": {"offset": 0, "length": 0}}])
             for acc in (res.get("result") or [])[:limit]:
                 pools.append(PoolInfo(account=acc.get("pubkey"), type="program_account",
-                                      lamports=int(acc.get("account", {}).get("lamports", 0))))
+                                      lamports=int(acc.get("account", {}).get("lamports", 0)),
+                                      owner_program=pid))
         except Exception:
             continue
     return pools
 
 
+def resolve_relationships(rpc_url: str, mints: list[MintInfo], programs: list[ProgramInfo],
+                          pools: list[PoolInfo]) -> list[dict[str, Any]]:
+    """Return evidence-backed links without treating labels as ownership proof."""
+    relationships = []
+    program_ids = {p.program_id for p in programs}
+    for mint in mints:
+        if mint.mint_authority in program_ids:
+            relationships.append({"from": mint.mint, "to": mint.mint_authority,
+                                  "relation": "mint_authority", "status": "confirmed",
+                                  "confidence": 1.0, "basis": "mint account mintAuthority",
+                                  "evidence": "direct on-chain authority"})
+    for pool in pools:
+        relationships.append({"from": pool.account, "to": pool.owner_program,
+                              "relation": "pool_candidate", "status": "inferred",
+                              "confidence": 0.65, "basis": "program account ownership",
+                              "evidence": "returned by getProgramAccounts; pool role not decoded"})
+    return relationships
+
+
 def build_entity(rpc_url: str, mints: list[str], programs: list[dict]) -> dict[str, Any]:
     """Return a raw entity dict ready for source_intel / architecture."""
-    return {
-        "mints": [resolve_mint(rpc_url, m) for m in mints] if rpc_url else [MintInfo(mint=m) for m in mints],
-        "programs": [resolve_program(rpc_url, p["id"], p.get("label")) for p in programs],
-        "pools": resolve_pools(rpc_url, [p["id"] for p in programs]) if rpc_url else [],
-    }
+    resolved_mints = [resolve_mint(rpc_url, m) for m in mints] if rpc_url else [MintInfo(mint=m) for m in mints]
+    resolved_programs = [resolve_program(rpc_url, p["id"], p.get("label")) for p in programs]
+    resolved_pools = resolve_pools(rpc_url, [p["id"] for p in programs]) if rpc_url else []
+    return {"mints": resolved_mints, "programs": resolved_programs, "pools": resolved_pools,
+            "relationships": resolve_relationships(rpc_url, resolved_mints, resolved_programs, resolved_pools)}
