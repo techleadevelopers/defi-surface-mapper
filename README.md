@@ -42,6 +42,7 @@ Copy-Item .env.example .env
 
 python -m defi_recon.cli discover --out recon_candidates.jsonl
 python -m defi_recon.cli recon --input recon_candidates.jsonl --out recon.jsonl
+python -m defi_recon.cli verify --from-recon recon.jsonl
 python -m defi_recon.cli verify --case cases/hylo.json --dry-run --out findings.jsonl
 python -m defi_recon.cli storage import --from findings.jsonl --to sqlite
 ~~~
@@ -64,6 +65,12 @@ python -m defi_recon.cli recon --input recon_candidates.jsonl --out recon.jsonl
 deduplica contas encontradas por múltiplos RPCs. `recon` resolve as contas como
 programa/owner e pool candidato, classifica a arquitetura e aplica a fila:
 
+Além da opção seed-based de launchpad, `helius_webhook`/`events` ingere eventos
+de `initializeMint`/`initializeMint2`, deploy BPF `DeployWithMaxDataLen` e criação
+de pools Raydium/Orca/Meteora. O provider opcional `logs_subscribe` usa uma janela
+limitada de `logsSubscribe`; todos produzem o mesmo candidato `{kind, id, source,
+slot, tx}` e passam pelo mesmo dedupe/provenance.
+
 - `token_only` fica em `inventory` e nunca é enviado a `verify`;
 - `financial`/arquiteturas financeiras atingem `verify` somente quando o score
   ultrapassa `phase1.risk_queue.threshold`;
@@ -74,6 +81,14 @@ programa/owner e pool candidato, classifica a arquitetura e aplica a fila:
 O fluxo aberto não presume que uma conta de launchpad seja um pool financeiro:
 ownership é evidência de relação, enquanto a função econômica continua sujeita
 à resolução de entidade, source intelligence e detectors da risk surface.
+
+`verify --from-recon` é o orquestrador Fase 1→Fase 2: lê apenas registros com
+`queue: verify`, processa cada candidato em dry-run e grava `findings_<id>.jsonl`.
+Candidatos em `inventory`, incluindo `token_only`, não entram na fila. Para
+descoberta orientada por incidentes, habilite `incidents` em
+`phase1.discovery.sources` e informe `INCIDENT_DISCOVERY_TERMS`; IDs Solana
+explicitamente citados viram candidatos `source: incident` com reference, data e
+provenance preservados. A opção seed-based `launchpad` continua independente.
 
 ## Arquitetura e funções
 
