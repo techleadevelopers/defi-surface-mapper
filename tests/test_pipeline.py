@@ -20,10 +20,11 @@ from defi_recon.phase1.entity_resolver import resolve_relationships
 from defi_recon.phase1.risk_surface import build_cross_program_graph
 from defi_recon.phase1.source_intel import (
     build_documented_vulnerabilities, inspect_public_source, inspect_program_deployment,
+    incident_provider_log,
 )
 from defi_recon.phase2.verification import (
     check_economic_quantity, check_update_rules, invariant_liquidity,
-    invariant_share_rate, verify_finding,
+    invariant_share_rate, verify_finding, check_onchain_observation,
 )
 from defi_recon.models import MintInfo, ProgramInfo, PoolInfo
 from defi_recon.storage import JsonlStorage, SqliteStorage, get_storage
@@ -75,7 +76,7 @@ def test_finalize_finding_dry_run():
     cfg = {"phase2": {"severity": {"critical_pool_impact_pct": 50, "high_pool_impact_pct": 10}}}
     f = finalize_finding(rec, hs, ev, sim, caps, cfg)
     assert f.exploitable is False  # dry run has no pnl
-    assert f.severity == "critical"  # documented and exploited evidence is historical risk
+    assert f.severity == "info"  # placeholder citation cannot confirm history
 
 
 def test_discovery_dedupe_preserves_provenance():
@@ -148,12 +149,13 @@ def test_cross_program_path_is_explicit():
 def test_hylo_documented_exploit_golden():
     rec = load_case()
     docs = build_documented_vulnerabilities(rec)
-    exploited = next(item for item in docs if item["status"] == "documented_and_exploited")
-    assert exploited["matched_risk_surface"] == ["cache_window:epoch", "price_sources:2"]
+    placeholder = next(item for item in docs if item["evidence_status"] == "placeholder")
+    assert placeholder["confirmation"] == "unverified"
+    assert placeholder["status"] == "documented_unfixed"
     finding = finalize_finding(rec, [], [], SimulationResult(fork="dry_run"), None,
                                {"phase2": {"severity": {}}})
-    assert finding.severity == "critical"
-    assert finding.documented_risk_score >= 50
+    assert finding.severity == "info"
+    assert finding.documented_risk_score == 0
 
 
 def test_healthy_target_has_no_documented_false_positive():
@@ -162,7 +164,8 @@ def test_healthy_target_has_no_documented_false_positive():
     docs = build_documented_vulnerabilities(rec)
     score, _ = score_documented_vulnerabilities(rec, {})
     finding = finalize_finding(rec, [], [], SimulationResult(fork="dry_run"), None, {})
-    assert docs == []
+    assert docs[0]["evidence_status"] == "placeholder"
+    assert docs[0]["confirmation"] == "unverified"
     assert score == 0
     assert finding.severity == "info"
 
@@ -253,7 +256,7 @@ def test_fallback_provider_never_confirms_and_is_cached(monkeypatch):
     docs = build_documented_vulnerabilities({
         "risk_surface": {"cache_window": "epoch"}, "news": first,
     })
-    assert docs[0]["evidence_status"] == "unverified_mention"
+    assert docs[0]["evidence_status"] == "placeholder"
     assert docs[0]["confirmation"] == "unverified"
 
 
@@ -263,3 +266,107 @@ def test_verification_is_deterministic_for_same_record():
     first = verify_finding(dict(rec), evidence, {})
     second = verify_finding(dict(rec), evidence, {})
     assert first == second
+
+
+def test_placeholder_reference_is_unverified_and_real_provider_wins():
+    rec = {"id": "target", "risk_surface": {"cache_window": "epoch"},
+           "documented_vulnerabilities": [
+               {"source": "report", "reference": "https://example.com/report",
+                "date": "2026-07", "title": "stale price"},
+               {"source": "incident", "reference": "https://real.example/report",
+                "date": "2026-08", "title": "stale price",
+                "exploited_in_incident": True},
+           ]}
+    docs = build_documented_vulnerabilities(rec)
+    assert len(docs) == 1
+    assert docs[0]["reference"] == "https://real.example/report"
+    assert docs[0]["confirmation"] == "confirmed"
+
+
+def test_placeholder_reference_is_retained_but_never_confirms():
+    docs = build_documented_vulnerabilities({
+        "risk_surface": {"cache_window": "epoch"},
+        "documented_vulnerabilities": [{
+            "source": "audit", "reference": "https://example.com/report",
+            "date": "2026-07", "title": "stale price",
+        }],
+    })
+    assert docs[0]["evidence_status"] == "placeholder"
+    assert docs[0]["confirmation"] == "unverified"
+
+
+def test_provider_log_includes_disabled_and_empty_states(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    monkeypatch.setattr(source_intel, "fetch_defillama_incidents", lambda *args: [])
+    monkeypatch.setattr(source_intel, "fetch_rekt_incidents", lambda *args: [])
+    config = {"phase1": {"incidents": {"providers": {
+        "defillama": True, "rekt": False, "google_news": False,
+        "github": False, "helius": False}}}}
+    source_intel.search_incidents("provider-log", config=config, env={})
+    statuses = {item["provider"]: item["status"] for item in incident_provider_log(
+        "provider-log", config=config, env={})}
+    assert statuses["defillama"] == "empty"
+    assert statuses["rekt"] == "disabled"
+
+
+def test_onchain_rpc_failure_is_unavailable_and_preserves_finding(monkeypatch):
+    from defi_recon.phase2 import verification
+    def fail(*args, **kwargs):
+        raise RuntimeError("rpc down")
+    monkeypatch.setattr(verification.requests, "post", fail)
+    result = check_onchain_observation({
+        "pools": [{"account": "POOL"}],
+        "risk_surface": {"cache_window": "epoch"},
+    }, {"SOLANA_RPC_URL": "https://rpc.invalid"})
+    assert result["status"] == "unavailable"
+    assert result["preserved_finding"] is True
+
+
+def test_healthy_target_does_not_become_exploitable_from_provider_evidence(monkeypatch):
+    from defi_recon.phase2 import verification
+    monkeypatch.setattr(verification, "search_incidents", lambda *args, **kwargs: [])
+    record = {"protocol_id": "jito", "risk_surface": {"cache_window": "block",
+              "price_sources": ["live"]}, "pools": []}
+    result = verify_finding(record, [], {"SOLANA_RPC_URL": "https://rpc.invalid"})
+    assert record["documented_vulnerabilities"] == []
+    assert record["onchain_observation"]["status"] == "unavailable"
+    assert not any(item.get("status") == "documented_and_exploited" for item in result)
+
+
+def test_onchain_observation_requires_explicit_surface_match(monkeypatch):
+    from defi_recon.phase2 import verification
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"result": {"value": {"owner": "PROGRAM", "lamports": 10}}}
+
+    monkeypatch.setattr(verification.requests, "post", lambda *args, **kwargs: Response())
+    result = check_onchain_observation({
+        "pools": [{"account": "POOL"}],
+        "risk_surface": {"cache_window": "epoch", "price_sources": ["live", "cached"],
+                          "onchain_observation": {
+                              "accounts": ["POOL"],
+                              "matched_risk_surface": ["cache_window:epoch", "price_sources:2"],
+                          }},
+    }, {"SOLANA_RPC_URL": "https://rpc.invalid"})
+    assert result["status"] == "confirmed_onchain"
+
+
+def test_verify_calls_incident_provider_and_records_log(monkeypatch):
+    from defi_recon.phase2 import verification
+    calls = {"count": 0}
+
+    def provider(*args, **kwargs):
+        calls["count"] += 1
+        return []
+
+    monkeypatch.setattr(verification, "search_incidents", provider)
+    monkeypatch.setattr(verification, "incident_provider_log", lambda *args, **kwargs: [
+        {"provider": "defillama", "status": "empty"}])
+    record = {"protocol_id": "kamino", "risk_surface": {}, "pools": []}
+    verify_finding(record, [], {"SOLANA_RPC_URL": "https://rpc.invalid"})
+    assert calls["count"] == 1
+    assert record["incident_providers"][0]["status"] == "empty"
