@@ -1,0 +1,188 @@
+"""Independent checks for phase-2 observations.
+
+The verifier is deliberately conservative. It annotates evidence and never
+turns an unavailable or fallback-only observation into a confirmed finding.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+from ..phase1.source_intel import build_documented_vulnerabilities
+
+try:
+    import requests
+except ImportError:  # pragma: no cover
+    requests = None
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        text = str(value)
+        if len(text) == 7:
+            text += "-01"
+        if len(text) == 10:
+            text += "T00:00:00+00:00"
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def check_freshness(timestamp: Any, max_age_seconds: int | None = None) -> dict[str, Any]:
+    parsed = _parse_timestamp(timestamp)
+    if parsed is None:
+        return {"check": "freshness", "status": "unverified", "reason": "missing_or_invalid_timestamp"}
+    age_days = max(0, (datetime.now(timezone.utc).date() - parsed.date()).days)
+    result = {"check": "freshness", "status": "observed", "age_days": age_days}
+    if max_age_seconds is not None:
+        result["status"] = "fresh" if age_days * 86400 <= max_age_seconds else "stale"
+    return result
+
+
+def check_economic_quantity(observation: dict[str, Any]) -> dict[str, Any]:
+    left = observation.get("left_quantity")
+    right = observation.get("right_quantity")
+    left_unit = observation.get("left_unit")
+    right_unit = observation.get("right_unit")
+    if left is None or right is None or not left_unit or not right_unit:
+        return {"check": "economic_quantity", "status": "unverified",
+                "reason": "quantity_or_unit_missing"}
+    if left_unit != right_unit:
+        return {"check": "economic_quantity", "status": "contradictory",
+                "reason": "different_units", "left_unit": left_unit, "right_unit": right_unit}
+    return {"check": "economic_quantity", "status": "comparable",
+            "same_unit": True, "left": left, "right": right}
+
+
+def check_update_rules(observation: dict[str, Any]) -> dict[str, Any]:
+    documented = observation.get("documented_update_rule")
+    observed = observation.get("observed_update_rule")
+    if not documented or not observed:
+        return {"check": "update_rule", "status": "unverified",
+                "reason": "documented_or_observed_rule_missing"}
+    return {"check": "update_rule", "status": "consistent" if documented == observed else "contradictory",
+            "documented": documented, "observed": observed}
+
+
+def invariant_share_rate(total_assets: int | float, total_shares: int | float,
+                         rate: int | float) -> dict[str, Any]:
+    if total_shares <= 0:
+        return {"invariant": "share_rate", "status": "unverified", "reason": "non_positive_shares"}
+    expected = total_assets / total_shares
+    return {"invariant": "share_rate", "status": "pass" if expected == rate else "fail",
+            "expected": expected, "observed": rate}
+
+
+def invariant_liquidity(reserves: int | float, liabilities: int | float,
+                        reported: int | float) -> dict[str, Any]:
+    expected = reserves - liabilities
+    return {"invariant": "liquidity", "status": "pass" if expected == reported else "fail",
+            "expected": expected, "observed": reported}
+
+
+def _source_check(source: dict[str, Any], role: str) -> dict[str, Any]:
+    result = dict(source)
+    result["role"] = role
+    result["status"] = source.get("status", "unverified")
+    result.setdefault("direct_evidence", False)
+    return result
+
+
+def read_only_rpc(source: dict[str, Any], method: str = "getSlot",
+                  params: list | None = None) -> dict[str, Any]:
+    """Query one configured source without mutating chain state."""
+    if requests is None or not source.get("url") or source.get("read_only") is False:
+        return {"source": source.get("name", "unknown"), "status": "unverified",
+                "reason": "source_unavailable_or_not_read_only"}
+    try:
+        response = requests.post(source["url"], json={"jsonrpc": "2.0", "id": 1,
+                                                        "method": method, "params": params or []}, timeout=30)
+        response.raise_for_status()
+        payload = response.json()
+        if "error" in payload:
+            return {"source": source.get("name", "unknown"), "status": "failed",
+                    "error": payload["error"]}
+        return {"source": source.get("name", "unknown"), "status": "observed",
+                "method": method, "result": payload.get("result"), "direct_evidence": True}
+    except Exception as exc:
+        return {"source": source.get("name", "unknown"), "status": "failed",
+                "error_type": type(exc).__name__}
+
+
+def collect_source_evidence(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    results = []
+    for source in sources:
+        result = read_only_rpc(source, source.get("method", "getSlot"), source.get("params", []))
+        result["fallback"] = bool(source.get("fallback"))
+        results.append(result)
+    return results
+
+
+def verify_finding(record: dict[str, Any], evidence: list[dict[str, Any]],
+                   env: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Recheck existing observations using supplied independent evidence.
+
+    Case files may provide ``independent_evidence`` and ``fallback_evidence``.
+    A primary failure causes fallback to be attempted, but fallback remains
+    explicitly unverified unless it contains direct evidence and agrees with
+    the original observation.
+    """
+    verification: list[dict[str, Any]] = []
+    documented = build_documented_vulnerabilities(record)
+    record["documented_vulnerabilities"] = documented
+    contradictions: list[dict[str, Any]] = []
+    for vulnerability in documented:
+        item = {"check": "documented_vulnerability", "status": vulnerability["status"],
+                             "evidence_status": vulnerability["evidence_status"],
+                             "confirmation": vulnerability["confirmation"],
+                             "contradiction": vulnerability["contradiction"],
+                             "matched_risk_surface": vulnerability["matched_risk_surface"]}
+        verification.append(item)
+        if vulnerability["contradiction"]:
+            contradiction = {"type": "documented_vs_detector",
+                             "reason": "audit says fixed, on-chain still shows pattern",
+                             "matched_risk_surface": vulnerability["matched_risk_surface"]}
+            contradictions.append(contradiction)
+            verification.append({"check": "contradiction", "status": "contradictory", **contradiction})
+    record["contradictions"] = contradictions
+    for item in evidence:
+        verification.append({"check": "observation", "status": "inference",
+                              "source": item.get("source", "unknown"),
+                              "direct_evidence": item.get("source") not in ("hypothesis", None)})
+        if item.get("date"):
+            verification.append(check_freshness(item.get("date")))
+        if any(key in item for key in ("left_quantity", "right_quantity", "left_unit", "right_unit")):
+            verification.append(check_economic_quantity(item))
+        if any(key in item for key in ("documented_update_rule", "observed_update_rule")):
+            verification.append(check_update_rules(item))
+
+    independent = list(record.get("independent_evidence") or [])
+    configured_sources = record.get("evidence_sources") or []
+    if configured_sources:
+        independent.extend(collect_source_evidence(configured_sources))
+    fallback = record.get("fallback_evidence") or []
+    for source in independent:
+        verification.append(_source_check(source, "independent"))
+    if fallback and (not independent or any(source.get("status") == "failed" for source in independent)):
+        for source in fallback:
+            item = _source_check(source, "fallback")
+            item["status"] = "unverified" if item.get("status") == "confirmed" else item["status"]
+            item["fallback_does_not_confirm"] = True
+            verification.append(item)
+    observed = [source for source in independent if source.get("status") == "observed"]
+    values = {repr(source.get("observation", source.get("result"))) for source in observed}
+    if len(values) > 1:
+        verification.append({"check": "source_consensus", "status": "contradictory",
+                             "sources": [source.get("source") for source in observed]})
+    elif len(observed) >= 2:
+        verification.append({"check": "source_consensus", "status": "corroborated",
+                             "sources": [source.get("source") for source in observed],
+                             "confirmed": False,
+                             "reason": "independent RPC corroboration is not finding confirmation"})
+    if not independent and not fallback:
+        verification.append({"check": "independent_source", "status": "unverified",
+                             "reason": "no_independent_source_available"})
+    return verification
