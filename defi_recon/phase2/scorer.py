@@ -6,6 +6,7 @@ from typing import Any
 from ..models import FindingRecord, SimulationResult
 from ..phase1.source_intel import build_documented_vulnerabilities
 from .economic import assess_economic_impact
+from .state import transition_state
 
 
 def score_documented_vulnerabilities(record: dict[str, Any], cfg: dict) -> tuple[int, list[dict[str, Any]]]:
@@ -50,24 +51,56 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
     invariant = primary.get("invariant")
     reproduction = primary.get("reproduction_method")
     refutation = primary.get("refutation_criterion")
-    quality = float(primary.get("quality", 0.0) or 0.0)
+    try:
+        quality = float(primary.get("quality", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        quality = 0.0
+    if not quality == quality or quality in (float("inf"), float("-inf")):
+        quality = 0.0
     invariant_ready = bool(invariant and reproduction and refutation)
     simulation_verified = (getattr(sim, "status", "inconclusive") == "verified" and
+                           getattr(sim, "fork", "") in {"local", "surfpool"} and
                            bool(getattr(sim, "reproduction", False)) and
                            bool(getattr(sim, "invariant_violated", False)))
-    initial_state = "verified_invariant" if invariant_ready and caps_block is False and simulation_verified else "candidate"
     documented_score, documented = score_documented_vulnerabilities(record, cfg)
     contradictions = [{"type": "documented_vs_detector",
                        "reason": "audit says fixed, on-chain still shows pattern",
                        "matched_risk_surface": doc["matched_risk_surface"]}
                       for doc in documented if doc["contradiction"]]
+    precision_present = "precision" in record or "gates_passed" in record
+    precision_passed = bool(record.get("gates_passed", False)) if precision_present else True
+    blocking_reasons = []
+    if not invariant_ready:
+        blocking_reasons.append("hypothesis_incomplete")
+    if caps_block is not False:
+        blocking_reasons.append("caps_not_proven_bypassed")
+    if not simulation_verified:
+        blocking_reasons.append("simulation_not_verified")
+    if contradictions:
+        blocking_reasons.append("contradictory_evidence")
+    if primary.get("counter_evidence"):
+        blocking_reasons.append("counter_evidence_present")
+    if not precision_passed:
+        blocking_reasons.append("precision_gates_failed")
+    verification_complete = not blocking_reasons
+    initial_state = "verified_invariant" if verification_complete else "candidate"
     documented_score = min(100, documented_score + len(contradictions) *
                            cfg.get("phase2", {}).get("documented_vulnerabilities", {})
                            .get("documented_fixed_detector_contradiction", 15))
     economic_input = {"simulation": sim, "state": initial_state,
                       "reproduction": bool(getattr(sim, "reproduction", False)),
-                      "artificial_conditions": getattr(sim, "artificial_conditions", None)}
+                      "artificial_conditions": getattr(sim, "artificial_conditions", None),
+                      "verification_complete": verification_complete}
     economic = assess_economic_impact(economic_input, record)
+    if economic["state"] == "economic_impact_confirmed":
+        verified_state = transition_state(
+            "candidate", "verified_invariant",
+            {"invariant_verified": verification_complete},
+        )
+        transition_state(
+            verified_state, "economic_impact_confirmed",
+            {"invariant_verified": True, "economic_impact_confirmed": True},
+        )
     exploitable = economic["state"] == "economic_impact_confirmed"
     sev = severity_from_pnl(sim.pnl_usd, sim.pool_impact_pct, cfg) if exploitable else "info"
     severity_rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -100,4 +133,8 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         refutation_criterion=refutation,
         hypothesis_quality=quality if invariant_ready else 0.0,
         economic_impact=economic,
+        verification_gates={"passed": verification_complete, "blocking_reasons": blocking_reasons,
+                            "precision_present": precision_present,
+                            "simulation_verified": simulation_verified,
+                            "contradictions": bool(contradictions)},
     )

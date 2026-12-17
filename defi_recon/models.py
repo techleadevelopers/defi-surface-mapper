@@ -152,6 +152,11 @@ class SimulationResult:
     artificial_conditions: Optional[bool] = None
     error: Optional[str] = None
     status: str = "inconclusive"
+    cloned_accounts: list[str] = field(default_factory=list)
+    validator_command: list[str] = field(default_factory=list)
+    simulation_script: Optional[str] = None
+    result_path: Optional[str] = None
+    economic_validation: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -200,6 +205,7 @@ class FindingRecord:
     refutation_criterion: Optional[str] = None
     hypothesis_quality: float = 0.0
     economic_impact: dict[str, Any] = field(default_factory=dict)
+    verification_gates: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
