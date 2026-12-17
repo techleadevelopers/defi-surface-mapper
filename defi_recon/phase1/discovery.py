@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import base64
 from typing import Any
 
 try:
@@ -247,12 +248,13 @@ def discover_from_rpc_program(rpc_url: str, program_id: str, limit: int = 100) -
     not require a preconfigured token list.  Account ownership is retained as
     provenance so callers can decide how strongly to classify a candidate.
     """
+    raydium_v4 = program_id == "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8"
+    config = {"encoding": "base64", "withContext": True} if raydium_v4 else {
+        "encoding": "jsonParsed", "dataSlice": {"offset": 0, "length": 0},
+        "withContext": True,
+    }
     try:
-        res = _rpc_call(rpc_url, "getProgramAccounts", [program_id, {
-            "encoding": "jsonParsed",
-            "dataSlice": {"offset": 0, "length": 0},
-            "withContext": True,
-        }])
+        res = _rpc_call(rpc_url, "getProgramAccounts", [program_id, config])
     except Exception:
         return []
     out = []
@@ -264,6 +266,17 @@ def discover_from_rpc_program(rpc_url: str, program_id: str, limit: int = 100) -
     for acc in result[:limit]:
         pubkey = acc.get("pubkey")
         if pubkey:
+            if raydium_v4:
+                data = (acc.get("account") or {}).get("data") or []
+                encoded = data[0] if isinstance(data, list) and data else ""
+                try:
+                    raw = base64.b64decode(encoded, validate=True)
+                except (ValueError, TypeError):
+                    raw = b""
+                fields = (raw[336:368], raw[368:400], raw[400:432],
+                          raw[432:464], raw[464:496])
+                if len(raw) < 496 or not any(field and any(field) for field in fields):
+                    continue
             out.append({"kind": "program_account", "id": pubkey,
                         "source": f"rpc_owner:{program_id}",
                         "slot": slot,

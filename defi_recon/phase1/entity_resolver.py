@@ -1,9 +1,23 @@
 """Entity Resolver — link mint <-> program <-> pool <-> vault <-> protocol."""
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 from ..models import MintInfo, ProgramInfo, PoolInfo
+
+
+RAYDIUM_AMM_V4_PROGRAM_ID = "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8"
+
+
+def _base58_encode(value: bytes) -> str:
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    number = int.from_bytes(value, "big")
+    encoded = ""
+    while number:
+        number, remainder = divmod(number, 58)
+        encoded = alphabet[remainder] + encoded
+    return alphabet[0] * (len(value) - len(value.lstrip(b"\x00"))) + (encoded or alphabet[0])
 
 
 def _rpc(rpc_url: str, method: str, params: list) -> dict:
@@ -84,14 +98,41 @@ def build_entity(rpc_url: str, mints: list[str], programs: list[dict]) -> dict[s
 
 def resolve_pool_account(rpc_url: str, pool_account: str,
                          owner_program: str | None = None) -> dict[str, Any]:
-    """Decode common parsed pool fields without external source lookups."""
+    """Decode pool fields from RPC without external source lookups.
+
+    Raydium AMM v4 stores the two token mints at byte offsets 400 and 432.
+    The account must contain at least one non-zero vault/mint/lp-mint field;
+    zero-filled program accounts are not valid pools and remain unresolved.
+    """
     try:
-        response = _rpc(rpc_url, "getAccountInfo", [pool_account, {"encoding": "jsonParsed"}])
+        encoding = "base64" if owner_program == RAYDIUM_AMM_V4_PROGRAM_ID else "jsonParsed"
+        response = _rpc(rpc_url, "getAccountInfo", [pool_account, {"encoding": encoding}])
         value = (response.get("result") or {}).get("value") or {}
     except Exception as exc:
         return {"status": "unavailable", "reason": type(exc).__name__, "mints": [],
                 "owner": owner_program}
     data = value.get("data") or {}
+    owner = value.get("owner") or owner_program
+    if owner == RAYDIUM_AMM_V4_PROGRAM_ID and isinstance(data, list) and data:
+        try:
+            raw = base64.b64decode(data[0], validate=True)
+        except (ValueError, TypeError):
+            raw = b""
+        fields = (raw[336:368], raw[368:400], raw[400:432], raw[432:464], raw[464:496])
+        if len(raw) < 496 or not any(field and any(field) for field in fields):
+            return {"status": "unresolved", "pool": pool_account, "owner": owner,
+                    "mints": [], "evidence": {"source": "getAccountInfo",
+                                                 "encoding": "base64", "layout": "raydium_amm_v4",
+                                                 "active": False}}
+        mints = [_base58_encode(raw[400:432]), _base58_encode(raw[432:464])]
+        if any(not field or not any(field) for field in (raw[400:432], raw[432:464])):
+            mints = []
+        return {"status": "resolved" if len(set(mints)) == 2 else "unresolved",
+                "pool": pool_account, "owner": owner, "mints": mints,
+                "resolution_source": "rpc",
+                "evidence": {"source": "getAccountInfo", "encoding": "base64",
+                             "layout": "raydium_amm_v4", "base_mint_offset": 400,
+                             "quote_mint_offset": 432, "active": True}}
     parsed = data.get("parsed") if isinstance(data, dict) else None
     info = parsed.get("info", {}) if isinstance(parsed, dict) else {}
     def first(*keys):
@@ -105,9 +146,9 @@ def resolve_pool_account(rpc_url: str, pool_account: str,
         return None
     base_mint = first("baseMint", "base_mint", "tokenA", "token_a", "mintA", "mint_a")
     quote_mint = first("quoteMint", "quote_mint", "tokenB", "token_b", "mintB", "mint_b")
-    owner = value.get("owner") or owner_program
     mints = [mint for mint in (base_mint, quote_mint) if isinstance(mint, str) and mint]
     return {"status": "resolved" if len(set(mints)) >= 2 and owner else "unresolved",
             "pool": pool_account, "owner": owner, "mints": list(dict.fromkeys(mints)),
+            "resolution_source": "rpc" if len(set(mints)) >= 2 and owner else None,
             "evidence": {"source": "getAccountInfo", "encoding": "jsonParsed",
                          "pool": pool_account, "owner": owner}}

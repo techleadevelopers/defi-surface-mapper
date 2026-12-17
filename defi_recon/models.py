@@ -107,6 +107,7 @@ class ReconRecord:
     discovered_slot: Optional[int] = None
     protocol: Optional[str] = None
     resolution: Optional[str] = None
+    resolution_source: Optional[str] = None
     resolution_reason: Optional[str] = None
     low_confidence: bool = False
     discovery_diagnostics: list[dict[str, Any]] = field(default_factory=list)
