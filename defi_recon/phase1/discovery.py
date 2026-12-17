@@ -88,12 +88,15 @@ def discover_from_creation_event(event: dict[str, Any],
     return candidates
 
 
-def discover_from_incidents(incidents: list[dict[str, Any]], env: dict[str, str] | None = None) -> list[dict]:
+def discover_from_incidents(incidents: list[dict[str, Any]], env: dict[str, str] | None = None,
+                            resolve_onchain: bool = True) -> list[dict]:
     """Turn cited incident identities into candidates using shared provenance."""
     from .source_intel import incident_to_candidates
     candidates = []
     for incident in incidents:
         candidates.extend(incident_to_candidates(incident, env))
+    if not resolve_onchain:
+        return candidates
     rpc_urls = []
     if env:
         rpc_urls = [env.get("SOLANA_RPC_URL", "")] + [env.get(f"SOLANA_RPC_URL_{i}", "") for i in range(1, 8)]
@@ -293,10 +296,14 @@ def dedupe(cands: list[dict]) -> list[dict]:
 
 
 def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None,
-                  mode: str = "all") -> list[dict]:
+                  mode: str = "all", source: str | None = None) -> list[dict]:
     """Aggregate all configured sources into a deduped candidate list."""
     if mode not in {"all", "incident", "new-mints"}:
         raise ValueError(f"unsupported discovery mode: {mode}")
+    configured_source = config.get("phase1", {}).get("discovery", {}).get("source", "all")
+    source = source or configured_source or "all"
+    if source not in {"all", "rpc", "github"}:
+        raise ValueError(f"unsupported discovery source: {source}")
     rpc_urls = [env.get("SOLANA_RPC_URL", "")] + [env.get(f"SOLANA_RPC_URL_{i}", "") for i in range(1, 8)]
     rpc_urls = list(dict.fromkeys(url for url in rpc_urls if url))
     all_cands: list[dict] = []
@@ -314,9 +321,9 @@ def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None
         for name in ("raydium", "orca", "meteora")
     }
 
-    event_mode = mode in {"all", "new-mints"}
-    incident_mode = mode in {"all", "incident"}
-    seed_mode = mode == "all"
+    event_mode = mode in {"all", "new-mints"} and source in {"all", "rpc"}
+    incident_mode = mode in {"all", "incident"} and source in {"all", "github"}
+    seed_mode = mode == "all" and source in {"all", "rpc"}
     event_enabled = event_mode and (mode == "new-mints" or
                                     "helius_webhook" in src_cfg or "events" in src_cfg or
                                     "creation_events" in src_cfg)
@@ -373,7 +380,10 @@ def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None
         for term in incident_terms:
             incidents = search_incidents(term, config=config, env=env)
             incident_found += len(incidents)
-            found = discover_from_incidents(incidents, env)
+            found = discover_from_incidents(incidents, env, resolve_onchain=source != "github")
+            if source == "github":
+                from .source_intel import enrich_unresolved_candidate
+                found = [enrich_unresolved_candidate(item, env, github_only=True) for item in found]
             incident_resolved += sum(1 for item in found if item.get("id"))
             all_cands += found
         report("incident", "no_resolvable_id" if incident_found and not incident_resolved else

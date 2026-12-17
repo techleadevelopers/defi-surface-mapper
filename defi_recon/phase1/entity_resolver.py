@@ -80,3 +80,34 @@ def build_entity(rpc_url: str, mints: list[str], programs: list[dict]) -> dict[s
     resolved_pools = resolve_pools(rpc_url, [p["id"] for p in programs]) if rpc_url else []
     return {"mints": resolved_mints, "programs": resolved_programs, "pools": resolved_pools,
             "relationships": resolve_relationships(rpc_url, resolved_mints, resolved_programs, resolved_pools)}
+
+
+def resolve_pool_account(rpc_url: str, pool_account: str,
+                         owner_program: str | None = None) -> dict[str, Any]:
+    """Decode common parsed pool fields without external source lookups."""
+    try:
+        response = _rpc(rpc_url, "getAccountInfo", [pool_account, {"encoding": "jsonParsed"}])
+        value = (response.get("result") or {}).get("value") or {}
+    except Exception as exc:
+        return {"status": "unavailable", "reason": type(exc).__name__, "mints": [],
+                "owner": owner_program}
+    data = value.get("data") or {}
+    parsed = data.get("parsed") if isinstance(data, dict) else None
+    info = parsed.get("info", {}) if isinstance(parsed, dict) else {}
+    def first(*keys):
+        for key in keys:
+            if info.get(key):
+                return info[key]
+            if isinstance(data, dict) and data.get(key):
+                return data[key]
+            if value.get(key):
+                return value[key]
+        return None
+    base_mint = first("baseMint", "base_mint", "tokenA", "token_a", "mintA", "mint_a")
+    quote_mint = first("quoteMint", "quote_mint", "tokenB", "token_b", "mintB", "mint_b")
+    owner = value.get("owner") or owner_program
+    mints = [mint for mint in (base_mint, quote_mint) if isinstance(mint, str) and mint]
+    return {"status": "resolved" if len(set(mints)) >= 2 and owner else "unresolved",
+            "pool": pool_account, "owner": owner, "mints": list(dict.fromkeys(mints)),
+            "evidence": {"source": "getAccountInfo", "encoding": "jsonParsed",
+                         "pool": pool_account, "owner": owner}}

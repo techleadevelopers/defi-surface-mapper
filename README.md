@@ -246,3 +246,29 @@ freshness, invariantes, contradições, golden HYLO, alvo saudável, determinism
 paridade JSONL↔SQLite/TTL. APIs/RPCs podem ficar indisponíveis ou mudar; sem dados
 o resultado é unverified, nunca seguro. Simulação depende de validator e contas
 clonáveis. PostgreSQL não está nas dependências base.
+### Seletor de fonte e estado atual
+
+`discover` aceita `--source rpc|github|all` (ou `phase1.discovery.source` em
+`config.yaml`). `all` é o padrão compatível; `rpc` executa somente eventos,
+owners, pools e launchpads via RPC; `github` executa somente a busca em lote
+para enriquecer candidatos de incidentes.
+
+~~~powershell
+python -m defi_recon.cli discover --mode new-mints --source rpc
+python -m defi_recon.cli discover --mode incident --source github
+python -m defi_recon.cli discover --source all
+~~~
+
+O RPC é a Fase 1 de runtime: um candidato `pool_provider:*` é resolvido
+diretamente por `getAccountInfo`, extraindo mints e owner/programa e marcando
+`architecture: amm`, sem GitHub ou Solscan no caminho crítico. A Fase 0 é o
+enriquecimento batch de GitHub (repo/code search, com cache e limite); ele é
+usado para incidentes com `protocol`/`name` e nunca é requisito para analisar
+um pool descoberto por RPC. O resumo inclui `rpc_resolved` e `github_resolved`.
+
+No estado atual, `discover` grava `recon_candidates_incident.jsonl` e
+`recon_candidates_new_mints.jsonl`; eles podem ser combinados no `recon
+--input`. `unresolved` e `low_confidence` continuam no inventário até haver
+evidência suficiente; somente `queue: verify` segue para `verify --from-recon`.
+HYLO permanece um golden de regressão; o alvo operacional é descobrir novos
+program IDs, pools e mints potencialmente vulneráveis.
