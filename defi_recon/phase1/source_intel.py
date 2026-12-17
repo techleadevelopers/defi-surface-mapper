@@ -541,12 +541,24 @@ def incident_to_candidates(incident: dict[str, Any], env: dict[str, str] | None 
         title = str(incident.get("title") or "").strip()
         protocol = re.split(r"\s+(?:exploit|hack|incident|vulnerability)\b", title, flags=re.I)[0].strip(" -:")
     reference = incident.get("reference") or incident.get("url") or incident.get("link")
+    date = incident.get("date") or incident.get("published")
+    provider = incident.get("provider", "incident")
+    if not addresses:
+        generic = str(protocol or "").strip().lower() in {"solana", "exploit", "hack", "incident", "vulnerability"}
+        return [{"protocol": protocol or "unknown", "source": "incident",
+                 "reference": reference, "date": date, "provider": provider,
+                 "verified_by": "fallback" if incident.get("verified_by") == "fallback" else "none",
+                 "evidence_basis": "inferred", "resolution": "unresolved",
+                 "low_confidence": generic,
+                 "provenance": {"provider": provider, "protocol_name": protocol or None,
+                                 "reference": reference, "extraction": "protocol_name_only",
+                                 "text_present": bool(text)}}]
     for address, kind in addresses:
         if (kind, address) in seen:
             continue
         seen.add((kind, address))
         deduped.append({"kind": kind, "id": address, "source": "incident",
-                        "reference": reference, "date": incident.get("date") or incident.get("published"),
+                        "reference": reference, "date": date,
                         "provenance": {"provider": incident.get("provider", "incident"),
                                         "protocol_name": protocol or None,
                                         "reference": reference, "extraction": "explicit_address",
