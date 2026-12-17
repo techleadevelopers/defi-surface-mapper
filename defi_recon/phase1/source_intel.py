@@ -22,6 +22,7 @@ except ImportError:  # pragma: no cover
 
 
 _INCIDENT_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_INCIDENT_PROVIDER_LOG: dict[str, list[dict[str, Any]]] = {}
 
 
 def fetch_github_repo_meta(repo: str, token: str) -> dict | None:
@@ -140,7 +141,23 @@ def _active_risk_detectors(risk_surface: dict[str, Any]) -> list[str]:
 def _has_citation(item: dict[str, Any]) -> bool:
     reference = item.get("reference") or item.get("url")
     date = item.get("date")
-    return bool(reference and str(reference).startswith(("http://", "https://")) and date)
+    return _reference_status(reference, date) == "cited"
+
+
+def _reference_status(reference: Any, date: Any) -> str:
+    """Classify a citation without treating a documentation placeholder as proof."""
+    if not reference or not date:
+        return "placeholder"
+    try:
+        parsed = urlparse(str(reference))
+        host = (parsed.hostname or "").lower().rstrip(".")
+    except ValueError:
+        return "placeholder"
+    if parsed.scheme not in ("http", "https") or not host:
+        return "placeholder"
+    if host in {"example.com", "example.org", "example.net", "example.invalid"}:
+        return "placeholder"
+    return "cited"
 
 
 def _cache_get(key: str, ttl: int) -> list[dict[str, Any]] | None:
@@ -363,7 +380,8 @@ def build_documented_vulnerabilities(record: dict[str, Any]) -> list[dict[str, A
         matched = [value for value in matched if value in active]
         remediated = bool(item.get("remediated", False))
         exploited = bool(item.get("exploited_in_incident", False))
-        cited = _has_citation(item)
+        evidence_status = _reference_status(item.get("reference") or item.get("url"), item.get("date"))
+        cited = evidence_status == "cited"
         verified_by = item.get("verified_by", "primary")
         fallback_only = verified_by == "fallback"
         same_context = (not item.get("protocol_id") or item.get("protocol_id") == record.get("id")) and (
@@ -386,16 +404,22 @@ def build_documented_vulnerabilities(record: dict[str, Any]) -> list[dict[str, A
             "remediation_evidence": item.get("remediation_evidence"),
             "exploited_in_incident": exploited, "incident_date": item.get("incident_date"),
             "matched_risk_surface": matched, "status": status,
-            "evidence_status": "cited" if cited and not fallback_only else "unverified_mention",
+            "evidence_status": ("cited" if cited and not fallback_only else
+                                "placeholder" if evidence_status == "placeholder" else "unverified_mention"),
             "evidence_basis": "direct" if cited and not fallback_only else "inferred",
             "verified_by": verified_by if cited and not fallback_only else ("fallback" if fallback_only else "none"),
             "same_protocol_version": same_context,
             "confirmation": "confirmed" if cited and not fallback_only and not remediated and bool(matched) else "unverified",
-            "contradiction": bool(cited and not fallback_only and remediated and matched),
+            "contradiction": bool(not fallback_only and remediated and matched),
         })
-        if cited:
+        if cited or evidence_status == "placeholder":
             normalized.append(item)
-    return normalized
+    # A real provider result wins over a case-file placeholder for the same claim.
+    real_titles = {item["title"].strip().lower() for item in normalized
+                   if item.get("evidence_status") == "cited"}
+    return [item for item in normalized
+            if not (item.get("evidence_status") == "placeholder" and
+                    item.get("title", "").strip().lower() in real_titles)]
 
 
 def search_incidents(term: str, limit: int = 5, config: dict | None = None,
@@ -421,22 +445,54 @@ def search_incidents(term: str, limit: int = 5, config: dict | None = None,
         except (RuntimeError, ValueError, OSError):
             persistent_storage = None
     results: list[dict[str, Any]] = []
-    if enabled["defillama"]:
-        results.extend(fetch_defillama_incidents(term, limit, ttl))
-    if enabled["rekt"] and len(results) < limit:
-        results.extend(fetch_rekt_incidents(term, limit - len(results), ttl))
+    provider_log: list[dict[str, Any]] = []
+
+    def query(name: str, fetcher, *args) -> list[dict[str, Any]]:
+        if not enabled[name]:
+            provider_log.append({"provider": name, "status": "disabled"})
+            return []
+        try:
+            rows = fetcher(*args)
+        except Exception as exc:  # providers must not break verification
+            provider_log.append({"provider": name, "status": "unavailable",
+                                 "error_type": type(exc).__name__})
+            return []
+        provider_log.append({"provider": name, "status": "ok" if rows else "empty",
+                             "count": len(rows)})
+        return rows
+
+    results.extend(query("defillama", fetch_defillama_incidents, term, limit, ttl))
+    if len(results) < limit:
+        results.extend(query("rekt", fetch_rekt_incidents, term, limit - len(results), ttl))
     if not results and enabled["google_news"]:
-        results.extend(fetch_google_news_incidents(term, limit, ttl))
-    if enabled["github"] and len(results) < limit:
+        results.extend(query("google_news", fetch_google_news_incidents, term, limit, ttl))
+    elif not enabled["google_news"]:
+        provider_log.append({"provider": "google_news", "status": "disabled"})
+    if len(results) < limit:
         repo = (env or {}).get("GITHUB_REPO", "")
-        results.extend(fetch_github_incidents(repo, (env or {}).get("GITHUB_TOKEN", ""), limit - len(results), ttl))
+        results.extend(query("github", fetch_github_incidents, repo,
+                             (env or {}).get("GITHUB_TOKEN", ""), limit - len(results), ttl))
     if enabled["helius"] and results:
         for result in results:
             result["on_chain_verification"] = verify_incident_on_chain(result, env or {}, ttl)
+        provider_log.append({"provider": "helius", "status": "ok"})
+    elif not enabled["helius"]:
+        provider_log.append({"provider": "helius", "status": "disabled"})
+    else:
+        provider_log.append({"provider": "helius", "status": "empty"})
     final = _cache_put(cache_key, results[:limit], ttl)
+    _INCIDENT_PROVIDER_LOG[cache_key] = deepcopy(provider_log)
     if persistent_storage is not None:
         persistent_storage.cache_set(cache_key, final)
     return final
+
+
+def incident_provider_log(term: str, limit: int = 5, config: dict | None = None,
+                          env: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Return the provider states from the last cached/search operation."""
+    enabled, _ = _provider_config(config, env)
+    key = f"aggregate:{term}:{limit}:{sorted(enabled.items())}"
+    return deepcopy(_INCIDENT_PROVIDER_LOG.get(key, []))
 
 
 def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dict | None = None) -> dict[str, Any]:
@@ -465,5 +521,6 @@ def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dic
         )
     if not record.get("news"):
         record["news"] = search_incidents(record.get("id", ""), config=config, env=env)
+    record["incident_providers"] = incident_provider_log(record.get("id", ""), config=config, env=env)
     record["documented_vulnerabilities"] = build_documented_vulnerabilities(record)
     return record
