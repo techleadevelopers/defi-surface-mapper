@@ -23,7 +23,7 @@
   "documented_vulnerabilities": [
     {
       "source": "postmortem",
-      "reference": "https://example.com/accretion-report",
+      "reference": "https://github.com/accretion-xyz/audit-reports/blob/main/2026-accretion-hylo-protocol-v2-audit-A26HYL1.pdf",
       "date": "2026-07",
       "title": "stale LST price within epoch",
       "severity_at_reporting": "info",
