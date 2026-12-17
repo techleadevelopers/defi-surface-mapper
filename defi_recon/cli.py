@@ -74,10 +74,17 @@ def _summary(records: list[Any], diagnostics: list[dict] | None = None) -> dict:
         values.append(value)
     def counts(field: str) -> dict[str, int]:
         return dict(sorted(Counter(str(value.get(field) or "unknown") for value in values).items()))
+    groups = Counter()
+    for value in values:
+        source = str(value.get("discovery_source") or value.get("source") or "unknown")
+        groups["event" if "event" in source or source.startswith("pool_provider:") else
+               "incident" if source == "incident" else "other"] += 1
     return {"total": len(values), "by_queue": counts("queue"),
             "by_architecture": counts("architecture"), "by_source": counts("discovery_source" if values and "discovery_source" in values[0] else "source"),
             "by_resolution": counts("resolution"),
             "by_risk_score": dict(sorted(Counter(str(value.get("risk_score", "unknown")) for value in values).items())),
+            "by_candidate_group": dict(sorted(groups.items())),
+            "verify_ready": sum(1 for value in values if value.get("queue") == "verify"),
             "discovery_diagnostics": diagnostics or []}
 
 
@@ -159,6 +166,9 @@ def cmd_recon(args, cfg, env):
             "documented_vulnerabilities": c.get("documented_vulnerabilities", []),
             "candidate_kind": c.get("kind"),
             "discovered_slot": c.get("slot"),
+            "architecture": c.get("architecture", "unknown"),
+            "risk_surface": c.get("risk_surface", {}),
+            "fork_accounts": c.get("fork_accounts", []),
             "protocol": c.get("protocol"),
             "resolution": c.get("resolution"),
             "resolution_reason": c.get("resolution_reason"),
