@@ -77,10 +77,15 @@ def _normalize_case(case: dict) -> dict:
 
 
 def cmd_discover(args, cfg, env):
-    cands = run_discovery(cfg, env)
+    diagnostics = []
+    cands = run_discovery(cfg, env, diagnostics)
+    for candidate in cands:
+        candidate["discovery_diagnostics"] = diagnostics
     out = args.out or "recon_candidates.jsonl"
     n = _persist_records(env, "recon", out, cands)
     print(f"[discover] {n} candidatos -> {out}")
+    if not cands:
+        print(json.dumps({"discovery_diagnostics": diagnostics}, ensure_ascii=False))
 
 
 def cmd_recon(args, cfg, env):
