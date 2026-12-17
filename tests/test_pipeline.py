@@ -15,8 +15,9 @@ from defi_recon.phase2.static_analysis import analyze_static
 from defi_recon.phase2.cap_check import check_caps
 from defi_recon.phase2.scorer import finalize_finding, score_documented_vulnerabilities
 from defi_recon.models import SimulationResult
-from defi_recon.phase1.discovery import dedupe, discover_from_rpc_program
+from defi_recon.phase1.discovery import dedupe, discover_from_rpc_program, discover_from_launchpad
 from defi_recon.phase1.entity_resolver import resolve_relationships
+from defi_recon.phase1.queue import apply_queue
 from defi_recon.phase1.risk_surface import build_cross_program_graph
 from defi_recon.phase1.source_intel import (
     build_documented_vulnerabilities, inspect_public_source, inspect_program_deployment,
@@ -136,6 +137,33 @@ def test_discovery_rpc_provenance(monkeypatch):
     monkeypatch.setattr(discovery, "_rpc_call", lambda *args: {"result": [{"pubkey": "POOL"}]})
     result = discover_from_rpc_program("rpc", "P")
     assert result[0]["provenance"]["owner"] == "P"
+
+
+def test_open_recon_launchpad_preserves_source_slot_and_separates_inventory(monkeypatch):
+    pump_fun = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+    def rpc(*args):
+        return {"result": {"context": {"slot": 321}, "value": [
+            {"pubkey": "POOL_A"}, {"pubkey": "POOL_B"}, {"pubkey": "POOL_C"},
+        ]}}
+    from defi_recon.phase1 import discovery
+    monkeypatch.setattr(discovery, "_rpc_call", rpc)
+    candidates = discover_from_launchpad("https://rpc", pump_fun, limit=10)
+    assert len(candidates) >= 3
+    assert all(item["source"] == f"launchpad:{pump_fun}" for item in candidates)
+    assert all(item["slot"] == 321 for item in candidates)
+
+    open_records = [
+        {"id": "MINT_A", "architecture": "token_only", "risk_surface": {}},
+        {"id": "POOL_A", "architecture": "amm", "risk_surface": {
+            "price_sources": ["live", "cached"], "cache_window": "epoch",
+            "caps_per_tx": False}},
+        {"id": "POOL_B", "architecture": "unknown", "risk_surface": {}},
+    ]
+    routed = apply_queue(open_records, {"phase1": {"risk_queue": {"threshold": 1},
+        "scoring": {"duplicate_price_source": 30, "cache_window_gt_block": 20,
+                     "no_cap_per_tx": 15}}})
+    assert [item.queue for item in routed] == ["inventory", "verify", "inventory"]
+    assert classify_architecture({"mints": [{"symbol": "TOKEN"}], "programs": []}) == "token_only"
 
 
 def test_cross_program_path_is_explicit():
