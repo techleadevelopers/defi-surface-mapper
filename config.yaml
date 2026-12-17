@@ -5,6 +5,14 @@ phase1:
       - dune
       - launchpad
     lookback_days: 30
+  incidents:
+    cache_ttl_seconds: 3600
+    providers:
+      defillama: true
+      rekt: true
+      google_news: true
+      github: true
+      helius: true
   risk_queue:
     threshold: 60
   scoring:
@@ -19,6 +27,10 @@ phase1:
     pausable_with_insurance: -15
 
 phase2:
+  documented_vulnerabilities:
+    documented_and_exploited: 50
+    documented_unfixed_with_detector: 30
+    documented_fixed_detector_contradiction: 15
   fork:
     required: true
     clone_accounts_from_case: true
