@@ -1,31 +1,168 @@
-# DeFi Recon — Solana vulnerability reconnaissance & verification
+# DeFi Surface Mapper
 
-Two-phase pipeline for discovering Solana protocols with financial logic and
-verifying whether a price/rate manipulation is actually exploitable.
+Reconhecimento e verificação de superfícies de risco financeiro em programas Solana.
+O sistema é read-only por padrão: consulta RPCs, fontes públicas e artefatos locais,
+sem enviar transações à mainnet. Simulações usam validator local.
 
-- **Phase 1 (recon)**: open universe. Discovery -> Entity Resolver ->
-  Source Intelligence -> Architecture Mapper -> Risk Surface -> Audit Queue.
-  Output: `recon.jsonl`.
-- **Phase 2 (verification)**: closed target. Hypothesis -> Static Analysis ->
-  Fork Simulation -> Cap Check -> Scorer -> `findings.jsonl`.
+## Objetivo e estado atual
 
-Read-only by default. No mainnet transactions are ever sent.
-Fork simulation runs against a local `solana-test-validator` clone.
+O pipeline transforma um universo aberto de programas em findings reproduzíveis:
 
-## Install
+- descoberta por deploy events, RPC, launchpads e providers existentes;
+- resolução de Mint, Program ID, Pool, Vault e Oracle;
+- source/IDL, ProgramData, upgrade authority, hash de bytecode e metadados;
+- detectores de preço, cache, taxa, caps, contabilidade, liquidez e dependências;
+- verificação independente, freshness, unidades, update rules, contradições e invariantes;
+- correlação de auditorias/incidentes em documented_vulnerabilities[];
+- persistência compatível em JSONL, SQLite e PostgreSQL opcional.
 
-```
+Dado ausente não é seguro. Falha de RPC preserva findings anteriores; fallback nunca
+confirma sozinho; indicadores sem prova permanecem unverified.
+
+## Fluxo lógico
+
+~~~text
+discover → providers → dedupe/provenance → recon_candidates.jsonl
+recon    → entity resolver → source intel → architecture
+         → risk surface/graph → risk queue → recon.jsonl
+verify   → hypotheses → static evidence → independent verification
+         → fork simulation → cap check → scorer → findings.jsonl
+~~~
+
+discover opera em universo aberto. recon enriquece e prioriza. verify opera em caso
+fechado e só confirma com evidência reproduzível compatível com o detector.
+
+## Instalação e CLI
+
+~~~powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+.\\.venv\\Scripts\\Activate.ps1
 pip install -r requirements.txt
+Copy-Item .env.example .env
 
-# Fase 1 (não precisa de chave; fontes vazias degradam para lista vazia)
 python -m defi_recon.cli discover --out recon_candidates.jsonl
 python -m defi_recon.cli recon --input recon_candidates.jsonl --out recon.jsonl
+python -m defi_recon.cli verify --case cases/hylo.json --dry-run --out findings.jsonl
+python -m defi_recon.cli storage import --from findings.jsonl --to sqlite
+~~~
 
-# Fase 2 com o caso HYLO, dry-run (sem fork, sem rede de escrita)
-python -m defi_recon.cli verify --case cases/hylo.json --dry-run
+discover, recon e verify permanecem compatíveis. dry-run evita fork e escritas.
+A migração de storage é explícita e não altera o JSONL de origem.
 
-# Testes
+## Arquitetura e funções
+
+### Entrada
+
+- defi_recon/cli.py: configura ambiente, normaliza casos, conecta fases e preserva CLI.
+- defi_recon/models.py: contratos MintInfo, ProgramInfo, PoolInfo, RiskSurface,
+  ReconRecord, FindingRecord e helpers JSONL.
+- config.yaml/.env.example: providers, thresholds, pesos, RPCs, TTL, fork e storage.
+
+### Fase 1 — Recon
+
+| Módulo | Funções | Lógica |
+|---|---|---|
+| phase1/discovery.py | run_discovery, dedupe, discover_from_deploy_events, discover_from_rpc_program | Agrega candidatos e mescla sources/provenance sem duplicação. |
+| phase1/entity_resolver.py | build_entity, resolve_mint, resolve_program, resolve_pools, resolve_relationships | Owner/authority/conta decodificada pode ser confirmed; indícios são inferred com confidence e basis. Nome nunca prova ownership. |
+| phase1/source_intel.py | attach_source_intel, inspect_program_deployment, inspect_public_source, search_incidents, build_documented_vulnerabilities | Une source/IDL a deployment e preserva bytecode, metadados e citações. |
+| phase1/architecture.py | classify_architecture, is_financial | Classifica o papel do programa. |
+| phase1/risk_surface.py | extract_risk_surface, detect_accounting_inconsistencies, build_cross_program_graph | Extrai detectores e paths cross-program. |
+| phase1/queue.py | score_risk, route_to_queue, apply_queue | Aplica scoring e prioriza revisão/verificação. |
+
+### Fase 2 — Verification
+
+| Módulo | Funções | Lógica |
+|---|---|---|
+| phase2/hypothesis.py | generate_hypotheses | Deriva hipóteses dos detectores ativos. |
+| phase2/static_analysis.py | analyze_static | Relaciona hipótese, auditoria, source e evidência estática. |
+| phase2/verification.py | verify_finding, collect_source_evidence, check_freshness, check_economic_quantity, check_update_rules | Reconsulta fontes independentes e registra tempo, unidades, regras e conflitos. |
+| phase2/fork_sim.py | run_simulation, build_clone_args | Reproduz localmente quando possível. |
+| phase2/cap_check.py | check_caps | None é dado indisponível, não sucesso. |
+| phase2/scorer.py | score_documented_vulnerabilities, severity_from_pnl, finalize_finding | Combina impacto, detector e documentação. |
+
+## Evidência e ciclo documentado
+
+Relações usam status, confidence e basis. confirmed exige evidência direta e
+reproduzível; inferred é associação plausível, mas não provada. Falha de fonte não
+apaga observação anterior nem a promove. Nome semelhante nunca prova associação.
+
+source_available, source_status e verified_deployment são distintos. Um repositório
+público não prova correspondência com o deployment on-chain. A inspeção preserva
+ProgramData, upgrade authority, bytecode hash e metadados. Retrieval failure é
+diferente de source unavailable.
+
+documented_vulnerabilities[] é aditivo ao JSONL:
+
+~~~json
+{
+  "source": "audit|incident|report|postmortem",
+  "reference": "https://example.invalid/report",
+  "date": "2026-07",
+  "title": "stale LST price within epoch",
+  "severity_at_reporting": "low",
+  "severity_current": "critical",
+  "remediated": false,
+  "remediation_evidence": null,
+  "exploited_in_incident": true,
+  "incident_date": "2026-08",
+  "matched_risk_surface": ["cache_window:epoch", "price_sources:2"],
+  "status": "documented_and_exploited",
+  "evidence_basis": "direct",
+  "verified_by": "primary"
+}
+~~~
+
+documented_unfixed + detector ativo confirma diretamente. documented_fixed +
+detector ativo registra contradictions[]. documented_and_exploited no mesmo
+protocolo/versão tem severidade mínima high e pode chegar a critical com impacto
+reproduzido. matched_risk_surface só recebe detectores que dispararam. Sem URL e
+data, o item é unverified_mention e nunca confirma. Ausência de notícia não mitiga.
+
+## Incident intelligence
+
+search_incidents é plugável e cacheado: DefiLlama e Rekt são camadas estruturadas
+primárias; Google News RSS e GitHub são fallback textual; Helius verifica anomalia
+on-chain, mas não substitui citação pública. URL e data são obrigatórios. Fallback
+mantém confirmed_by_fallback: false e verified_by: fallback. O cache por provider e
+consulta respeita INCIDENT_CACHE_TTL; toggles desligam providers.
+
+## Scoring, storage e configuração
+
+phase1.scoring pondera preço duplicado, cache, taxas, caps, auditoria e incidente;
+phase1.risk_queue decide a fila, não a explorabilidade. Verification separa
+observação, validação independente, reprodução por invariante/fork e classificação.
+documented_and_exploited tem peso alto; documented_unfixed confirma quando detector
+casa; documented_fixed com detector aumenta risco. Notícia sozinha nunca torna
+exploitable=true.
+
+storage.py define Storage:
+- JsonlStorage: default, DEFI_RECON_STORAGE=jsonl, formato atual.
+- SqliteStorage: defi_recon.db ou DEFI_RECON_SQLITE_PATH, tabelas recon, findings,
+  documented_vulnerabilities e incident_cache, com payload JSON.
+- PostgresStorage: somente com DEFI_RECON_STORAGE=postgres e DATABASE_URL; requer
+  psycopg2 separado.
+
+~~~powershell
+$env:DEFI_RECON_STORAGE = "sqlite"
+$env:DEFI_RECON_SQLITE_PATH = "defi_recon.db"
+pip install psycopg2-binary  # somente PostgreSQL
+$env:DEFI_RECON_STORAGE = "postgres"
+$env:DATABASE_URL = "postgresql://user:pass@host/db"
+~~~
+
+Consulte .env.example e config.yaml: SOLANA_RPC_URL/_1…_7, INCIDENT_PROVIDER_*,
+INCIDENT_CACHE_TTL, DEFI_RECON_STORAGE, DEFI_RECON_SQLITE_PATH, DATABASE_URL,
+FORK_* e phase1/phase2. Não commite credenciais.
+
+## Testes e limitações
+
+~~~powershell
 python -m pytest tests -q
-```
+git diff --check
+~~~
+
+A suíte cobre provenance, confirmed/inferred, source/deployment, fallback, citações,
+freshness, invariantes, contradições, golden HYLO, alvo saudável, determinismo e
+paridade JSONL↔SQLite/TTL. APIs/RPCs podem ficar indisponíveis ou mudar; sem dados
+o resultado é unverified, nunca seguro. Simulação depende de validator e contas
+clonáveis. PostgreSQL não está nas dependências base.
