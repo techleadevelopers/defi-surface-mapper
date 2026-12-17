@@ -1,0 +1,38 @@
+{
+  "id": "hylo",
+  "discovery_source": "manual",
+  "mints": [
+    {"mint": "5YMkXAYccHSGnHn9nob9xEvv6Pvka9DZWH7nTbotTu9E", "symbol": "hyUSD", "token2022": false, "mint_authority": "HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn"},
+    {"mint": "hy1oXYgrBW6PVcJ4s6s2FKavRdwgWTXdfE69AxT7kPT", "symbol": "hyloSOL", "token2022": false, "mint_authority": "HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn"}
+  ],
+  "programs": [
+    {"program_id": "HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn", "label": "exchange_v0.1", "verified_source": true},
+    {"program_id": "HysTabVUfmQBFcmzu1ctRd1Y1fxd66RBpboy1bmtDSQQ", "label": "stability_pool_v0.1", "verified_source": true}
+  ],
+  "pools": [],
+  "architecture": "cdp_stable_lst",
+  "risk_surface": {
+    "price_sources": ["live_stake_pool", "cached_epoch"],
+    "cache_window": "epoch",
+    "rate_derivation": "lamports/shares",
+    "caps_per_tx": false,
+    "cooldown": false,
+    "pausable": true,
+    "loss_absorber": "earn_pool_depositors"
+  },
+  "audit": [
+    {"auditor": "Accretion", "date": "2026-07", "finding": "stale LST price within epoch", "severity": "info", "remediated": false}
+  ],
+  "public_incidents": [
+    {"date": "2026-08", "loss_usd": 9860000, "attacker_profit_usd": 5190000, "execution": "11 flash loans / 12s", "post_mortem_confirmed": true}
+  ],
+  "expected_simulation": {
+    "donation_sol": 25000,
+    "rate_delta_pct": 13.0,
+    "flash_loan_size_sol": 322000,
+    "pnl_usd": 5190000,
+    "pool_impact_pct": 78
+  },
+  "fork_accounts": [],
+  "simulation_script": ""
+}
