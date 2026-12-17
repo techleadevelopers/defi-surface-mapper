@@ -144,7 +144,27 @@ def test_unresolved_enrichment_resolves_solscan_reference():
 def test_unresolved_enrichment_retains_reason_when_not_resolved():
     enriched = enrich_unresolved_candidate({"protocol": "Unknown", "resolution": "unresolved"})
     assert enriched["resolution"] == "unresolved"
-    assert enriched["resolution_reason"] == "no_reproducible_program_or_mint_identity"
+    assert enriched["resolution_reason"] == "no_identity_in_provenance"
+
+
+def test_unresolved_list_provenance_does_not_crash():
+    enriched = enrich_unresolved_candidate({
+        "protocol": "Unknown", "resolution": "unresolved",
+        "provenance": [{"source": "incident", "reference": "https://news.example.org/report"}],
+    })
+    assert enriched["resolution"] == "unresolved"
+    assert enriched["resolution_reason"] == "no_identity_in_provenance"
+
+
+def test_unresolved_dict_provenance_resolves_program():
+    program_id = "11111111111111111111111111111111"
+    enriched = enrich_unresolved_candidate({
+        "protocol": "Known", "resolution": "unresolved",
+        "provenance": {"program_id": program_id},
+    })
+    assert enriched["resolution"] == "resolved"
+    assert enriched["kind"] == "program"
+    assert enriched["id"] == program_id
 
 
 def test_low_confidence_candidate_stays_in_inventory():
