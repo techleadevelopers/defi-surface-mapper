@@ -6,6 +6,7 @@ import os
 import sqlite3
 import time
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from typing import Any, Iterable
 
 
@@ -82,10 +83,18 @@ class SqliteStorage(Storage):
         self.path = path
         self._initialize()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self):
         connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
-        return connection
+        try:
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     def _initialize(self) -> None:
         with self._connect() as connection:
@@ -181,11 +190,19 @@ class PostgresStorage(Storage):
         value = item.get("id") or item.get("protocol_id")
         return str(value) if value is not None else None
 
+    def _append_documents(self, cursor, record_id: str | None, item: dict[str, Any]) -> None:
+        for vulnerability in item.get("documented_vulnerabilities", []) or []:
+            cursor.execute(
+                "INSERT INTO documented_vulnerabilities (record_id, payload) VALUES (%s, %s)",
+                (record_id, json.dumps(vulnerability)),
+            )
+
     def append(self, collection: str, record: Any) -> None:
         item = _payload(record)
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(f"INSERT INTO {collection} (record_id, payload) VALUES (%s, %s)",
                            (self._record_id(item), json.dumps(item)))
+            self._append_documents(cursor, self._record_id(item), item)
 
     def write(self, collection: str, records: Iterable[Any]) -> int:
         items = [_payload(record) for record in records]
@@ -194,6 +211,7 @@ class PostgresStorage(Storage):
             for item in items:
                 cursor.execute(f"INSERT INTO {collection} (record_id, payload) VALUES (%s, %s)",
                                (self._record_id(item), json.dumps(item)))
+                self._append_documents(cursor, self._record_id(item), item)
         return len(items)
 
     def read(self, collection: str) -> list[dict[str, Any]]:
