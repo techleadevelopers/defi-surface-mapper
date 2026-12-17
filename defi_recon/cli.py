@@ -20,7 +20,8 @@ except ImportError:
 
 from .phase1.discovery import run_discovery
 from .phase1.entity_resolver import build_entity, resolve_relationships, resolve_pool_account
-from .phase1.source_intel import attach_source_intel, enrich_unresolved_candidate
+from .phase1.source_intel import (attach_source_intel, enrich_unresolved_candidate,
+                                  resolve_rpc_program_cascade)
 from .phase1.architecture import classify_architecture
 from .phase1.risk_surface import extract_risk_surface
 from .phase1.queue import apply_queue
@@ -50,6 +51,7 @@ def load_env() -> dict:
         "RAYDIUM_PROGRAM_IDS", "ORCA_PROGRAM_IDS", "METEORA_PROGRAM_IDS",
         "INCIDENT_DISCOVERY_TERMS", "PROTOCOL_PROGRAM_IDS",
         "GITHUB_SEARCH_CACHE_TTL", "GITHUB_CODE_SEARCH_MAX", "SURFPOOL_BIN", "SURFPOOL_ENABLED",
+        "SOLANA_IDLS_URL", "SOLSCAN_VERIFICATION_URL", "SOLSCAN_IDL_URL",
         "INCIDENT_DEFILLAMA_ENABLED", "INCIDENT_REKT_ENABLED", "INCIDENT_GOOGLE_NEWS_ENABLED",
         "INCIDENT_GITHUB_ENABLED", "INCIDENT_HELIUS_ENABLED",
         "DEFI_RECON_STORAGE", "DEFI_RECON_SQLITE_PATH", "DATABASE_URL",
@@ -124,6 +126,69 @@ def _limit_candidates(candidates: list[dict], max_candidate: int | None) -> list
     return candidates
 
 
+def _clean_protocol(value: Any) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip().lower()
+    return re.split(r"\s+(?:exploit|hack|incident|vulnerability|attack|breach)\b", text,
+                    maxsplit=1)[0].strip(" -:|")
+
+
+def _union_entities(current: list[Any], override: list[Any], key_names: tuple[str, ...]) -> list[Any]:
+    result = list(current or [])
+    seen = {next((str(item.get(key)) for key in key_names if isinstance(item, dict) and item.get(key)), str(item))
+            for item in result}
+    for item in override or []:
+        identity = next((str(item.get(key)) for key in key_names if isinstance(item, dict) and item.get(key)), str(item))
+        if identity not in seen:
+            result.append(item)
+            seen.add(identity)
+    return result
+
+
+def _apply_manual_overrides(candidates: list[dict], path: str | None) -> list[dict]:
+    if not path or not os.path.exists(path):
+        return candidates
+    overrides = load_jsonl(path)
+    for candidate in candidates:
+        match = next((item for item in overrides
+                      if (item.get("id") and item.get("id") == candidate.get("id")) or
+                      (item.get("protocol") and _clean_protocol(item.get("protocol")) ==
+                       _clean_protocol(candidate.get("protocol")))), None)
+        if not match:
+            continue
+        candidate["programs"] = _union_entities(candidate.get("programs", []), match.get("programs", []), ("program_id", "id"))
+        candidate["mints"] = _union_entities(candidate.get("mints", []), match.get("mints", []), ("mint", "id"))
+        if match.get("architecture") and candidate.get("architecture", "unknown") == "unknown":
+            candidate["architecture"] = match["architecture"]
+        current_surface = candidate.get("risk_surface") or {}
+        override_surface = match.get("risk_surface") or {}
+        candidate["risk_surface"] = {**current_surface,
+                                      **{key: value for key, value in override_surface.items()
+                                         if value is not None and value != ""}}
+        if match.get("fork_accounts"):
+            candidate["fork_accounts"] = list(dict.fromkeys(
+                (candidate.get("fork_accounts") or []) + match["fork_accounts"]))
+        if match.get("simulation_script"):
+            candidate["simulation_script"] = match["simulation_script"]
+        candidate["resolution"] = "resolved"
+        candidate["resolution_source"] = "manual_override"
+        candidate["queue"] = "verify"
+        candidate.pop("resolution_reason", None)
+        print(f"[manual_override] {candidate.get('id') or candidate.get('protocol')} -> resolved")
+    return candidates
+
+
+def _write_manual_todo(candidates: list[dict], path: str = "manual_overrides.todo.jsonl") -> None:
+    pending = []
+    for candidate in candidates:
+        if candidate.get("resolution") == "unresolved" and candidate.get("resolution_reason") in {
+                "github_rate_limited", "no_program_id_found", "github_token_missing", "github_search_inconclusive"}:
+            pending.append({"id": candidate.get("id"), "protocol": candidate.get("protocol"),
+                            "programs": [], "mints": []})
+    if pending:
+        write_jsonl(path, pending)
+        print(f"[manual_override] {len(pending)} candidatos sem resolução; preencha {path} e salve como manual_overrides.jsonl")
+
+
 def _normalize_case(case: dict) -> dict:
     """Turn a case JSON into the internal record shape."""
     rec = dict(case)
@@ -145,6 +210,7 @@ def cmd_discover(args, cfg, env):
         cands = run_discovery(cfg, env, diagnostics, mode=mode, source=selected_source)
     for candidate in cands:
         candidate["discovery_diagnostics"] = diagnostics
+        candidate["discovery_source_mode"] = selected_source or "all"
     default_outputs = {"all": "recon_candidates.jsonl",
                        "incident": "recon_candidates_incident.jsonl",
                        "new-mints": "recon_candidates_new_mints.jsonl"}
@@ -167,13 +233,17 @@ def cmd_recon(args, cfg, env):
     for source in input_paths:
         cands.extend(load_jsonl(source))
     cands = _limit_candidates(cands, getattr(args, "max_candidate", 0))
+    cands = _apply_manual_overrides(cands, getattr(args, "manual_overrides", "manual_overrides.jsonl"))
     records = []
     for c in cands:
         is_pool_provider = str(c.get("source", "")).startswith("pool_provider:")
+        runtime_rpc = c.get("discovery_source_mode") == "rpc"
         pool_resolution = None
-        if c.get("resolution") == "unresolved" and not is_pool_provider:
+        if c.get("resolution") == "unresolved" and not is_pool_provider and not runtime_rpc:
             c = enrich_unresolved_candidate(c, env)
-        mints = [c["id"]] if c.get("kind") == "mint" else []
+        mints = [c["id"]] if c.get("kind") == "mint" else [
+            item.get("mint") or item.get("id") for item in c.get("mints", [])
+            if isinstance(item, dict) and (item.get("mint") or item.get("id"))]
         owner = None
         for provenance in c.get("provenance", []) if isinstance(c.get("provenance"), list) else [c.get("provenance")]:
             if isinstance(provenance, dict):
@@ -190,8 +260,18 @@ def cmd_recon(args, cfg, env):
                      "fork_accounts": [pool_resolution["owner"], c.get("id", ""),
                                         *pool_resolution["mints"],
                                         *pool_resolution.get("vaults", [])]}
-        programs = ([{"id": c["id"], "label": None}] if c.get("kind") == "program"
+        runtime_program = owner or (c.get("id") if c.get("kind") == "program" else None)
+        cascade = {}
+        if runtime_rpc and runtime_program and not (
+                pool_resolution and pool_resolution.get("status") == "resolved"):
+            cascade = resolve_rpc_program_cascade(runtime_program, env, mints[0] if mints else None)
+            if cascade.get("resolution_source") not in (None, "none"):
+                c = {**c, **{key: value for key, value in cascade.items()
+                             if key in {"resolution_source", "repo_url", "commit_hash", "search_evidence"}}}
+        programs = (c.get("programs") or
+                    ([{"id": c["id"], "label": None}] if c.get("kind") == "program"
                     else [{"id": owner, "label": None}] if owner else [])
+                    )
         if is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved":
             ent = {"mints": [MintInfo(mint=mint) for mint in pool_resolution["mints"]],
                    "programs": [ProgramInfo(program_id=pool_resolution["owner"], label="amm")],
@@ -226,13 +306,16 @@ def cmd_recon(args, cfg, env):
             "resolution": c.get("resolution"),
             "resolution_source": c.get("resolution_source") or (pool_resolution or {}).get("resolution_source"),
             "resolution_reason": c.get("resolution_reason"),
+            "repo_url": c.get("repo_url") or cascade.get("repo_url"),
+            "search_evidence": c.get("search_evidence") or cascade.get("search_evidence", []),
+            "discovery_source_mode": c.get("discovery_source_mode"),
             "low_confidence": bool(c.get("low_confidence", False)),
             "discovery_diagnostics": c.get("discovery_diagnostics", []),
             "fork_accounts": c.get("fork_accounts", []),
             "simulation_script": c.get("simulation_script") or
             template_for_architecture(c.get("architecture", "unknown")),
         }
-        if not (is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved"):
+        if not runtime_rpc and not (is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved"):
             rec = attach_source_intel(rec, env, cfg)
         rec["architecture"] = classify_architecture(rec)
         rec["simulation_script"] = rec.get("simulation_script") or template_for_architecture(rec["architecture"])
@@ -240,10 +323,27 @@ def cmd_recon(args, cfg, env):
         rec["risk_surface"] = rs.__dict__
         records.append(rec)
     final = apply_queue(records, cfg)
+    _write_manual_todo([record.to_dict() for record in final])
+    _write_github_manual_todo(final)
     out = args.out or "recon.jsonl"
     n = _persist_records(env, "recon", out, final)
     print(f"[recon] {n} registros -> {out}")
     _write_summary(final)
+
+
+def _write_github_manual_todo(records: list[Any], path: str = "github_manual.todo.jsonl") -> None:
+    pending = []
+    for record in records:
+        value = record.to_dict() if hasattr(record, "to_dict") else record
+        if value.get("discovery_source_mode") != "rpc" or value.get("repo_url"):
+            continue
+        if value.get("resolution") != "resolved":
+            pending.append({"id": value.get("id"), "protocol": value.get("protocol"),
+                            "programs": [], "mints": [], "repo_url": None})
+    if pending:
+        write_jsonl(path, pending)
+        print(f"[enrichment] {len(pending)} candidates sem repo URL (não verified/Sem PDA) — "
+              "run GitHub batch manually; veja github_manual.todo.jsonl")
 
 
 def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
@@ -267,6 +367,8 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
 def cmd_verify(args, cfg, env):
     if args.from_recon:
         candidates = load_jsonl(args.from_recon)
+        candidates = _apply_manual_overrides(candidates, getattr(args, "manual_overrides", "manual_overrides.jsonl"))
+        _write_manual_todo(candidates)
         selected = [candidate for candidate in candidates if candidate.get("queue") == "verify"]
         selected = _limit_candidates(selected, getattr(args, "max_candidate", 0))
         for candidate in selected:
@@ -313,8 +415,8 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     d = sub.add_parser("discover"); d.add_argument("--mode", choices=("all", "incident", "new-mints"), default="all"); d.add_argument("--source", choices=("rpc", "github", "all"), default=None); d.add_argument("--out")
-    r = sub.add_parser("recon"); r.add_argument("--input", action="append"); r.add_argument("--max-candidate", type=int, default=0); r.add_argument("--out")
-    v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--from-recon", dest="from_recon"); v.add_argument("--max-candidate", type=int, default=0); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true"); v.add_argument("--surfpool", action="store_true")
+    r = sub.add_parser("recon"); r.add_argument("--input", action="append"); r.add_argument("--max-candidate", type=int, default=0); r.add_argument("--manual-overrides", default="manual_overrides.jsonl"); r.add_argument("--out")
+    v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--from-recon", dest="from_recon"); v.add_argument("--max-candidate", type=int, default=0); v.add_argument("--manual-overrides", default="manual_overrides.jsonl"); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true"); v.add_argument("--surfpool", action="store_true")
     st = sub.add_parser("storage")
     sts = st.add_subparsers(dest="storage_cmd", required=True)
     imp = sts.add_parser("import")
