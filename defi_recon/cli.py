@@ -6,6 +6,7 @@ from collections import Counter
 import json
 import os
 import re
+import hashlib
 import sys
 from pathlib import Path
 from typing import Any
@@ -132,7 +133,22 @@ def _clean_protocol(value: Any) -> str:
                     maxsplit=1)[0].strip(" -:|")
 
 
+def _candidate_unique_id(candidate: dict[str, Any], fallback: Any = None) -> str:
+    protocol = _clean_protocol(candidate.get("protocol") or fallback or "unknown")
+    slug = re.sub(r"[^a-z0-9]+", "_", protocol.lower()).strip("_") or "unknown"
+    title = candidate.get("title") or candidate.get("incident_title") or candidate.get("id") or protocol
+    digest = hashlib.sha256(str(title).strip().lower().encode()).hexdigest()[:10]
+    return f"{slug}_{digest}"
+
+
 def _union_entities(current: list[Any], override: list[Any], key_names: tuple[str, ...]) -> list[Any]:
+    def normalize(item: Any) -> Any:
+        if isinstance(item, str):
+            return {key_names[-1]: item}
+        return item
+
+    current = [normalize(item) for item in (current or [])]
+    override = [normalize(item) for item in (override or [])]
     result = list(current or [])
     seen = {next((str(item.get(key)) for key in key_names if isinstance(item, dict) and item.get(key)), str(item))
             for item in result}
@@ -155,6 +171,10 @@ def _apply_manual_overrides(candidates: list[dict], path: str | None) -> list[di
                        _clean_protocol(candidate.get("protocol")))), None)
         if not match:
             continue
+        if candidate.get("id") in (None, "", "unknown") or (
+                candidate.get("source") == "incident" and
+                re.fullmatch(r"[a-z0-9_]+", str(candidate.get("id", "")))):
+            candidate["id"] = match.get("id") or _candidate_unique_id(candidate, match.get("protocol"))
         candidate["programs"] = _union_entities(candidate.get("programs", []), match.get("programs", []), ("program_id", "id"))
         candidate["mints"] = _union_entities(candidate.get("mints", []), match.get("mints", []), ("mint", "id"))
         if match.get("architecture") and candidate.get("architecture", "unknown") == "unknown":
@@ -180,8 +200,11 @@ def _apply_manual_overrides(candidates: list[dict], path: str | None) -> list[di
 def _write_manual_todo(candidates: list[dict], path: str = "manual_overrides.todo.jsonl") -> None:
     pending = []
     for candidate in candidates:
-        if candidate.get("resolution") == "unresolved" and candidate.get("resolution_reason") in {
-                "github_rate_limited", "no_program_id_found", "github_token_missing", "github_search_inconclusive"}:
+        if candidate.get("resolution") == "unresolved" and (
+                candidate.get("resolution_reason") in {
+                    "github_rate_limited", "no_program_id_found", "github_token_missing",
+                    "github_search_inconclusive"} or
+                not candidate.get("programs") and not candidate.get("mints")):
             pending.append({"id": candidate.get("id"), "protocol": candidate.get("protocol"),
                             "programs": [], "mints": []})
     if pending:
@@ -371,11 +394,25 @@ def cmd_verify(args, cfg, env):
         _write_manual_todo(candidates)
         selected = [candidate for candidate in candidates if candidate.get("queue") == "verify"]
         selected = _limit_candidates(selected, getattr(args, "max_candidate", 0))
-        for candidate in selected:
+        used_targets = set()
+        for candidate_index, candidate in enumerate(selected):
             rec, finding = _verify_case(candidate, cfg, env, dry_run=True)
-            target = str(rec.get("id", "target"))
+            target = str(rec.get("id") or "unknown")
+            if target == "unknown":
+                protocol_slug = _clean_protocol(rec.get("protocol"))
+                target = protocol_slug or "target"
+            if target in used_targets:
+                hash_input = {"index": candidate_index, "candidate": candidate}
+                target = f"{target}_{hashlib.sha256(json.dumps(hash_input, sort_keys=True, default=str).encode()).hexdigest()[:10]}"
+            used_targets.add(target)
             safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", target).strip("._") or "target"
             out = f"findings_{safe_id}.jsonl"
+            output_path = Path(out)
+            suffix = 2
+            while output_path.exists():
+                output_path = output_path.with_name(f"{output_path.stem}_{suffix}{output_path.suffix}")
+                suffix += 1
+            out = str(output_path)
             n = _persist_records(env, "findings", out, [finding])
             print(f"[verify] {n} finding -> {out}")
         print(f"[verify] {len(selected)} candidatos da fila verify processados em dry-run")

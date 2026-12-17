@@ -89,6 +89,9 @@ def resolve_relationships(rpc_url: str, mints: list[MintInfo], programs: list[Pr
 
 def build_entity(rpc_url: str, mints: list[str], programs: list[dict]) -> dict[str, Any]:
     """Return a raw entity dict ready for source_intel / architecture."""
+    mints = [item.get("mint") or item.get("id") for item in (mints or [])
+             if isinstance(item, dict)] + [item for item in (mints or []) if isinstance(item, str)]
+    programs = [{"id": item} if isinstance(item, str) else item for item in (programs or [])]
     resolved_mints = [resolve_mint(rpc_url, m) for m in mints] if rpc_url else [MintInfo(mint=m) for m in mints]
     resolved_programs = [resolve_program(rpc_url, p["id"], p.get("label")) for p in programs]
     resolved_pools = resolve_pools(rpc_url, [p["id"] for p in programs]) if rpc_url else []
