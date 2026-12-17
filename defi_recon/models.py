@@ -101,6 +101,7 @@ class ReconRecord:
     relationships: list[dict[str, Any]] = field(default_factory=list)
     discovery_provenance: list[dict[str, Any]] = field(default_factory=list)
     documented_vulnerabilities: list[dict[str, Any]] = field(default_factory=list)
+    incident_providers: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -133,6 +134,8 @@ class FindingRecord:
     documented_vulnerabilities: list[dict[str, Any]] = field(default_factory=list)
     documented_risk_score: int = 0
     contradictions: list[dict[str, Any]] = field(default_factory=list)
+    incident_providers: list[dict[str, Any]] = field(default_factory=list)
+    onchain_observation: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
