@@ -1,7 +1,13 @@
 """Source Intelligence — docs, verified source, repo, audits, incidents."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import os
+import re
+import time
+from copy import deepcopy
+from urllib.parse import quote, urlparse
 from typing import Any
 
 try:
@@ -9,36 +15,442 @@ try:
 except ImportError:  # pragma: no cover
     requests = None
 
+try:
+    import feedparser
+except ImportError:  # pragma: no cover
+    feedparser = None
+
+
+_INCIDENT_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
 
 def fetch_github_repo_meta(repo: str, token: str) -> dict | None:
     if not token or requests is None:
         return None
     try:
-        r = requests.get(
+        response = requests.get(
             f"https://api.github.com/repos/{repo}",
             headers={"Authorization": f"token {token}", "User-Agent": "defi-recon"},
             timeout=30,
         )
-        r.raise_for_status()
-        return r.json()
+        response.raise_for_status()
+        return response.json()
     except Exception:
         return None
 
 
-def search_incidents(term: str, limit: int = 5) -> list[dict]:
-    """Placeholder: wire to an RSS/web search source in production.
+def _rpc(rpc_url: str, method: str, params: list) -> dict:
+    if not rpc_url or requests is None:
+        raise RuntimeError("RPC unavailable")
+    response = requests.post(rpc_url, json={"jsonrpc": "2.0", "id": 1,
+                                            "method": method, "params": params}, timeout=30)
+    response.raise_for_status()
+    return response.json()
 
-    For now returns an empty list so Phase 1 never fabricates incidents.
+
+def _base58_encode(value: bytes) -> str:
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    number = int.from_bytes(value, "big")
+    encoded = ""
+    while number:
+        number, remainder = divmod(number, 58)
+        encoded = alphabet[remainder] + encoded
+    return "1" * (len(value) - len(value.lstrip(b"\0"))) + (encoded or "")
+
+
+def _parse_upgrade_authority(encoded: str | None) -> str | None:
+    if not encoded:
+        return None
+    raw = base64.b64decode(encoded)
+    # UpgradeableLoaderState::ProgramData: tag(4), slot(8), option(1), pubkey(32).
+    if len(raw) >= 45 and raw[0:4] == b"\x03\x00\x00\x00" and raw[12] == 1:
+        return _base58_encode(raw[13:45])
+    return None
+
+
+def inspect_program_deployment(rpc_url: str, program_id: str,
+                              program_data: str | None = None) -> dict[str, Any]:
+    evidence: list[dict[str, Any]] = []
+    try:
+        result = _rpc(rpc_url, "getAccountInfo", [program_id, {"encoding": "base64"}])
+        value = (result.get("result") or {}).get("value") or {}
+        data = value.get("data") or []
+        encoded = data[0] if isinstance(data, list) and data else None
+        raw = base64.b64decode(encoded) if encoded else b""
+        bytecode_hash = hashlib.sha256(raw).hexdigest() if raw else None
+        evidence.append({"type": "program_account", "program_id": program_id,
+                         "owner": value.get("owner"), "executable": value.get("executable"),
+                         "lamports": value.get("lamports"), "bytecode_hash": bytecode_hash})
+        result_data: dict[str, Any] = {"program_data": program_data,
+                                       "bytecode_hash": bytecode_hash, "evidence": evidence}
+        if program_data:
+            pd = _rpc(rpc_url, "getAccountInfo", [program_data, {"encoding": "base64"}])
+            pd_value = (pd.get("result") or {}).get("value") or {}
+            pd_data = pd_value.get("data") or []
+            result_data["upgrade_authority"] = (_parse_upgrade_authority(pd_data[0])
+                                                 if isinstance(pd_data, list) and pd_data else None)
+            result_data["program_data_evidence"] = {"address": program_data,
+                                                     "owner": pd_value.get("owner"),
+                                                     "data_present": bool(pd_value),
+                                                     "upgrade_authority_observed": bool(result_data["upgrade_authority"])}
+        return result_data
+    except Exception as exc:
+        return {"status": "retrieval_failed", "error_type": type(exc).__name__,
+                "evidence": evidence}
+
+
+def inspect_public_source(repo_url: str | None, program_id: str, env: dict[str, str]) -> dict:
+    """Classify source availability separately from retrieval failure."""
+    if not repo_url:
+        return {"status": "unavailable", "evidence": []}
+    parsed = urlparse(repo_url)
+    if parsed.netloc.lower() != "github.com":
+        return {"status": "unavailable", "evidence": [{"type": "source_url", "url": repo_url}]}
+    repo = repo_url.rstrip("/").replace("https://github.com/", "")
+    meta = fetch_github_repo_meta(repo, env.get("GITHUB_TOKEN", ""))
+    if meta is None:
+        return {"status": "retrieval_failed", "evidence": [{"type": "source_url", "url": repo_url}]}
+    evidence = [{"type": "repository", "url": repo_url,
+                 "default_branch": meta.get("default_branch"),
+                 "archived": meta.get("archived")}]
+    return {"status": "available", "evidence": evidence,
+            "deployment": {"program_id": program_id, "repository": repo_url,
+                            "correspondence": "repository identified; deployment commit not proven"}}
+
+
+def _active_risk_detectors(risk_surface: dict[str, Any]) -> list[str]:
+    active = []
+    cache = risk_surface.get("cache_window")
+    prices = risk_surface.get("price_sources") or []
+    if cache and str(cache).lower() not in ("none", "block"):
+        active.append(f"cache_window:{cache}")
+    if len(prices) > 1:
+        active.append(f"price_sources:{len(prices)}")
+    if risk_surface.get("stale_pricing") is True:
+        active.append("stale_pricing:true")
+    if risk_surface.get("share_accounting_consistent") is False:
+        active.append("share_accounting:inconsistent")
+    if risk_surface.get("collateral_valuation_consistent") is False:
+        active.append("collateral_valuation:inconsistent")
+    if risk_surface.get("liquidity_accounting_consistent") is False:
+        active.append("liquidity_accounting:inconsistent")
+    return active
+
+
+def _has_citation(item: dict[str, Any]) -> bool:
+    reference = item.get("reference") or item.get("url")
+    date = item.get("date")
+    return bool(reference and str(reference).startswith(("http://", "https://")) and date)
+
+
+def _cache_get(key: str, ttl: int) -> list[dict[str, Any]] | None:
+    cached = _INCIDENT_CACHE.get(key)
+    if cached and time.monotonic() - cached[0] < ttl:
+        return deepcopy(cached[1])
+    return None
+
+
+def _cache_put(key: str, value: list[dict[str, Any]], ttl: int) -> list[dict[str, Any]]:
+    _INCIDENT_CACHE[key] = (time.monotonic(), deepcopy(value))
+    return deepcopy(value)
+
+
+def _incident_date(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    if len(text) >= 10:
+        return text[:10]
+    if len(text) == 7:
+        return text
+    return None
+
+
+def _citation(item: dict[str, Any], provider: str, fallback: bool = False) -> dict[str, Any] | None:
+    url = item.get("reference") or item.get("url") or item.get("link")
+    date = _incident_date(item.get("date") or item.get("published"))
+    if not url or not date or not str(url).startswith(("http://", "https://")):
+        return None
+    result = dict(item)
+    result.update({"reference": url, "date": date, "provider": provider,
+                   "verified_by": "fallback" if fallback else "primary",
+                   "confirmed_by_fallback": False if fallback else None})
+    return result
+
+
+def _provider_config(config: dict | None, env: dict[str, str] | None) -> tuple[dict[str, bool], int]:
+    cfg = (config or {}).get("phase1", {}).get("incidents", {})
+    enabled = {name: bool(cfg.get("providers", {}).get(name, True)) for name in (
+        "defillama", "rekt", "google_news", "github", "helius")}
+    env = env or {}
+    for name in enabled:
+        env_name = f"INCIDENT_{name.upper()}_ENABLED"
+        if env_name in env and env[env_name] != "":
+            enabled[name] = str(env[env_name]).lower() not in ("0", "false", "no", "off")
+    try:
+        ttl = int(env.get("INCIDENT_CACHE_TTL", cfg.get("cache_ttl_seconds", 3600)) or 3600)
+    except (TypeError, ValueError):
+        ttl = 3600
+    return enabled, max(0, ttl)
+
+
+def fetch_defillama_incidents(term: str, limit: int = 5, ttl: int = 3600) -> list[dict[str, Any]]:
+    key = f"defillama:{term}:{limit}"
+    cached = _cache_get(key, ttl)
+    if cached is not None:
+        return cached
+    if requests is None:
+        return []
+    try:
+        response = requests.get("https://api.llama.fi/hacks", timeout=30)
+        response.raise_for_status()
+        payload = response.json()
+        rows = payload if isinstance(payload, list) else payload.get("hacks", [])
+    except Exception:
+        return []
+    needle = term.lower()
+    results = []
+    for row in rows:
+        haystack = " ".join(str(row.get(key, "")) for key in ("name", "project", "protocol", "slug")).lower()
+        if needle and needle not in haystack:
+            continue
+        item = _citation({"title": row.get("name") or row.get("project") or "DeFi incident",
+                          "date": row.get("date"), "url": row.get("url") or row.get("source"),
+                          "exploited_in_incident": True, "incident_date": row.get("date"),
+                          "severity_current": "high"}, "defillama")
+        if item:
+            results.append(item)
+    return _cache_put(key, results[:limit], ttl)
+
+
+def fetch_rekt_incidents(term: str, limit: int = 5, ttl: int = 3600) -> list[dict[str, Any]]:
+    key = f"rekt:{term}:{limit}"
+    cached = _cache_get(key, ttl)
+    if cached is not None:
+        return cached
+    if requests is None:
+        return []
+    try:
+        response = requests.get("https://rekt.news/leaderboard/", timeout=30)
+        response.raise_for_status()
+        html = response.text
+    except Exception:
+        return []
+    needle = term.lower()
+    results = []
+    for match in re.finditer(r'href=["\'](https?://rekt\.news/[^"\']+)["\'][^>]*>(.*?)<', html, re.I | re.S):
+        title = re.sub(r"<[^>]+>", " ", match.group(2)).strip()
+        if needle and needle not in title.lower() and needle not in match.group(1).lower():
+            continue
+        item = _citation({"title": title or "Rekt incident", "url": match.group(1)}, "rekt")
+        if item:
+            results.append(item)
+    return _cache_put(key, results[:limit], ttl)
+
+
+def fetch_google_news_incidents(term: str, limit: int = 5, ttl: int = 3600) -> list[dict[str, Any]]:
+    key = f"google_news:{term}:{limit}"
+    cached = _cache_get(key, ttl)
+    if cached is not None:
+        return cached
+    if feedparser is None:
+        return []
+    query = f"{term} (exploit OR hack OR vulnerability)"
+    feed = feedparser.parse("https://news.google.com/rss/search?q=" + quote(query))
+    results = []
+    for entry in feed.entries[:limit]:
+        item = _citation({"title": entry.get("title"), "url": entry.get("link"),
+                          "published": entry.get("published")}, "google_news", fallback=True)
+        if item:
+            results.append(item)
+    return _cache_put(key, results[:limit], ttl)
+
+
+def fetch_github_incidents(repo: str | None, token: str, limit: int = 5,
+                           ttl: int = 3600) -> list[dict[str, Any]]:
+    key = f"github:{repo}:{limit}"
+    cached = _cache_get(key, ttl)
+    if cached is not None:
+        return cached
+    if not repo or not token or requests is None:
+        return []
+    try:
+        response = requests.get("https://api.github.com/search/issues", params={
+            "q": f"repo:{repo} (exploit OR incident OR post-mortem OR hack)",
+            "per_page": limit}, headers={"Authorization": f"token {token}"}, timeout=30)
+        response.raise_for_status()
+        rows = response.json().get("items", [])
+    except Exception:
+        return []
+    results = []
+    for row in rows:
+        item = _citation({"title": row.get("title"), "url": row.get("html_url"),
+                          "date": row.get("created_at")}, "github", fallback=True)
+        if item:
+            results.append(item)
+    if len(results) < limit:
+        try:
+            release_response = requests.get(f"https://api.github.com/repos/{repo}/releases",
+                                            params={"per_page": limit},
+                                            headers={"Authorization": f"token {token}"}, timeout=30)
+            release_response.raise_for_status()
+            for row in release_response.json():
+                title = row.get("name") or row.get("tag_name") or ""
+                if not re.search(r"exploit|incident|post-mortem|hack", title, re.I):
+                    continue
+                item = _citation({"title": title, "url": row.get("html_url"),
+                                  "date": row.get("published_at")}, "github", fallback=True)
+                if item:
+                    results.append(item)
+        except Exception:
+            pass
+    return _cache_put(key, results, ttl)
+
+
+def verify_incident_on_chain(incident: dict[str, Any], env: dict[str, str],
+                             ttl: int = 3600) -> dict[str, Any]:
+    """Record Helius anomaly evidence; it does not fabricate an incident date."""
+    api_key = env.get("HELIUS_API_KEY", "")
+    address = incident.get("address") or incident.get("program_id")
+    if not api_key or not address or requests is None:
+        return {"status": "unverified", "verified_by": "none", "reason": "helius_data_unavailable"}
+    key = f"helius:{address}"
+    cached = _cache_get(key, ttl)
+    if cached is not None:
+        return cached[0] if cached else {"status": "unverified", "verified_by": "none"}
+    url = f"https://api.helius.xyz/v0/addresses/{address}/transactions"
+    try:
+        response = requests.get(url, params={"api-key": api_key, "limit": 100}, timeout=30)
+        response.raise_for_status()
+        transactions = response.json()
+    except Exception:
+        return {"status": "unverified", "verified_by": "none", "reason": "helius_request_failed"}
+    result = {"status": "observed" if transactions else "unverified", "verified_by": "primary",
+              "reference": url, "transaction_count": len(transactions)}
+    _cache_put(key, [result], ttl)
+    return result
+
+
+def build_documented_vulnerabilities(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """Normalize audit, incident, report, and news evidence conservatively."""
+    supplied = list(record.get("documented_vulnerabilities") or [])
+    for audit in record.get("audit", []):
+        supplied.append({"source": "audit", "reference": audit.get("reference"),
+                         "date": audit.get("date"), "title": audit.get("finding"),
+                         "severity_at_reporting": audit.get("severity"),
+                         "remediated": audit.get("remediated", False),
+                         "remediation_evidence": audit.get("remediation_evidence")})
+    for incident in record.get("public_incidents", []):
+        supplied.append({"source": "incident", "reference": incident.get("reference"),
+                         "date": incident.get("date"), "incident_date": incident.get("date"),
+                         "title": incident.get("title", "public incident"),
+                         "severity_at_reporting": incident.get("severity", "high"),
+                         "severity_current": incident.get("severity_current", "high"),
+                         "exploited_in_incident": incident.get("post_mortem_confirmed", False)})
+    supplied.extend(record.get("news", []) or [])
+    risk_surface = record.get("risk_surface") or {}
+    active = _active_risk_detectors(risk_surface)
+    normalized = []
+    for item in supplied:
+        item = dict(item)
+        title = str(item.get("title") or item.get("finding") or "")
+        lower_title = title.lower()
+        matched = list(item.get("matched_risk_surface") or [])
+        if ("stale" in lower_title or "epoch" in lower_title) and risk_surface.get("cache_window"):
+            matched.append(f"cache_window:{risk_surface['cache_window']}" )
+        if "price" in lower_title and len(risk_surface.get("price_sources") or []) > 1:
+            matched.append(f"price_sources:{len(risk_surface['price_sources'])}")
+        matched = [value for value in matched if value in active]
+        remediated = bool(item.get("remediated", False))
+        exploited = bool(item.get("exploited_in_incident", False))
+        cited = _has_citation(item)
+        verified_by = item.get("verified_by", "primary")
+        fallback_only = verified_by == "fallback"
+        same_context = (not item.get("protocol_id") or item.get("protocol_id") == record.get("id")) and (
+            not item.get("version") or item.get("version") == record.get("version")
+        )
+        if exploited and cited and item.get("incident_date") and not fallback_only and same_context:
+            status = "documented_and_exploited"
+        elif remediated:
+            status = "documented_fixed"
+        else:
+            status = "documented_unfixed"
+        severity = item.get("severity_current") or item.get("severity_at_reporting") or "info"
+        if exploited and severity.lower() not in ("critical",):
+            severity = "high"
+        item.update({
+            "source": item.get("source", "report"), "reference": item.get("reference") or item.get("url"),
+            "date": item.get("date"), "title": title,
+            "severity_at_reporting": item.get("severity_at_reporting", "info"),
+            "severity_current": severity, "remediated": remediated,
+            "remediation_evidence": item.get("remediation_evidence"),
+            "exploited_in_incident": exploited, "incident_date": item.get("incident_date"),
+            "matched_risk_surface": matched, "status": status,
+            "evidence_status": "cited" if cited and not fallback_only else "unverified_mention",
+            "evidence_basis": "direct" if cited and not fallback_only else "inferred",
+            "verified_by": verified_by if cited and not fallback_only else ("fallback" if fallback_only else "none"),
+            "same_protocol_version": same_context,
+            "confirmation": "confirmed" if cited and not fallback_only and not remediated and bool(matched) else "unverified",
+            "contradiction": bool(cited and not fallback_only and remediated and matched),
+        })
+        if cited:
+            normalized.append(item)
+    return normalized
+
+
+def search_incidents(term: str, limit: int = 5, config: dict | None = None,
+                     env: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Search pluggable incident providers with a shared TTL cache.
+
+    DefiLlama/Rekt are primary. RSS and GitHub are fallback evidence and can
+    never become a confirmation through ``build_documented_vulnerabilities``.
     """
-    return []
+    enabled, ttl = _provider_config(config, env)
+    cache_key = f"aggregate:{term}:{limit}:{sorted(enabled.items())}"
+    cached = _cache_get(cache_key, ttl)
+    if cached is not None:
+        return cached
+    results: list[dict[str, Any]] = []
+    if enabled["defillama"]:
+        results.extend(fetch_defillama_incidents(term, limit, ttl))
+    if enabled["rekt"] and len(results) < limit:
+        results.extend(fetch_rekt_incidents(term, limit - len(results), ttl))
+    if not results and enabled["google_news"]:
+        results.extend(fetch_google_news_incidents(term, limit, ttl))
+    if enabled["github"] and len(results) < limit:
+        repo = (env or {}).get("GITHUB_REPO", "")
+        results.extend(fetch_github_incidents(repo, (env or {}).get("GITHUB_TOKEN", ""), limit - len(results), ttl))
+    if enabled["helius"] and results:
+        for result in results:
+            result["on_chain_verification"] = verify_incident_on_chain(result, env or {}, ttl)
+    return _cache_put(cache_key, results[:limit], ttl)
 
 
-def attach_source_intel(record: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
-    token = env.get("GITHUB_TOKEN", "")
+def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dict | None = None) -> dict[str, Any]:
     for prog in record.get("programs", []):
-        repo = prog.get("repo_url")
-        if repo and token:
-            meta = fetch_github_repo_meta(repo.replace("https://github.com/", ""), token)
-            if meta:
-                prog["verified_source"] = bool(meta.get("archived") is False)
+        result = inspect_public_source(prog.get("repo_url"), prog.get("program_id") or prog.get("id", ""), env)
+        prog["source_status"] = result["status"]
+        prog["source_evidence"] = result["evidence"]
+        prog["deployment_evidence"] = ([result["deployment"]]
+                                        if result.get("deployment") else [])
+        prog["source_available"] = (True if result["status"] == "available"
+                                     else False if result["status"] == "unavailable" else None)
+        if result["status"] == "available":
+            prog["verified_source"] = True
+        deployment = inspect_program_deployment(env.get("SOLANA_RPC_URL", ""),
+                                                prog.get("program_id", ""),
+                                                prog.get("program_data"))
+        if deployment.get("bytecode_hash"):
+            prog["bytecode_hash"] = deployment["bytecode_hash"]
+        prog["program_data"] = deployment.get("program_data", prog.get("program_data"))
+        prog["upgrade_authority"] = deployment.get("upgrade_authority", prog.get("upgrade_authority"))
+        prog["deployment_evidence"].append(deployment)
+        prog["verified_deployment"] = bool(
+            result["status"] == "available"
+            and prog.get("source_bytecode_hash")
+            and prog.get("source_bytecode_hash") == prog.get("bytecode_hash")
+        )
+    if not record.get("news"):
+        record["news"] = search_incidents(record.get("id", ""), config=config, env=env)
+    record["documented_vulnerabilities"] = build_documented_vulnerabilities(record)
     return record
