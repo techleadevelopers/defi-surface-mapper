@@ -1,0 +1,30 @@
+phase1:
+  discovery:
+    sources:
+      - helius_webhook
+      - dune
+      - launchpad
+    lookback_days: 30
+  risk_queue:
+    threshold: 60
+  scoring:
+    duplicate_price_source: 30
+    cache_window_gt_block: 20
+    inflatable_rate: 20
+    no_cap_per_tx: 15
+    unmitigated_audit_finding: 20
+    recent_incident: 10
+    unverified_or_unaudited: 10
+    robust_cap_cooldown: -20
+    pausable_with_insurance: -15
+
+phase2:
+  fork:
+    required: true
+    clone_accounts_from_case: true
+  simulation:
+    donation_sol: 25000
+    flash_loan_size_sol: 322000
+  severity:
+    critical_pool_impact_pct: 50
+    high_pool_impact_pct: 10
