@@ -48,6 +48,7 @@ def load_env() -> dict:
         "HELIUS_LOGS_WS_URL", "DISCOVERY_LOGS_MAX_MESSAGES", "DISCOVERY_LOGS_TIMEOUT",
         "RAYDIUM_PROGRAM_IDS", "ORCA_PROGRAM_IDS", "METEORA_PROGRAM_IDS",
         "INCIDENT_DISCOVERY_TERMS", "PROTOCOL_PROGRAM_IDS",
+        "GITHUB_SEARCH_CACHE_TTL", "GITHUB_CODE_SEARCH_MAX",
         "INCIDENT_DEFILLAMA_ENABLED", "INCIDENT_REKT_ENABLED", "INCIDENT_GOOGLE_NEWS_ENABLED",
         "INCIDENT_GITHUB_ENABLED", "INCIDENT_HELIUS_ENABLED",
         "DEFI_RECON_STORAGE", "DEFI_RECON_SQLITE_PATH", "DATABASE_URL",
@@ -163,6 +164,7 @@ def cmd_recon(args, cfg, env):
             "resolution_reason": c.get("resolution_reason"),
             "low_confidence": bool(c.get("low_confidence", False)),
             "discovery_diagnostics": c.get("discovery_diagnostics", []),
+            "fork_accounts": c.get("fork_accounts", []),
         }
         rec = attach_source_intel(rec, env, cfg)
         rec["architecture"] = classify_architecture(rec)
