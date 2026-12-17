@@ -11,8 +11,19 @@ from defi_recon.phase1.queue import score_risk, route_to_queue
 from defi_recon.phase2.hypothesis import generate_hypotheses
 from defi_recon.phase2.static_analysis import analyze_static
 from defi_recon.phase2.cap_check import check_caps
-from defi_recon.phase2.scorer import finalize_finding
+from defi_recon.phase2.scorer import finalize_finding, score_documented_vulnerabilities
 from defi_recon.models import SimulationResult
+from defi_recon.phase1.discovery import dedupe, discover_from_rpc_program
+from defi_recon.phase1.entity_resolver import resolve_relationships
+from defi_recon.phase1.risk_surface import build_cross_program_graph
+from defi_recon.phase1.source_intel import (
+    build_documented_vulnerabilities, inspect_public_source, inspect_program_deployment,
+)
+from defi_recon.phase2.verification import (
+    check_economic_quantity, check_update_rules, invariant_liquidity,
+    invariant_share_rate, verify_finding,
+)
+from defi_recon.models import MintInfo, ProgramInfo, PoolInfo
 
 
 def load_case():
@@ -61,4 +72,145 @@ def test_finalize_finding_dry_run():
     cfg = {"phase2": {"severity": {"critical_pool_impact_pct": 50, "high_pool_impact_pct": 10}}}
     f = finalize_finding(rec, hs, ev, sim, caps, cfg)
     assert f.exploitable is False  # dry run has no pnl
-    assert f.severity == "info"
+    assert f.severity == "critical"  # documented and exploited evidence is historical risk
+
+
+def test_discovery_dedupe_preserves_provenance():
+    out = dedupe([
+        {"kind": "mint", "id": "M", "source": "dune"},
+        {"kind": "mint", "id": "M", "source": "helius_webhook"},
+    ])
+    assert len(out) == 1
+    assert out[0]["sources"] == ["dune", "helius_webhook"]
+
+
+def test_verification_does_not_confirm_fallback():
+    result = verify_finding({
+        "fallback_evidence": [{"source": "fallback", "status": "confirmed"}],
+    }, [{"source": "audit", "date": "2026-01"}], {})
+    assert any(item.get("fallback_does_not_confirm") for item in result)
+    assert not any(item.get("status") == "confirmed" for item in result)
+
+
+def test_verification_economic_invariants():
+    assert check_economic_quantity({"left_quantity": 1, "right_quantity": 1,
+                                    "left_unit": "SOL", "right_unit": "USDC"})["status"] == "contradictory"
+    assert invariant_share_rate(100, 10, 10)["status"] == "pass"
+    assert invariant_liquidity(100, 20, 80)["status"] == "pass"
+
+
+def test_verification_update_rule_and_source_contradiction():
+    assert check_update_rules({"documented_update_rule": "epoch",
+                               "observed_update_rule": "slot"})["status"] == "contradictory"
+    result = verify_finding({
+        "independent_evidence": [
+            {"source": "a", "status": "observed", "observation": 1},
+            {"source": "b", "status": "observed", "observation": 2},
+        ]
+    }, [], {})
+    assert any(item.get("status") == "contradictory" for item in result)
+
+
+def test_entity_relationship_requires_direct_basis():
+    relationships = resolve_relationships(
+        "", [MintInfo(mint="M", mint_authority="P")], [ProgramInfo(program_id="P")],
+        [PoolInfo(account="POOL", owner_program="P")],
+    )
+    assert relationships[0]["status"] == "confirmed"
+    assert relationships[0]["basis"] == "mint account mintAuthority"
+    assert relationships[1]["status"] == "inferred"
+
+
+def test_source_statuses_and_deployment_failure():
+    assert inspect_public_source(None, "P", {})["status"] == "unavailable"
+    assert inspect_public_source("https://github.com/a/b", "P", {})["status"] == "retrieval_failed"
+    assert inspect_program_deployment("", "P")["status"] == "retrieval_failed"
+
+
+def test_discovery_rpc_provenance(monkeypatch):
+    from defi_recon.phase1 import discovery
+    monkeypatch.setattr(discovery, "_rpc_call", lambda *args: {"result": [{"pubkey": "POOL"}]})
+    result = discover_from_rpc_program("rpc", "P")
+    assert result[0]["provenance"]["owner"] == "P"
+
+
+def test_cross_program_path_is_explicit():
+    record = {"programs": [{"program_id": "A"}, {"program_id": "B"}],
+              "relationships": [{"from": "A", "to": "POOL"},
+                                 {"from": "POOL", "to": "B"}]}
+    paths = build_cross_program_graph(record)
+    assert paths[0]["path"] == ["A", "POOL", "B"]
+
+
+def test_hylo_documented_exploit_golden():
+    rec = load_case()
+    docs = build_documented_vulnerabilities(rec)
+    exploited = next(item for item in docs if item["status"] == "documented_and_exploited")
+    assert exploited["matched_risk_surface"] == ["cache_window:epoch", "price_sources:2"]
+    finding = finalize_finding(rec, [], [], SimulationResult(fork="dry_run"), None,
+                               {"phase2": {"severity": {}}})
+    assert finding.severity == "critical"
+    assert finding.documented_risk_score >= 50
+
+
+def test_healthy_target_has_no_documented_false_positive():
+    rec = {"id": "healthy", "risk_surface": {"cache_window": "block",
+            "price_sources": ["live"]}, "programs": []}
+    docs = build_documented_vulnerabilities(rec)
+    score, _ = score_documented_vulnerabilities(rec, {})
+    finding = finalize_finding(rec, [], [], SimulationResult(fork="dry_run"), None, {})
+    assert docs == []
+    assert score == 0
+    assert finding.severity == "info"
+
+
+def test_uncited_mention_never_confirms_or_scores():
+    rec = {"risk_surface": {"cache_window": "epoch", "price_sources": ["a", "b"]},
+           "news": [{"source": "report", "title": "stale price", "date": "2026-07"}]}
+    docs = build_documented_vulnerabilities(rec)
+    assert docs == []
+    assert score_documented_vulnerabilities(rec, {})[0] == 0
+
+
+def test_fixed_documentation_with_active_detector_is_contradiction():
+    rec = {"risk_surface": {"cache_window": "epoch"},
+           "documented_vulnerabilities": [{
+               "source": "audit", "reference": "https://example.com/report", "date": "2026-01",
+               "title": "stale epoch price", "remediated": True,
+               "remediation_evidence": "https://example.com/fix",
+           }]}
+    doc = build_documented_vulnerabilities(rec)[0]
+    assert doc["status"] == "documented_fixed"
+    assert doc["contradiction"] is True
+
+
+def test_fallback_provider_never_confirms_and_is_cached(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    calls = {"count": 0}
+
+    def fallback(*args, **kwargs):
+        calls["count"] += 1
+        return [{"source": "report", "reference": "https://example.com/rss", "date": "2026-07",
+                 "title": "stale price", "verified_by": "fallback"}]
+
+    monkeypatch.setattr(source_intel, "fetch_google_news_incidents", fallback)
+    config = {"phase1": {"incidents": {"cache_ttl_seconds": 3600,
+        "providers": {"defillama": False, "rekt": False, "google_news": True,
+                       "github": False, "helius": False}}}}
+    first = source_intel.search_incidents("cache-test", config=config, env={})
+    second = source_intel.search_incidents("cache-test", config=config, env={})
+    assert first == second
+    assert calls["count"] == 1
+    docs = build_documented_vulnerabilities({
+        "risk_surface": {"cache_window": "epoch"}, "news": first,
+    })
+    assert docs[0]["evidence_status"] == "unverified_mention"
+    assert docs[0]["confirmation"] == "unverified"
+
+
+def test_verification_is_deterministic_for_same_record():
+    rec = load_case()
+    evidence = [{"source": "audit", "date": "2026-07", "finding": "stale price"}]
+    first = verify_finding(dict(rec), evidence, {})
+    second = verify_finding(dict(rec), evidence, {})
+    assert first == second
