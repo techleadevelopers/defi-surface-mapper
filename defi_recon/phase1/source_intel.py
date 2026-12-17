@@ -410,6 +410,16 @@ def search_incidents(term: str, limit: int = 5, config: dict | None = None,
     cached = _cache_get(cache_key, ttl)
     if cached is not None:
         return cached
+    persistent_storage = None
+    if (env or {}).get("DEFI_RECON_STORAGE", "jsonl").lower() != "jsonl":
+        try:
+            from ..storage import get_storage
+            persistent_storage = get_storage(env=env)
+            cached = persistent_storage.cache_get(cache_key, ttl)
+            if cached is not None:
+                return cached
+        except (RuntimeError, ValueError, OSError):
+            persistent_storage = None
     results: list[dict[str, Any]] = []
     if enabled["defillama"]:
         results.extend(fetch_defillama_incidents(term, limit, ttl))
@@ -423,7 +433,10 @@ def search_incidents(term: str, limit: int = 5, config: dict | None = None,
     if enabled["helius"] and results:
         for result in results:
             result["on_chain_verification"] = verify_incident_on_chain(result, env or {}, ttl)
-    return _cache_put(cache_key, results[:limit], ttl)
+    final = _cache_put(cache_key, results[:limit], ttl)
+    if persistent_storage is not None:
+        persistent_storage.cache_set(cache_key, final)
+    return final
 
 
 def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dict | None = None) -> dict[str, Any]:
