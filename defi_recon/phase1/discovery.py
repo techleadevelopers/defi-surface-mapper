@@ -292,8 +292,11 @@ def dedupe(cands: list[dict]) -> list[dict]:
     return out
 
 
-def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None) -> list[dict]:
+def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None,
+                  mode: str = "all") -> list[dict]:
     """Aggregate all configured sources into a deduped candidate list."""
+    if mode not in {"all", "incident", "new-mints"}:
+        raise ValueError(f"unsupported discovery mode: {mode}")
     rpc_urls = [env.get("SOLANA_RPC_URL", "")] + [env.get(f"SOLANA_RPC_URL_{i}", "") for i in range(1, 8)]
     rpc_urls = list(dict.fromkeys(url for url in rpc_urls if url))
     all_cands: list[dict] = []
@@ -311,35 +314,44 @@ def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None
         for name in ("raydium", "orca", "meteora")
     }
 
-    if "helius_webhook" in src_cfg or "events" in src_cfg or "creation_events" in src_cfg:
+    event_mode = mode in {"all", "new-mints"}
+    incident_mode = mode in {"all", "incident"}
+    seed_mode = mode == "all"
+    event_enabled = event_mode and (mode == "new-mints" or
+                                    "helius_webhook" in src_cfg or "events" in src_cfg or
+                                    "creation_events" in src_cfg)
+    if event_enabled:
         wf = env.get("HELIUS_WEBHOOK_FILE", "webhook_events.jsonl")
         found = discover_from_helius_webhook(wf, pool_program_ids)
         all_cands += found
         report("event", "ok" if found else "empty", len(found), len(found))
-    elif "events" not in src_cfg and "creation_events" not in src_cfg:
+    else:
         report("event", "disabled")
-    if "deploy_events" in src_cfg:
+    if event_mode and (mode == "new-mints" or "deploy_events" in src_cfg):
         wf = env.get("HELIUS_WEBHOOK_FILE", "webhook_events.jsonl")
         found = discover_from_deploy_events(wf)
         all_cands += found
         report("event", "ok" if found else "empty", len(found), len(found))
-    if "logs_subscribe" in src_cfg:
+    if event_mode and (mode == "new-mints" or "logs_subscribe" in src_cfg):
         ws_url = env.get("HELIUS_LOGS_WS_URL", "")
         try:
             max_messages = int(env.get("DISCOVERY_LOGS_MAX_MESSAGES", "100") or 100)
             timeout = int(env.get("DISCOVERY_LOGS_TIMEOUT", "10") or 10)
         except ValueError:
             max_messages, timeout = 100, 10
-        all_cands += discover_from_logs_subscribe(ws_url, pool_program_ids,
-                                                  max_messages=max_messages, timeout=timeout)
-    if "dune" in src_cfg:
+        found = discover_from_logs_subscribe(ws_url, pool_program_ids,
+                                             max_messages=max_messages, timeout=timeout)
+        all_cands += found
+        report("event", "ok" if found else "empty", len(found), len(found))
+    if seed_mode and "dune" in src_cfg:
         found = discover_from_dune(env.get("DUNE_QUERY_ID", ""), env.get("DUNE_API_KEY", ""))
         all_cands += found
         report("dune", "ok" if found else "empty", len(found), len(found))
-    else:
+    elif seed_mode:
         report("dune", "disabled")
     incident_terms = [item.strip() for item in env.get("INCIDENT_DISCOVERY_TERMS", "").split(",") if item.strip()]
-    if "incidents" in src_cfg or "incident" in src_cfg or incident_terms:
+    if incident_mode and (mode == "incident" or "incidents" in src_cfg or
+                          "incident" in src_cfg or incident_terms):
         from .source_intel import search_incidents
         incident_found = 0
         incident_resolved = 0
@@ -351,9 +363,9 @@ def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None
             all_cands += found
         report("incident", "no_resolvable_id" if incident_found and not incident_resolved else
                "ok" if incident_resolved else "empty", incident_found, incident_resolved)
-    else:
+    elif incident_mode:
         report("incident", "disabled")
-    if "launchpad" in src_cfg and rpc_urls:
+    if seed_mode and "launchpad" in src_cfg and rpc_urls:
         launchpad_ids = [env.get("LAUNCHPAD_PROGRAM_ID", "")]
         launchpad_ids += [item.strip() for item in env.get("LAUNCHPAD_PROGRAM_IDS", "").split(",")]
         for lp_prog in dict.fromkeys(item for item in launchpad_ids if item):
@@ -363,9 +375,9 @@ def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None
                 all_cands += launchpad + owner
                 report("launchpad", "ok" if launchpad else "empty", len(launchpad), len(launchpad))
                 report("rpc_owner", "ok" if owner else "empty", len(owner), len(owner))
-    elif "launchpad" not in src_cfg:
+    elif seed_mode and "launchpad" not in src_cfg:
         report("launchpad", "disabled")
-    else:
+    elif seed_mode:
         report("launchpad", "rpc_error", error="no_rpc_configured")
 
     return dedupe(all_cands)
