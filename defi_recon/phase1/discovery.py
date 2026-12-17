@@ -273,9 +273,8 @@ def dedupe(cands: list[dict]) -> list[dict]:
     seen: dict[tuple[str, str], dict] = {}
     out = []
     for c in cands:
-        key = (c.get("kind"), c.get("id"))
-        if not c.get("id"):
-            continue
+        key = (c.get("kind", "incident"), c.get("id") or c.get("reference") or
+               c.get("protocol") or c.get("date") or json.dumps(c, sort_keys=True))
         if key not in seen:
             item = dict(c)
             item["sources"] = [c.get("source", "unknown")]
@@ -293,12 +292,20 @@ def dedupe(cands: list[dict]) -> list[dict]:
     return out
 
 
-def run_discovery(config: dict, env: dict) -> list[dict]:
+def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None) -> list[dict]:
     """Aggregate all configured sources into a deduped candidate list."""
     rpc_urls = [env.get("SOLANA_RPC_URL", "")] + [env.get(f"SOLANA_RPC_URL_{i}", "") for i in range(1, 8)]
     rpc_urls = list(dict.fromkeys(url for url in rpc_urls if url))
     all_cands: list[dict] = []
     src_cfg = config.get("phase1", {}).get("discovery", {}).get("sources", [])
+    diagnostics = diagnostics if diagnostics is not None else []
+
+    def report(source: str, status: str, found: int = 0, resolved: int = 0,
+               error: str | None = None) -> None:
+        diagnostics.append({"source": source, "status": status,
+                            "items_found": found, "items_resolved": resolved,
+                            "error": error})
+
     pool_program_ids = {
         name: {item.strip() for item in env.get(f"{name.upper()}_PROGRAM_IDS", "").split(",") if item.strip()}
         for name in ("raydium", "orca", "meteora")
@@ -306,10 +313,16 @@ def run_discovery(config: dict, env: dict) -> list[dict]:
 
     if "helius_webhook" in src_cfg or "events" in src_cfg or "creation_events" in src_cfg:
         wf = env.get("HELIUS_WEBHOOK_FILE", "webhook_events.jsonl")
-        all_cands += discover_from_helius_webhook(wf, pool_program_ids)
+        found = discover_from_helius_webhook(wf, pool_program_ids)
+        all_cands += found
+        report("event", "ok" if found else "empty", len(found), len(found))
+    elif "events" not in src_cfg and "creation_events" not in src_cfg:
+        report("event", "disabled")
     if "deploy_events" in src_cfg:
         wf = env.get("HELIUS_WEBHOOK_FILE", "webhook_events.jsonl")
-        all_cands += discover_from_deploy_events(wf)
+        found = discover_from_deploy_events(wf)
+        all_cands += found
+        report("event", "ok" if found else "empty", len(found), len(found))
     if "logs_subscribe" in src_cfg:
         ws_url = env.get("HELIUS_LOGS_WS_URL", "")
         try:
@@ -320,19 +333,39 @@ def run_discovery(config: dict, env: dict) -> list[dict]:
         all_cands += discover_from_logs_subscribe(ws_url, pool_program_ids,
                                                   max_messages=max_messages, timeout=timeout)
     if "dune" in src_cfg:
-        all_cands += discover_from_dune(env.get("DUNE_QUERY_ID", ""), env.get("DUNE_API_KEY", ""))
-    if "incidents" in src_cfg or "incident" in src_cfg:
+        found = discover_from_dune(env.get("DUNE_QUERY_ID", ""), env.get("DUNE_API_KEY", ""))
+        all_cands += found
+        report("dune", "ok" if found else "empty", len(found), len(found))
+    else:
+        report("dune", "disabled")
+    incident_terms = [item.strip() for item in env.get("INCIDENT_DISCOVERY_TERMS", "").split(",") if item.strip()]
+    if "incidents" in src_cfg or "incident" in src_cfg or incident_terms:
         from .source_intel import search_incidents
-        terms = [item.strip() for item in env.get("INCIDENT_DISCOVERY_TERMS", "").split(",") if item.strip()]
-        for term in terms:
+        incident_found = 0
+        incident_resolved = 0
+        for term in incident_terms:
             incidents = search_incidents(term, config=config, env=env)
-            all_cands += discover_from_incidents(incidents, env)
+            incident_found += len(incidents)
+            found = discover_from_incidents(incidents, env)
+            incident_resolved += sum(1 for item in found if item.get("id"))
+            all_cands += found
+        report("incident", "no_resolvable_id" if incident_found and not incident_resolved else
+               "ok" if incident_resolved else "empty", incident_found, incident_resolved)
+    else:
+        report("incident", "disabled")
     if "launchpad" in src_cfg and rpc_urls:
         launchpad_ids = [env.get("LAUNCHPAD_PROGRAM_ID", "")]
         launchpad_ids += [item.strip() for item in env.get("LAUNCHPAD_PROGRAM_IDS", "").split(",")]
         for lp_prog in dict.fromkeys(item for item in launchpad_ids if item):
             for rpc_url in rpc_urls:
-                all_cands += discover_from_launchpad(rpc_url, lp_prog)
-                all_cands += discover_from_rpc_program(rpc_url, lp_prog)
+                launchpad = discover_from_launchpad(rpc_url, lp_prog)
+                owner = discover_from_rpc_program(rpc_url, lp_prog)
+                all_cands += launchpad + owner
+                report("launchpad", "ok" if launchpad else "empty", len(launchpad), len(launchpad))
+                report("rpc_owner", "ok" if owner else "empty", len(owner), len(owner))
+    elif "launchpad" not in src_cfg:
+        report("launchpad", "disabled")
+    else:
+        report("launchpad", "rpc_error", error="no_rpc_configured")
 
     return dedupe(all_cands)
