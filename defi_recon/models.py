@@ -82,6 +82,9 @@ class RiskSurface:
     liquidity_accounting_consistent: Optional[bool] = None
     cross_program_dependencies: list[dict[str, Any]] = field(default_factory=list)
     accounting_inconsistencies: list[dict[str, Any]] = field(default_factory=list)
+    risk_correlation: list[dict[str, Any]] = field(default_factory=list)
+    temporal_anomalies: list[dict[str, Any]] = field(default_factory=list)
+    state_freshness: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -116,6 +119,19 @@ class ReconRecord:
     discovery_diagnostics: list[dict[str, Any]] = field(default_factory=list)
     fork_accounts: list[str] = field(default_factory=list)
     simulation_script: Optional[str] = None
+    dependency_graph: dict[str, Any] = field(default_factory=dict)
+    risk_correlation: list[dict[str, Any]] = field(default_factory=list)
+    temporal_state: dict[str, Any] = field(default_factory=dict)
+    temporal_anomalies: list[dict[str, Any]] = field(default_factory=list)
+    state_freshness: dict[str, Any] = field(default_factory=dict)
+    precision_score: int = 0
+    precision_breakdown: dict[str, float] = field(default_factory=dict)
+    precision_gates: list[dict[str, Any]] = field(default_factory=list)
+    gates_passed: bool = False
+    confidence: str = "low"
+    scheduler_priority: str = "P3"
+    scheduler_queue: str = "unresolved"
+    scheduler_cost: Any = "unknown"
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -130,6 +146,30 @@ class SimulationResult:
     flash_loan_size_sol: Optional[float] = None
     pnl_usd: Optional[float] = None
     pool_impact_pct: Optional[float] = None
+    fees_costs_usd: Optional[float] = None
+    reproduction: bool = False
+    invariant_violated: bool = False
+    artificial_conditions: Optional[bool] = None
+    error: Optional[str] = None
+    status: str = "inconclusive"
+
+
+@dataclass
+class Hypothesis:
+    text: str
+    invariant: Optional[str] = None
+    preconditions: list[str] = field(default_factory=list)
+    counter_evidence: list[str] = field(default_factory=list)
+    expected_outcome: Optional[str] = None
+    reproduction_method: Optional[str] = None
+    refutation_criterion: Optional[str] = None
+    quality: float = 0.0
+
+    def __str__(self) -> str:
+        return self.text
+
+    def __contains__(self, value: str) -> bool:
+        return value in self.text
 
 
 @dataclass
@@ -151,6 +191,15 @@ class FindingRecord:
     incident_providers: list[dict[str, Any]] = field(default_factory=list)
     onchain_observation: dict[str, Any] = field(default_factory=dict)
     unverified_mentions: list[dict[str, Any]] = field(default_factory=list)
+    state: str = "candidate"
+    hypothesis_invariant: Optional[str] = None
+    preconditions: list[str] = field(default_factory=list)
+    counter_evidence: list[str] = field(default_factory=list)
+    expected_outcome: Optional[str] = None
+    reproduction_method: Optional[str] = None
+    refutation_criterion: Optional[str] = None
+    hypothesis_quality: float = 0.0
+    economic_impact: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

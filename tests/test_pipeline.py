@@ -13,6 +13,7 @@ from defi_recon.phase1.architecture import classify_architecture, is_financial
 from defi_recon.phase1.risk_surface import extract_risk_surface
 from defi_recon.phase1.queue import score_risk, route_to_queue
 from defi_recon.phase2.hypothesis import generate_hypotheses
+from defi_recon.phase2.economic import assess_economic_impact
 from defi_recon.phase2.static_analysis import analyze_static
 from defi_recon.phase2.cap_check import check_caps
 from defi_recon.phase2.scorer import finalize_finding, score_documented_vulnerabilities
@@ -25,7 +26,12 @@ from defi_recon.phase1.discovery import (
 )
 from defi_recon.phase1.entity_resolver import resolve_relationships, resolve_pool_account
 from defi_recon.phase1.queue import apply_queue
+from defi_recon.phase1.precision import score_precision
 from defi_recon.phase1.risk_surface import build_cross_program_graph
+from defi_recon.phase1.graph import build_dependency_graph, risk_correlation
+from defi_recon.phase1.temporal import snapshot, diff_snapshots, state_freshness
+from defi_recon.phase1.scheduler import assign_priority
+from defi_recon.metrics import calculate_metrics_from_paths
 from defi_recon.phase1.source_intel import (
     build_documented_vulnerabilities, inspect_public_source, inspect_program_deployment,
     incident_provider_log, enrich_unresolved_candidate, resolve_protocol_identity,
@@ -452,6 +458,7 @@ def test_manual_override_accepts_string_programs(tmp_path, monkeypatch):
 
 
 def test_verify_unknown_candidates_get_distinct_filenames(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     source = tmp_path / "recon.jsonl"
     source.write_text("\n".join(json.dumps({
         "id": "unknown", "protocol": protocol, "queue": "verify", "mints": [],
@@ -485,6 +492,37 @@ def test_resolved_financial_candidate_enters_verify_queue():
                           {"phase1": {"risk_queue": {"threshold": 60}}})
     assert records[0].queue == "verify"
     assert records[0].risk_score == 60
+
+
+def test_precision_high_exposure_with_weak_evidence_is_not_high_confidence():
+    result = score_precision({"architecture": "amm", "risk_surface": {
+        "price_sources": ["live", "cached"], "cache_window": "epoch",
+        "caps_per_tx": False}}, {"verify_threshold": 60})
+    assert result["precision_score"] > 0
+    assert result["confidence"] != "high"
+    assert result["gates_passed"] is False
+
+
+def test_precision_strong_evidence_can_reach_high_confidence():
+    result = score_precision({"architecture": "amm", "resolution": "resolved",
+        "programs": [{"program_id": "PROGRAM"}], "mints": [{"mint": "MINT"}],
+        "fork_accounts": ["PROGRAM", "POOL"], "evidence": [{"source": "rpc"}],
+        "search_evidence": [{"source": "idl_catalog"}], "risk_surface": {
+            "price_sources": ["live", "cached"], "cache_window": "epoch",
+            "caps_per_tx": False}}, {"verify_threshold": 30})
+    assert result["gates_passed"] is True
+    assert result["confidence"] == "high"
+
+
+def test_precision_gate_failure_never_routes_to_verify():
+    records = apply_queue([{"id": "weak", "architecture": "amm", "risk_surface": {
+        "price_sources": ["live", "cached"], "cache_window": "epoch",
+        "caps_per_tx": False}}], {"phase1": {
+        "precision": {"verify_threshold": 1, "gates": {
+            "evidence_quality_min": 0.9, "verifiability_min": 0.9}},
+        "risk_queue": {"threshold": 1}, "scoring": {}}})
+    assert records[0].gates_passed is False
+    assert records[0].queue != "verify"
 
 
 def test_pool_provider_recon_decodes_pool_without_source_search(monkeypatch, tmp_path):
@@ -725,23 +763,96 @@ def test_simulation_result_json_marks_positive_pnl_exploitable(tmp_path, monkeyp
     result_path = tmp_path / "simulation_result.json"
     script = tmp_path / "stub.py"
     script.write_text(
-        "import json; json.dump({'pnl_usd': 12.5, 'pool_impact_pct': 15}, open(r'" +
+        "import json; json.dump({'status': 'verified', 'reproduction': True, 'invariant_violated': True, "
+        "'fees_costs_usd': 1.5, 'artificial_conditions': False, 'pnl_usd': 12.5, 'pool_impact_pct': 15}, open(r'" +
         str(result_path).replace("\\", "\\\\") + "', 'w'))",
         encoding="utf-8")
     monkeypatch.setattr(fork_sim.shutil, "which", lambda name: "fake-validator")
     monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *args, **kwargs:
                         type("Proc", (), {"wait": lambda self, timeout: None})())
     def run_script(*args, **kwargs):
-        result_path.write_text(json.dumps({"pnl_usd": 12.5, "pool_impact_pct": 15}),
+        result_path.write_text(json.dumps({"status": "verified", "reproduction": True,
+                                           "invariant_violated": True, "fees_costs_usd": 1.5,
+                                           "artificial_conditions": False, "pnl_usd": 12.5,
+                                           "pool_impact_pct": 15}),
                                encoding="utf-8")
     monkeypatch.setattr(fork_sim.subprocess, "run", run_script)
     sim = run_simulation({"fork_accounts": ["pool"], "simulation_script": str(script),
                           "simulation_result_path": str(result_path)},
                          {"phase2": {}}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
     assert sim.pnl_usd == 12.5
-    finding = finalize_finding({"id": "amm", "risk_surface": {}}, ["h"], [], sim, False,
+    finding = finalize_finding({"id": "amm", "risk_surface": {}}, [{
+        "text": "h", "invariant": "liquidity_accounting_consistent == True",
+        "reproduction_method": "local_invariant_test",
+        "refutation_criterion": "observed state violates invariant", "quality": 1.0
+    }], [], sim, False,
                                {"phase2": {"severity": {}}})
     assert finding.exploitable is True
+
+
+def test_hypothesis_without_invariant_stays_candidate_even_with_positive_pnl():
+    finding = finalize_finding({"id": "candidate", "risk_surface": {}},
+                               [{"text": "unstructured hypothesis"}], [],
+                               SimulationResult(pnl_usd=10, pool_impact_pct=20), False,
+                               {"phase2": {"severity": {}}})
+    assert finding.exploitable is False
+    assert finding.state == "candidate"
+    assert finding.hypothesis_invariant is None
+
+
+def test_economic_impact_requires_reproduction_and_positive_net():
+    finding = {"state": "verified_invariant", "simulation": {"pnl_usd": 100,
+        "fees_costs_usd": 10, "fork": "local", "artificial_conditions": False}, "reproduction": True}
+    result = assess_economic_impact(finding, {"protocol": "amm"})
+    assert result["state"] == "economic_impact_confirmed"
+    assert result["net_usd"] == 90
+
+    finding["reproduction"] = False
+    result = assess_economic_impact(finding, {"protocol": "amm"})
+    assert result["state"] == "verified_invariant"
+
+
+def test_missing_fees_or_explicit_reproduction_never_confirms_economic_impact():
+    result = assess_economic_impact({"state": "verified_invariant",
+                                     "simulation": {"pnl_usd": 100, "fork": "local",
+                                                     "reproduction": True}}, {})
+    assert result["net_usd"] is None
+    assert result["state"] == "verified_invariant"
+
+
+def test_precision_resolution_does_not_fabricate_evidence_gate():
+    result = score_precision({"architecture": "amm", "resolution": "resolved",
+                              "programs": [{"program_id": "P"}], "mints": [{"mint": "M"}]}, {})
+    assert result["precision_breakdown"]["evidence_quality"] < 0.5
+    assert result["gates_passed"] is False
+
+
+def test_missing_simulation_result_does_not_use_expected_simulation():
+    result = run_simulation({"fork_accounts": [], "simulation_script": "missing.py",
+                             "expected_simulation": {"pnl_usd": 999}}, {}, {}, False)
+    assert result.status == "unavailable"
+
+
+def test_nonzero_simulation_exit_is_inconclusive(tmp_path, monkeypatch):
+    import defi_recon.phase2.fork_sim as fork_sim
+    script = tmp_path / "run.py"
+    script.write_text("pass", encoding="utf-8")
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda name: "fake-validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *args, **kwargs:
+                        type("Proc", (), {"wait": lambda self, timeout: None})())
+    monkeypatch.setattr(fork_sim.subprocess, "run", lambda *args, **kwargs:
+                        type("Result", (), {"returncode": 1})())
+    result = run_simulation({"fork_accounts": [], "simulation_script": str(script)},
+                            {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
+    assert result.status == "inconclusive"
+
+
+def test_artificial_conditions_block_economic_confirmation():
+    finding = {"state": "verified_invariant", "simulation": {"pnl_usd": 100,
+        "fees_costs_usd": 10, "fork": "local"}, "reproduction": True,
+        "artificial_conditions": True}
+    result = assess_economic_impact(finding, {"protocol": "amm"})
+    assert result["state"] == "verified_invariant"
 
 
 def test_discovery_dedupe_preserves_provenance():
@@ -759,6 +870,16 @@ def test_verification_does_not_confirm_fallback():
     }, [{"source": "audit", "date": "2026-01"}], {})
     assert any(item.get("fallback_does_not_confirm") for item in result)
     assert not any(item.get("status") == "confirmed" for item in result)
+
+
+def test_duplicate_independent_sources_do_not_corroborate():
+    result = verify_finding({"independent_evidence": [
+        {"source": "rpc-a", "url": "https://same.example/rpc", "status": "observed", "result": 1},
+        {"source": "rpc-b", "url": "https://same.example/rpc", "status": "observed", "result": 2},
+    ]}, [], {})
+    assert not any(item.get("check") == "source_consensus" and item.get("status") == "corroborated"
+                   for item in result)
+    assert any(item.get("check") == "duplicate_source" for item in result)
 
 
 def test_verification_economic_invariants():
@@ -879,6 +1000,81 @@ def test_cross_program_path_is_explicit():
                                  {"from": "POOL", "to": "B"}]}
     paths = build_cross_program_graph(record)
     assert paths[0]["path"] == ["A", "POOL", "B"]
+
+
+def test_protocol_graph_correlates_stale_oracle_cross_program_risk():
+    from defi_recon.phase1.risk_surface import extract_risk_surface
+    record = {"pools": [{"account": "POOL", "owner_program": "AMM"}],
+              "oracles": [{"id": "ORACLE", "external_program": "SWITCHBOARD"}],
+              "risk_surface": {"cache_window": "epoch", "stale_pricing": True}}
+    graph = build_dependency_graph(record)
+    correlations = risk_correlation(graph, record["risk_surface"])
+    assert any(item["from"] == "POOL" and item["to"] == "ORACLE"
+               and item["reason"] == "oracle stale" for item in correlations)
+    assert any(item["to"] == "SWITCHBOARD" for item in correlations)
+    surface = extract_risk_surface(record)
+    assert any(item["path"] == ["POOL", "AMM"]
+               for item in surface.cross_program_dependencies)
+
+
+def test_protocol_graph_without_dependencies_has_empty_correlation():
+    graph = build_dependency_graph({"pools": [{"account": "POOL"}]})
+    assert risk_correlation(graph, {}) == []
+
+
+def test_temporal_diff_detects_authority_oracle_reserve_and_config_changes():
+    prev = snapshot({"POOL": {"authority": "A", "oracle": "O1", "reserve": 100,
+                               "config": {"fee": 1}}}, 10)
+    curr = snapshot({"POOL": {"authority": "B", "oracle": "O2", "reserve": 80,
+                               "config": {"fee": 2}}}, 20)
+    kinds = {item["type"] for item in diff_snapshots(prev, curr)}
+    assert {"upgrade_authority_changed", "oracle_changed", "reserve_dropped_pct", "config_changed"} <= kinds
+
+
+def test_temporal_diff_without_change_is_empty_and_timeout_is_unavailable(monkeypatch):
+    current = snapshot({"POOL": {"reserve": 100}}, 10)
+    assert diff_snapshots(current, snapshot({"POOL": {"reserve": 100}}, 11)) == []
+    monkeypatch.setattr("defi_recon.phase1.temporal._rpc", lambda *args, **kwargs: (_ for _ in ()).throw(TimeoutError()))
+    unavailable = snapshot(["POOL"], 10, rpc_url="https://rpc")
+    assert unavailable["status"] == "unavailable"
+    assert state_freshness(unavailable)["status"] == "unavailable"
+
+
+def test_scheduler_prioritizes_strong_exposed_candidate():
+    result = assign_priority({"resolution": "resolved", "architecture": "amm",
+        "evidence_quality": 0.9, "exposure": 0.9, "verifiability": 0.8})
+    assert result["priority"] == "P1"
+    assert result["queue"] == "priority"
+
+
+def test_scheduler_routes_incomplete_and_ambiguous_candidates():
+    incomplete = assign_priority({"resolution": "resolved", "architecture": "amm",
+                                  "evidence_quality": 0.3, "exposure": 0.4,
+                                  "verifiability": 0.4})
+    ambiguous = assign_priority({"resolution": "unresolved", "architecture": "unknown"})
+    assert incomplete["priority"] == "P2"
+    assert ambiguous["priority"] == "P3"
+
+
+def test_metrics_calculate_quality_rates_from_jsonl(tmp_path):
+    recon = tmp_path / "recon.jsonl"
+    findings = tmp_path / "findings.jsonl"
+    recon.write_text("\n".join(json.dumps(item) for item in [
+        {"id": "a", "precision_score": 90, "state_freshness": {"age_days": 2}, "scheduler_cost": 4},
+        {"id": "b", "precision_score": 80, "state_freshness": {"age_days": 4}, "scheduler_cost": 2},
+    ]) + "\n", encoding="utf-8")
+    findings.write_text("\n".join(json.dumps(item) for item in [
+        {"protocol_id": "a", "state": "verified_invariant", "verification": [{"check": "independent_source", "status": "observed"}],
+         "reproduction_method": "local", "refutation_criterion": "invariant false"},
+        {"protocol_id": "b", "state": "rejected"},
+    ]) + "\n", encoding="utf-8")
+    result = calculate_metrics_from_paths(recon, findings)
+    assert result["precision_at_10"] == 0.5
+    assert result["false_positive_rate"] == 0.5
+    assert result["verification_rate"] == 0.5
+    assert result["evidence_coverage"] == 0.5
+    assert result["data_freshness"] == 3.0
+    assert result["reproducibility_rate"] == 0.5
 
 
 def test_hylo_documented_exploit_golden():

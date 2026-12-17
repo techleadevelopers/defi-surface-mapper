@@ -118,7 +118,15 @@ def read_only_rpc(source: dict[str, Any], method: str = "getSlot",
 
 def collect_source_evidence(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
     results = []
+    seen = set()
     for source in sources:
+        identity = (source.get("url") or source.get("name") or "").strip().lower()
+        if identity and identity in seen:
+            results.append({"source": source.get("name", "unknown"), "status": "duplicate",
+                            "reason": "duplicate_independent_source", "independent": False})
+            continue
+        if identity:
+            seen.add(identity)
         result = read_only_rpc(source, source.get("method", "getSlot"), source.get("params", []))
         result["fallback"] = bool(source.get("fallback"))
         results.append(result)
@@ -264,14 +272,38 @@ def verify_finding(record: dict[str, Any], evidence: list[dict[str, Any]],
         if any(key in item for key in ("documented_update_rule", "observed_update_rule")):
             append_check(check_update_rules(item))
 
-    independent = list(record.get("independent_evidence") or [])
+    independent = []
+    seen_independent = set()
+    for source in record.get("independent_evidence") or []:
+        identity = str(source.get("url") or source.get("source") or source.get("name") or "").strip().lower()
+        if identity and identity in seen_independent:
+            append_check({"check": "duplicate_source", "status": "contradictory",
+                          "source": source.get("source"), "reason": "duplicate_not_independent"})
+            continue
+        if identity:
+            seen_independent.add(identity)
+        independent.append(source)
     configured_sources = record.get("evidence_sources") or []
     if configured_sources:
         independent.extend(collect_source_evidence(configured_sources))
+    deduplicated_independent = []
+    seen_independent = set()
+    for source in independent:
+        identity = str(source.get("url") or source.get("source") or source.get("name") or "").strip().lower()
+        if identity and identity in seen_independent:
+            append_check({"check": "duplicate_source", "status": "contradictory",
+                          "source": source.get("source") or source.get("name"),
+                          "reason": "duplicate_not_independent"})
+            continue
+        if identity:
+            seen_independent.add(identity)
+        deduplicated_independent.append(source)
+    independent = deduplicated_independent
     fallback = record.get("fallback_evidence") or []
     for source in independent:
         append_check(_source_check(source, "independent"))
-    if fallback and (not independent or any(source.get("status") == "failed" for source in independent)):
+    if fallback and (not independent or any(source.get("status") in {"failed", "unavailable"}
+                                           for source in independent)):
         for source in fallback:
             item = _source_check(source, "fallback")
             item["status"] = "unverified" if item.get("status") == "confirmed" else item["status"]

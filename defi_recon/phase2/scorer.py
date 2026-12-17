@@ -5,6 +5,7 @@ from typing import Any
 
 from ..models import FindingRecord, SimulationResult
 from ..phase1.source_intel import build_documented_vulnerabilities
+from .economic import assess_economic_impact
 
 
 def score_documented_vulnerabilities(record: dict[str, Any], cfg: dict) -> tuple[int, list[dict[str, Any]]]:
@@ -37,12 +38,24 @@ def severity_from_pnl(pnl_usd: float | None, pool_impact_pct: float | None, cfg:
     return "info"
 
 
-def finalize_finding(record: dict[str, Any], hypotheses: list[str], evidence: list[dict[str, Any]],
+def _hypothesis_quality(hypothesis: Any) -> dict[str, Any]:
+    if isinstance(hypothesis, dict):
+        return hypothesis
+    return {"text": str(hypothesis)}
+
+
+def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: list[dict[str, Any]],
                      sim: SimulationResult, caps_block: bool | None, cfg: dict) -> FindingRecord:
-    exploitable = bool(
-        (sim.pnl_usd or 0) > 0
-        and caps_block is False
-    )
+    primary = _hypothesis_quality(hypotheses[0]) if hypotheses else {}
+    invariant = primary.get("invariant")
+    reproduction = primary.get("reproduction_method")
+    refutation = primary.get("refutation_criterion")
+    quality = float(primary.get("quality", 0.0) or 0.0)
+    invariant_ready = bool(invariant and reproduction and refutation)
+    simulation_verified = (getattr(sim, "status", "inconclusive") == "verified" and
+                           bool(getattr(sim, "reproduction", False)) and
+                           bool(getattr(sim, "invariant_violated", False)))
+    initial_state = "verified_invariant" if invariant_ready and caps_block is False and simulation_verified else "candidate"
     documented_score, documented = score_documented_vulnerabilities(record, cfg)
     contradictions = [{"type": "documented_vs_detector",
                        "reason": "audit says fixed, on-chain still shows pattern",
@@ -51,6 +64,11 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[str], evidence: li
     documented_score = min(100, documented_score + len(contradictions) *
                            cfg.get("phase2", {}).get("documented_vulnerabilities", {})
                            .get("documented_fixed_detector_contradiction", 15))
+    economic_input = {"simulation": sim, "state": initial_state,
+                      "reproduction": bool(getattr(sim, "reproduction", False)),
+                      "artificial_conditions": getattr(sim, "artificial_conditions", None)}
+    economic = assess_economic_impact(economic_input, record)
+    exploitable = economic["state"] == "economic_impact_confirmed"
     sev = severity_from_pnl(sim.pnl_usd, sim.pool_impact_pct, cfg) if exploitable else "info"
     severity_rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
     for doc in documented:
@@ -62,15 +80,24 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[str], evidence: li
                 sev = "high"
     return FindingRecord(
         protocol_id=record.get("id", "unknown"),
-        hypothesis=hypotheses[0] if hypotheses else "n/a",
+        hypothesis=str(primary.get("text", "n/a")),
         evidence=evidence,
         simulation=sim,
         limits_bypassed=(caps_block is False),
         severity=sev,
         exploitable=exploitable,
+        state=economic["state"],
         remediation=record.get("remediation", "use live rate everywhere; cap redeem per tx; pause on rate divergence"),
         references=[a.get("auditor", "") for a in record.get("audit", []) if a.get("auditor")],
         documented_vulnerabilities=documented,
         documented_risk_score=documented_score,
         contradictions=contradictions,
+        hypothesis_invariant=invariant,
+        preconditions=primary.get("preconditions", []),
+        counter_evidence=primary.get("counter_evidence", []),
+        expected_outcome=primary.get("expected_outcome"),
+        reproduction_method=reproduction,
+        refutation_criterion=refutation,
+        hypothesis_quality=quality if invariant_ready else 0.0,
+        economic_impact=economic,
     )

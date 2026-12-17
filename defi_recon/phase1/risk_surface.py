@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..models import RiskSurface
+from .graph import build_dependency_graph, risk_correlation
 
 
 def detect_accounting_inconsistencies(record: dict[str, Any]) -> list[dict[str, Any]]:
@@ -73,6 +74,9 @@ def extract_risk_surface(record: dict[str, Any]) -> RiskSurface:
         liquidity_accounting_consistent=rs.get("liquidity_accounting_consistent"),
         cross_program_dependencies=list(rs.get("cross_program_dependencies") or []),
         accounting_inconsistencies=list(rs.get("accounting_inconsistencies") or []),
+        risk_correlation=list(rs.get("risk_correlation") or []),
+        temporal_anomalies=list(rs.get("temporal_anomalies") or record.get("temporal_anomalies") or []),
+        state_freshness=rs.get("state_freshness") or record.get("state_freshness") or {},
     )
 
     if len(out.price_sources) > 1 and not out.duplicate_price_references:
@@ -87,10 +91,32 @@ def extract_risk_surface(record: dict[str, Any]) -> RiskSurface:
         if getattr(out, field_name) is None and marker in str(out.rate_derivation or "").lower():
             setattr(out, field_name, None)
 
+    dependency_graph = build_dependency_graph(record)
     program_ids = [p.get("program_id") or p.get("id") for p in record.get("programs", [])]
-    if len(program_ids) > 1 and not out.cross_program_dependencies:
-        out.cross_program_dependencies = build_cross_program_graph(record)
-        if not out.cross_program_dependencies:
+    if not out.cross_program_dependencies:
+        nodes = {node["id"]: node for node in dependency_graph.get("nodes", [])}
+        adjacency: dict[str, list[str]] = {}
+        for edge in dependency_graph.get("edges", []):
+            adjacency.setdefault(edge["from"], []).append(edge["to"])
+        for start, node in nodes.items():
+            if node.get("type") != "amm_pool":
+                continue
+            pending = [(start, [start])]
+            visited = {start}
+            while pending:
+                current, path = pending.pop(0)
+                for target in adjacency.get(current, []):
+                    if target in visited:
+                        continue
+                    visited.add(target)
+                    next_path = path + [target]
+                    if nodes.get(target, {}).get("type") in {"program", "external_program"}:
+                        out.cross_program_dependencies.append({"from": start, "to": target,
+                                                               "path": next_path,
+                                                               "status": "inferred",
+                                                               "basis": "protocol dependency graph"})
+                    pending.append((target, next_path))
+        if not out.cross_program_dependencies and len(program_ids) > 1:
             out.cross_program_dependencies = [{"programs": program_ids, "status": "unverified",
                                                "basis": "no explicit resolver path"}]
     out.accounting_inconsistencies = detect_accounting_inconsistencies(record)
@@ -104,4 +130,5 @@ def extract_risk_surface(record: dict[str, Any]) -> RiskSurface:
         out.cache_window = "epoch"
     if not out.price_sources and out.cache_window:
         out.price_sources = ["live", "cached"]
+    out.risk_correlation = risk_correlation(dependency_graph, out)
     return out

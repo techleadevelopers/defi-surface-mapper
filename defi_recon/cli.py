@@ -25,6 +25,8 @@ from .phase1.source_intel import (attach_source_intel, enrich_unresolved_candida
                                   resolve_rpc_program_cascade)
 from .phase1.architecture import classify_architecture
 from .phase1.risk_surface import extract_risk_surface
+from .phase1.graph import build_dependency_graph
+from .phase1.temporal import snapshot, diff_snapshots, state_freshness
 from .phase1.queue import apply_queue
 from .phase2.hypothesis import generate_hypotheses
 from .phase2.static_analysis import analyze_static
@@ -34,6 +36,7 @@ from .phase2.cap_check import check_caps
 from .phase2.scorer import finalize_finding
 from .phase2.verification import verify_finding
 from .storage import get_storage, write_jsonl, load_jsonl
+from .metrics import calculate_metrics_from_paths
 from .models import ReconRecord, RiskSurface, MintInfo, ProgramInfo, PoolInfo, AuditFinding, PublicIncident
 
 
@@ -102,6 +105,11 @@ def _summary(records: list[Any], diagnostics: list[dict] | None = None) -> dict:
             "by_architecture": counts("architecture"), "by_source": counts("discovery_source" if values and "discovery_source" in values[0] else "source"),
             "by_resolution": counts("resolution"),
             "by_risk_score": dict(sorted(Counter(str(value.get("risk_score", "unknown")) for value in values).items())),
+            "by_confidence": counts("confidence"),
+            "by_precision": dict(sorted(Counter(str(value.get("precision_score", "unknown")) for value in values).items())),
+            "by_state": counts("state"),
+            "by_priority": counts("scheduler_priority"),
+            "by_scheduler_queue": counts("scheduler_queue"),
             "by_candidate_group": dict(sorted(groups.items())),
             "by_resolution_source": dict(sorted(resolution_sources.items())),
             "verify_ready": sum(1 for value in values if value.get("queue") == "verify"),
@@ -261,6 +269,21 @@ def cmd_recon(args, cfg, env):
     for c in cands:
         is_pool_provider = str(c.get("source", "")).startswith("pool_provider:")
         runtime_rpc = c.get("discovery_source_mode") == "rpc"
+        temporal_cfg = cfg.get("phase1", {}).get("temporal", {})
+        if temporal_cfg.get("enabled"):
+            accounts = c.get("fork_accounts") or ([c.get("id")] if c.get("id") else [])
+            accounts = [item for item in accounts if isinstance(item, str) and item]
+            current_snapshot = snapshot(accounts, c.get("slot") or c.get("discovered_slot"),
+                                       env.get("SOLANA_RPC_URL"),
+                                       slot_range=temporal_cfg.get("slot_range", 0))
+            previous_snapshot = c.get("previous_snapshot") or (c.get("temporal_state") or {}).get("current")
+            c["temporal_state"] = {"current": current_snapshot,
+                                    "previous": previous_snapshot,
+                                    "state_freshness": state_freshness(
+                                        current_snapshot, c.get("slot") or c.get("discovered_slot"))}
+            c["temporal_anomalies"] = diff_snapshots(previous_snapshot, current_snapshot) \
+                if previous_snapshot else []
+            c["state_freshness"] = c["temporal_state"]["state_freshness"]
         pool_resolution = None
         if c.get("resolution") == "unresolved" and not is_pool_provider and not runtime_rpc:
             c = enrich_unresolved_candidate(c, env)
@@ -332,6 +355,9 @@ def cmd_recon(args, cfg, env):
             "repo_url": c.get("repo_url") or cascade.get("repo_url"),
             "search_evidence": c.get("search_evidence") or cascade.get("search_evidence", []),
             "discovery_source_mode": c.get("discovery_source_mode"),
+            "temporal_state": c.get("temporal_state", {}),
+            "temporal_anomalies": c.get("temporal_anomalies", []),
+            "state_freshness": c.get("state_freshness", {}),
             "low_confidence": bool(c.get("low_confidence", False)),
             "discovery_diagnostics": c.get("discovery_diagnostics", []),
             "fork_accounts": c.get("fork_accounts", []),
@@ -344,8 +370,14 @@ def cmd_recon(args, cfg, env):
         rec["simulation_script"] = rec.get("simulation_script") or template_for_architecture(rec["architecture"])
         rs = extract_risk_surface(rec)
         rec["risk_surface"] = rs.__dict__
+        rec["dependency_graph"] = build_dependency_graph(rec)
+        rec["risk_correlation"] = rs.risk_correlation
+        rec["temporal_anomalies"] = rs.temporal_anomalies
+        rec["state_freshness"] = rs.state_freshness
         records.append(rec)
     final = apply_queue(records, cfg)
+    priority_order = {"P1": 0, "P2": 1, "P3": 2}
+    final.sort(key=lambda record: priority_order.get(record.scheduler_priority, 3))
     _write_manual_todo([record.to_dict() for record in final])
     _write_github_manual_todo(final)
     out = args.out or "recon.jsonl"
@@ -392,7 +424,9 @@ def cmd_verify(args, cfg, env):
         candidates = load_jsonl(args.from_recon)
         candidates = _apply_manual_overrides(candidates, getattr(args, "manual_overrides", "manual_overrides.jsonl"))
         _write_manual_todo(candidates)
+        priority_order = {"P1": 0, "P2": 1, "P3": 2}
         selected = [candidate for candidate in candidates if candidate.get("queue") == "verify"]
+        selected.sort(key=lambda candidate: priority_order.get(candidate.get("scheduler_priority", "P3"), 3))
         selected = _limit_candidates(selected, getattr(args, "max_candidate", 0))
         used_targets = set()
         for candidate_index, candidate in enumerate(selected):
@@ -446,6 +480,14 @@ def cmd_storage_import(args, env):
     print(f"[storage] {count} registros importados -> {args.backend}:{collection}")
 
 
+def cmd_metrics(args):
+    metrics = calculate_metrics_from_paths(args.recon, args.findings)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as handle:
+            json.dump(metrics, handle, ensure_ascii=False, indent=2)
+    print(json.dumps(metrics, ensure_ascii=False, sort_keys=True))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="defi-recon")
     ap.add_argument("--config", default="config.yaml")
@@ -459,6 +501,10 @@ def main(argv=None):
     imp = sts.add_parser("import")
     imp.add_argument("--from", dest="source", required=True)
     imp.add_argument("--to", dest="backend", choices=("jsonl", "sqlite", "postgres"), required=True)
+    m = sub.add_parser("metrics")
+    m.add_argument("--recon", required=True)
+    m.add_argument("--findings", nargs="+", required=True)
+    m.add_argument("--out")
 
     args = ap.parse_args(argv)
     cfg = load_config(args.config) if os.path.exists(args.config) else {}
@@ -472,6 +518,8 @@ def main(argv=None):
         cmd_verify(args, cfg, env)
     elif args.cmd == "storage" and args.storage_cmd == "import":
         cmd_storage_import(args, env)
+    elif args.cmd == "metrics":
+        cmd_metrics(args)
     return 0
 
 
