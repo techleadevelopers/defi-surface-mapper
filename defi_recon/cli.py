@@ -27,6 +27,7 @@ from .phase1.queue import apply_queue
 from .phase2.hypothesis import generate_hypotheses
 from .phase2.static_analysis import analyze_static
 from .phase2.fork_sim import run_simulation
+from .phase2.simulation_templates import template_for_architecture
 from .phase2.cap_check import check_caps
 from .phase2.scorer import finalize_finding
 from .phase2.verification import verify_finding
@@ -48,7 +49,7 @@ def load_env() -> dict:
         "HELIUS_LOGS_WS_URL", "DISCOVERY_LOGS_MAX_MESSAGES", "DISCOVERY_LOGS_TIMEOUT",
         "RAYDIUM_PROGRAM_IDS", "ORCA_PROGRAM_IDS", "METEORA_PROGRAM_IDS",
         "INCIDENT_DISCOVERY_TERMS", "PROTOCOL_PROGRAM_IDS",
-        "GITHUB_SEARCH_CACHE_TTL", "GITHUB_CODE_SEARCH_MAX",
+        "GITHUB_SEARCH_CACHE_TTL", "GITHUB_CODE_SEARCH_MAX", "SURFPOOL_BIN", "SURFPOOL_ENABLED",
         "INCIDENT_DEFILLAMA_ENABLED", "INCIDENT_REKT_ENABLED", "INCIDENT_GOOGLE_NEWS_ENABLED",
         "INCIDENT_GITHUB_ENABLED", "INCIDENT_HELIUS_ENABLED",
         "DEFI_RECON_STORAGE", "DEFI_RECON_SQLITE_PATH", "DATABASE_URL",
@@ -185,7 +186,10 @@ def cmd_recon(args, cfg, env):
                 c = {**c, "resolution": "resolved", "architecture": "amm",
                      "risk_surface": {"price_sources": ["pool_reserves"],
                                        "liquidity_accounting_consistent": None},
-                     "fork_accounts": [c.get("id", ""), *pool_resolution["mints"]]}
+                     "resolution_source": "rpc",
+                     "fork_accounts": [pool_resolution["owner"], c.get("id", ""),
+                                        *pool_resolution["mints"],
+                                        *pool_resolution.get("vaults", [])]}
         programs = ([{"id": c["id"], "label": None}] if c.get("kind") == "program"
                     else [{"id": owner, "label": None}] if owner else [])
         if is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved":
@@ -225,10 +229,13 @@ def cmd_recon(args, cfg, env):
             "low_confidence": bool(c.get("low_confidence", False)),
             "discovery_diagnostics": c.get("discovery_diagnostics", []),
             "fork_accounts": c.get("fork_accounts", []),
+            "simulation_script": c.get("simulation_script") or
+            template_for_architecture(c.get("architecture", "unknown")),
         }
         if not (is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved"):
             rec = attach_source_intel(rec, env, cfg)
         rec["architecture"] = classify_architecture(rec)
+        rec["simulation_script"] = rec.get("simulation_script") or template_for_architecture(rec["architecture"])
         rs = extract_risk_surface(rec)
         rec["risk_surface"] = rs.__dict__
         records.append(rec)
@@ -278,7 +285,10 @@ def cmd_verify(args, cfg, env):
     path = args.case or "cases/hylo.json"
     with open(path, "r", encoding="utf-8") as f:
         case = json.load(f)
-    rec, finding = _verify_case(case, cfg, env, dry_run=args.dry_run)
+    run_env = dict(env)
+    if getattr(args, "surfpool", False):
+        run_env["SURFPOOL_ENABLED"] = "1"
+    rec, finding = _verify_case(case, cfg, run_env, dry_run=args.dry_run)
 
     out = args.out or f"findings_{rec.get('id','target')}.jsonl"
     n = _persist_records(env, "findings", out, [finding])
@@ -304,7 +314,7 @@ def main(argv=None):
 
     d = sub.add_parser("discover"); d.add_argument("--mode", choices=("all", "incident", "new-mints"), default="all"); d.add_argument("--source", choices=("rpc", "github", "all"), default=None); d.add_argument("--out")
     r = sub.add_parser("recon"); r.add_argument("--input", action="append"); r.add_argument("--max-candidate", type=int, default=0); r.add_argument("--out")
-    v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--from-recon", dest="from_recon"); v.add_argument("--max-candidate", type=int, default=0); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true")
+    v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--from-recon", dest="from_recon"); v.add_argument("--max-candidate", type=int, default=0); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true"); v.add_argument("--surfpool", action="store_true")
     st = sub.add_parser("storage")
     sts = st.add_subparsers(dest="storage_cmd", required=True)
     imp = sts.add_parser("import")

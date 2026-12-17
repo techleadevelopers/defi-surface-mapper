@@ -42,7 +42,6 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[str], evidence: li
     exploitable = bool(
         (sim.pnl_usd or 0) > 0
         and caps_block is False
-        and (record.get("risk_surface", {}).get("cache_window") not in (None, "none", "block"))
     )
     documented_score, documented = score_documented_vulnerabilities(record, cfg)
     contradictions = [{"type": "documented_vs_detector",

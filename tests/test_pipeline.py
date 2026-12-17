@@ -16,6 +16,7 @@ from defi_recon.phase2.hypothesis import generate_hypotheses
 from defi_recon.phase2.static_analysis import analyze_static
 from defi_recon.phase2.cap_check import check_caps
 from defi_recon.phase2.scorer import finalize_finding, score_documented_vulnerabilities
+from defi_recon.phase2.fork_sim import run_simulation
 from defi_recon.models import SimulationResult
 from defi_recon.phase1.discovery import (
     dedupe, discover_from_rpc_program, discover_from_launchpad,
@@ -312,6 +313,8 @@ def test_raydium_rpc_filters_zero_accounts_and_recon_decodes_layout(monkeypatch,
     pool_oversized = "PoolLarge11111111111111111111111111111111"
     pool_valid = "PoolValid11111111111111111111111111111111"
     raw = bytearray(752)
+    raw[336:368] = bytes(range(65, 97))
+    raw[368:400] = bytes(range(97, 129))
     raw[400:432] = bytes(range(1, 33))
     raw[432:464] = bytes(range(33, 65))
     encoded_zero = base64.b64encode(bytes(752)).decode()
@@ -358,6 +361,7 @@ def test_raydium_rpc_filters_zero_accounts_and_recon_decodes_layout(monkeypatch,
     assert record.architecture == "amm"
     assert record.resolution == "resolved"
     assert record.resolution_source == "rpc"
+    assert len(record.fork_accounts) == 6
     assert record.queue == "verify"
 
 
@@ -501,6 +505,30 @@ def test_finalize_finding_dry_run():
     f = finalize_finding(rec, hs, ev, sim, caps, cfg)
     assert f.exploitable is False  # dry run has no pnl
     assert f.severity == "critical"  # real Accretion citation confirms the historical exploit
+
+
+def test_simulation_result_json_marks_positive_pnl_exploitable(tmp_path, monkeypatch):
+    import defi_recon.phase2.fork_sim as fork_sim
+    result_path = tmp_path / "simulation_result.json"
+    script = tmp_path / "stub.py"
+    script.write_text(
+        "import json; json.dump({'pnl_usd': 12.5, 'pool_impact_pct': 15}, open(r'" +
+        str(result_path).replace("\\", "\\\\") + "', 'w'))",
+        encoding="utf-8")
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda name: "fake-validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *args, **kwargs:
+                        type("Proc", (), {"wait": lambda self, timeout: None})())
+    def run_script(*args, **kwargs):
+        result_path.write_text(json.dumps({"pnl_usd": 12.5, "pool_impact_pct": 15}),
+                               encoding="utf-8")
+    monkeypatch.setattr(fork_sim.subprocess, "run", run_script)
+    sim = run_simulation({"fork_accounts": ["pool"], "simulation_script": str(script),
+                          "simulation_result_path": str(result_path)},
+                         {"phase2": {}}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
+    assert sim.pnl_usd == 12.5
+    finding = finalize_finding({"id": "amm", "risk_surface": {}}, ["h"], [], sim, False,
+                               {"phase2": {"severity": {}}})
+    assert finding.exploitable is True
 
 
 def test_discovery_dedupe_preserves_provenance():
