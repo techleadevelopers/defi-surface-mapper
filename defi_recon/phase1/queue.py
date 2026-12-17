@@ -66,5 +66,8 @@ def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
             public_incidents=rec.get("public_incidents", []),
             risk_score=score,
             queue=rec["queue"],
+            relationships=rec.get("relationships", []),
+            discovery_provenance=rec.get("discovery_provenance", []),
+            documented_vulnerabilities=rec.get("documented_vulnerabilities", []),
         ))
     return out
