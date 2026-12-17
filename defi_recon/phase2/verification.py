@@ -221,8 +221,11 @@ def verify_finding(record: dict[str, Any], evidence: list[dict[str, Any]],
         record.setdefault("incident_providers", [])
     documented = build_documented_vulnerabilities(record)
     record["documented_vulnerabilities"] = documented
+    record["unverified_mentions"] = [item for item in documented
+                                      if item.get("status") == "unverified"]
     contradictions: list[dict[str, Any]] = []
-    for index, vulnerability in enumerate(documented):
+    verified_documents = [item for item in documented if item.get("status") != "unverified"]
+    for index, vulnerability in enumerate(verified_documents):
         item = {"check": "documented_vulnerability", "status": vulnerability["status"],
                              "evidence_status": vulnerability["evidence_status"],
                              "confirmation": vulnerability["confirmation"],
