@@ -19,7 +19,7 @@ except ImportError:
         return False
 
 from .phase1.discovery import run_discovery
-from .phase1.entity_resolver import build_entity, resolve_relationships
+from .phase1.entity_resolver import build_entity, resolve_relationships, resolve_pool_account
 from .phase1.source_intel import attach_source_intel, enrich_unresolved_candidate
 from .phase1.architecture import classify_architecture
 from .phase1.risk_surface import extract_risk_surface
@@ -75,15 +75,31 @@ def _summary(records: list[Any], diagnostics: list[dict] | None = None) -> dict:
     def counts(field: str) -> dict[str, int]:
         return dict(sorted(Counter(str(value.get(field) or "unknown") for value in values).items()))
     groups = Counter()
+    resolution_sources = Counter()
     for value in values:
         source = str(value.get("discovery_source") or value.get("source") or "unknown")
-        groups["event" if "event" in source or source.startswith("pool_provider:") else
+        groups["pool_provider" if source.startswith("pool_provider:") else
+               "event" if "event" in source else
                "incident" if source == "incident" else "other"] += 1
+        provenance = value.get("provenance") or value.get("discovery_provenance") or []
+        if isinstance(provenance, dict):
+            provenance = [provenance]
+        methods = {str(item.get("resolution", "")).lower() for item in provenance
+                   if isinstance(item, dict)}
+        if source.startswith("pool_provider:") or methods & {"onchain", "rpc", "pool_parser", "rpc_pool"}:
+            resolution_sources["rpc_resolved"] += 1
+        elif methods & {"github_code_search", "github_repo_search", "github"}:
+            resolution_sources["github_resolved"] += 1
+        elif value.get("resolution") == "resolved":
+            resolution_sources["resolved_other"] += 1
+        else:
+            resolution_sources["unresolved"] += 1
     return {"total": len(values), "by_queue": counts("queue"),
             "by_architecture": counts("architecture"), "by_source": counts("discovery_source" if values and "discovery_source" in values[0] else "source"),
             "by_resolution": counts("resolution"),
             "by_risk_score": dict(sorted(Counter(str(value.get("risk_score", "unknown")) for value in values).items())),
             "by_candidate_group": dict(sorted(groups.items())),
+            "by_resolution_source": dict(sorted(resolution_sources.items())),
             "verify_ready": sum(1 for value in values if value.get("queue") == "verify"),
             "discovery_diagnostics": diagnostics or []}
 
@@ -95,6 +111,16 @@ def _write_summary(records: list[Any], diagnostics: list[dict] | None = None,
         json.dump(summary, handle, ensure_ascii=False, indent=2)
     print(f"[summary] {json.dumps(summary, ensure_ascii=False, sort_keys=True)}")
     return summary
+
+
+def _limit_candidates(candidates: list[dict], max_candidate: int | None) -> list[dict]:
+    limit = max_candidate or 0
+    if limit < 0:
+        raise ValueError("max_candidate must be zero or greater")
+    if limit and len(candidates) > limit:
+        print(f"[limit] processando {limit}/{len(candidates)} candidatos")
+        return candidates[:limit]
+    return candidates
 
 
 def _normalize_case(case: dict) -> dict:
@@ -111,7 +137,11 @@ def _normalize_case(case: dict) -> dict:
 def cmd_discover(args, cfg, env):
     diagnostics = []
     mode = getattr(args, "mode", "all") or "all"
-    cands = run_discovery(cfg, env, diagnostics, mode=mode)
+    selected_source = getattr(args, "source", None)
+    if selected_source is None:
+        cands = run_discovery(cfg, env, diagnostics, mode=mode)
+    else:
+        cands = run_discovery(cfg, env, diagnostics, mode=mode, source=selected_source)
     for candidate in cands:
         candidate["discovery_diagnostics"] = diagnostics
     default_outputs = {"all": "recon_candidates.jsonl",
@@ -135,9 +165,12 @@ def cmd_recon(args, cfg, env):
     cands = []
     for source in input_paths:
         cands.extend(load_jsonl(source))
+    cands = _limit_candidates(cands, getattr(args, "max_candidate", 0))
     records = []
     for c in cands:
-        if c.get("resolution") == "unresolved":
+        is_pool_provider = str(c.get("source", "")).startswith("pool_provider:")
+        pool_resolution = None
+        if c.get("resolution") == "unresolved" and not is_pool_provider:
             c = enrich_unresolved_candidate(c, env)
         mints = [c["id"]] if c.get("kind") == "mint" else []
         owner = None
@@ -146,10 +179,26 @@ def cmd_recon(args, cfg, env):
                 owner = provenance.get("owner") or provenance.get("program_id") or owner
         if not owner and str(c.get("source", "")).startswith(("launchpad:", "program:")):
             owner = c["source"].split(":", 1)[1]
+        if is_pool_provider:
+            pool_resolution = resolve_pool_account(env.get("SOLANA_RPC_URL", ""), c.get("id", ""), owner)
+            if pool_resolution.get("status") == "resolved":
+                c = {**c, "resolution": "resolved", "architecture": "amm",
+                     "risk_surface": {"price_sources": ["pool_reserves"],
+                                       "liquidity_accounting_consistent": None},
+                     "fork_accounts": [c.get("id", ""), *pool_resolution["mints"]]}
         programs = ([{"id": c["id"], "label": None}] if c.get("kind") == "program"
                     else [{"id": owner, "label": None}] if owner else [])
-        ent = build_entity(env.get("SOLANA_RPC_URL", ""), mints, programs)
-        if c.get("kind") in ("program_account", "pool"):
+        if is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved":
+            ent = {"mints": [MintInfo(mint=mint) for mint in pool_resolution["mints"]],
+                   "programs": [ProgramInfo(program_id=pool_resolution["owner"], label="amm")],
+                   "pools": [PoolInfo(account=c["id"], type="amm",
+                                      owner_program=pool_resolution["owner"])],
+                   "relationships": []}
+            ent["relationships"] = resolve_relationships("", ent["mints"], ent["programs"], ent["pools"])
+        else:
+            ent = build_entity(env.get("SOLANA_RPC_URL", ""), mints, programs)
+        if c.get("kind") in ("program_account", "pool") and not (
+                is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved"):
             ent["pools"].append(PoolInfo(account=c["id"],
                                           type="launchpad_candidate" if c.get("kind") == "program_account" else "event_candidate",
                                           owner_program=owner))
@@ -176,7 +225,8 @@ def cmd_recon(args, cfg, env):
             "discovery_diagnostics": c.get("discovery_diagnostics", []),
             "fork_accounts": c.get("fork_accounts", []),
         }
-        rec = attach_source_intel(rec, env, cfg)
+        if not (is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved"):
+            rec = attach_source_intel(rec, env, cfg)
         rec["architecture"] = classify_architecture(rec)
         rs = extract_risk_surface(rec)
         rec["risk_surface"] = rs.__dict__
@@ -210,6 +260,7 @@ def cmd_verify(args, cfg, env):
     if args.from_recon:
         candidates = load_jsonl(args.from_recon)
         selected = [candidate for candidate in candidates if candidate.get("queue") == "verify"]
+        selected = _limit_candidates(selected, getattr(args, "max_candidate", 0))
         for candidate in selected:
             rec, finding = _verify_case(candidate, cfg, env, dry_run=True)
             target = str(rec.get("id", "target"))
@@ -250,9 +301,9 @@ def main(argv=None):
     ap.add_argument("--config", default="config.yaml")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    d = sub.add_parser("discover"); d.add_argument("--mode", choices=("all", "incident", "new-mints"), default="all"); d.add_argument("--out")
-    r = sub.add_parser("recon"); r.add_argument("--input", action="append"); r.add_argument("--out")
-    v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--from-recon", dest="from_recon"); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true")
+    d = sub.add_parser("discover"); d.add_argument("--mode", choices=("all", "incident", "new-mints"), default="all"); d.add_argument("--source", choices=("rpc", "github", "all"), default=None); d.add_argument("--out")
+    r = sub.add_parser("recon"); r.add_argument("--input", action="append"); r.add_argument("--max-candidate", type=int, default=0); r.add_argument("--out")
+    v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--from-recon", dest="from_recon"); v.add_argument("--max-candidate", type=int, default=0); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true")
     st = sub.add_parser("storage")
     sts = st.add_subparsers(dest="storage_cmd", required=True)
     imp = sts.add_parser("import")

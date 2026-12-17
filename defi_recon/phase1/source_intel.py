@@ -633,7 +633,7 @@ def _github_search(query: str, token: str, ttl: int, evidence: list[dict[str, An
         return {"reason": "github_search_inconclusive"}
 
 
-def resolve_protocol_identity(protocol: str, env: dict[str, str]) -> dict[str, Any]:
+def resolve_protocol_identity(protocol: str, env: dict[str, str], github_only: bool = False) -> dict[str, Any]:
     """Layered GitHub identity lookup with bounded, cached code searches."""
     if not protocol or requests is None:
         return {}
@@ -675,6 +675,9 @@ def resolve_protocol_identity(protocol: str, env: dict[str, str]) -> dict[str, A
     if evidence and any(item.get("incomplete_results") or item.get("total_count", 0) > 0
                         for item in evidence if "total_count" in item):
         return {"reason": "github_search_inconclusive", "search_evidence": evidence}
+    if github_only:
+        return {"reason": "github_search_inconclusive" if token and evidence else "",
+                "search_evidence": evidence}
     rpc_url = env.get("SOLANA_RPC_URL", "")
     if rpc_url:
         try:
@@ -697,7 +700,15 @@ def resolve_protocol_identity(protocol: str, env: dict[str, str]) -> dict[str, A
     return {"reason": "github_search_inconclusive" if token and evidence else "", "search_evidence": evidence}
 
 
-def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] | None = None) -> dict[str, Any]:
+def _resolve_protocol_identity(protocol: str, env: dict[str, str], github_only: bool) -> dict[str, Any]:
+    try:
+        return resolve_protocol_identity(protocol, env, github_only=github_only)
+    except TypeError:
+        return resolve_protocol_identity(protocol, env)
+
+
+def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] | None = None,
+                                github_only: bool = False) -> dict[str, Any]:
     """Resolve an unresolved candidate without classifying missing data as a token."""
     result = dict(candidate)
     if result.get("resolution") != "unresolved":
@@ -724,7 +735,7 @@ def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] |
         lookup = ({"reason": result.get("resolution_reason", "github_search_inconclusive"),
                    "search_evidence": result.get("search_evidence", [])}
                   if result.get("search_evidence") else
-                  resolve_protocol_identity(str(result["protocol"]), env or {}))
+                     _resolve_protocol_identity(str(result["protocol"]), env or {}, github_only))
         identity, method = lookup.get("id"), lookup.get("method")
         lookup_reason = lookup.get("reason")
         result.update({key: value for key, value in lookup.items() if key not in {"id", "method"}})

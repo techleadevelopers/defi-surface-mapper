@@ -272,6 +272,37 @@ def test_resolved_financial_candidate_enters_verify_queue():
     assert records[0].risk_score == 60
 
 
+def test_pool_provider_recon_decodes_pool_without_source_search(monkeypatch, tmp_path):
+    pool_id = "PoolAccount1111111111111111111111111111111"
+    owner = "RaydiumProgram111111111111111111111111111111"
+    candidate_file = tmp_path / "pool.jsonl"
+    candidate_file.write_text(json.dumps({
+        "kind": "program_account", "id": pool_id, "source": "pool_provider:raydium",
+        "provenance": [{"program_id": owner}],
+    }) + "\n", encoding="utf-8")
+    captured = {}
+    monkeypatch.setattr(cli, "resolve_pool_account", lambda *args: {
+        "status": "resolved", "owner": owner, "mints": [
+            "BaseMint111111111111111111111111111111111",
+            "QuoteMint11111111111111111111111111111111",
+        ], "evidence": {"source": "getAccountInfo"},
+    })
+    monkeypatch.setattr(cli, "attach_source_intel", lambda *args: (_ for _ in ()).throw(
+        AssertionError("pool provider must not use GitHub/Solscan enrichment")))
+    monkeypatch.setattr(cli, "_persist_records", lambda env, collection, out, records:
+                        (captured.setdefault("records", records), len(records))[1])
+    cli.cmd_recon(SimpleNamespace(input=str(candidate_file), out="recon.jsonl"),
+                  {"phase1": {"risk_queue": {"threshold": 60}, "scoring": {}}}, {})
+    record = captured["records"][0]
+    assert record.architecture == "amm"
+    assert [mint["mint"] for mint in record.mints] == [
+        "BaseMint111111111111111111111111111111111",
+        "QuoteMint11111111111111111111111111111111",
+    ]
+    assert record.programs[0]["program_id"] == owner
+    assert record.queue == "verify"
+
+
 def test_summary_is_written_for_discover_and_recon(tmp_path, monkeypatch):
     from defi_recon import cli
     monkeypatch.chdir(tmp_path)
@@ -282,6 +313,41 @@ def test_summary_is_written_for_discover_and_recon(tmp_path, monkeypatch):
     summary = json.loads((tmp_path / "recon_summary.json").read_text(encoding="utf-8"))
     assert summary["total"] == 1
     assert summary["by_source"] == {"event": 1}
+
+
+def test_discover_rpc_source_skips_incident_and_github(monkeypatch, tmp_path):
+    from defi_recon.phase1 import discovery, source_intel
+    webhook = tmp_path / "events.jsonl"
+    webhook.write_text(json.dumps({"logs": ["Instruction: initializeMint"],
+                                   "mint": "MintRpc111111111111111111111111111111111",
+                                   "slot": 7, "signature": "tx-7"}) + "\n",
+                      encoding="utf-8")
+    monkeypatch.setattr(source_intel, "search_incidents", lambda *args, **kwargs:
+                        (_ for _ in ()).throw(AssertionError("incident provider called")))
+    monkeypatch.setattr(source_intel, "resolve_protocol_identity", lambda *args, **kwargs:
+                        (_ for _ in ()).throw(AssertionError("GitHub called")))
+    diagnostics = []
+    candidates = discovery.run_discovery(
+        {"phase1": {"discovery": {"sources": ["events"]}}},
+        {"HELIUS_WEBHOOK_FILE": str(webhook)}, diagnostics, source="rpc")
+    assert any(item["kind"] == "mint" for item in candidates)
+    assert all(item.get("source") == "event" for item in candidates)
+
+
+def test_discover_github_source_enriches_incident_with_github_only(monkeypatch):
+    from defi_recon.phase1 import discovery, source_intel
+    seen = []
+    monkeypatch.setattr(source_intel, "search_incidents", lambda *args, **kwargs: [
+        {"title": "Other protocol exploit", "url": "https://news.test/1",
+         "date": "2026-01", "provider": "google_news"}])
+    def enrich(candidate, env, github_only=False):
+        seen.append(github_only)
+        return {**candidate, "resolution": "unresolved"}
+    monkeypatch.setattr(source_intel, "enrich_unresolved_candidate", enrich)
+    candidates = discovery.run_discovery(
+        {"phase1": {"discovery": {"sources": ["incidents"]}}},
+        {"INCIDENT_DISCOVERY_TERMS": "other"}, [], mode="incident", source="github")
+    assert candidates and seen == [True]
 
 
 def test_verify_from_recon_reports_enrichment_next_step(capsys, tmp_path):
@@ -304,6 +370,35 @@ def test_verify_from_recon_processes_only_verify_queue(tmp_path, monkeypatch):
     cli.cmd_verify(SimpleNamespace(case=None, from_recon=str(recon), out=None, dry_run=False), {}, {})
     assert [item[0] for item in persisted] == ["findings_program-a.jsonl", "findings_program-b.jsonl"]
     assert all(item[1][0].simulation.fork == "dry_run" for item in persisted)
+
+
+def test_recon_max_candidate_limits_before_enrichment(tmp_path, monkeypatch, capsys):
+    candidates = tmp_path / "candidates.jsonl"
+    candidates.write_text("".join(json.dumps({
+        "kind": "mint", "id": f"MintLimit{i}111111111111111111111111111111"
+    }) + "\n" for i in range(2)), encoding="utf-8")
+    persisted = []
+    monkeypatch.setattr(cli, "attach_source_intel", lambda record, env, cfg: record)
+    monkeypatch.setattr(cli, "_persist_records", lambda env, collection, out, records:
+                        persisted.extend(records) or len(records))
+    cli.cmd_recon(SimpleNamespace(input=str(candidates), max_candidate=1, out="recon.jsonl"),
+                  {"phase1": {"risk_queue": {"threshold": 60}, "scoring": {}}}, {})
+    assert len(persisted) == 1
+    assert "[limit] processando 1/2 candidatos" in capsys.readouterr().out
+
+
+def test_verify_from_recon_max_candidate_limits_outputs(tmp_path, monkeypatch, capsys):
+    recon = tmp_path / "recon.jsonl"
+    rows = [{"id": "program-a", "queue": "verify", "mints": [], "programs": [], "pools": []},
+            {"id": "program-b", "queue": "verify", "mints": [], "programs": [], "pools": []}]
+    recon.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    persisted = []
+    monkeypatch.setattr(cli, "_persist_records", lambda env, collection, out, records:
+                        persisted.append((out, records)) or 1)
+    cli.cmd_verify(SimpleNamespace(case=None, from_recon=str(recon), max_candidate=1,
+                                   out=None, dry_run=False), {}, {})
+    assert len(persisted) == 1
+    assert "[limit] processando 1/2 candidatos" in capsys.readouterr().out
 
 
 def test_token_only_not_financial():

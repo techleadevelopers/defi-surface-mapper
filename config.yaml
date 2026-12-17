@@ -1,5 +1,6 @@
 phase1:
   discovery:
+    source: all
     sources:
       - helius_webhook
       - dune
