@@ -393,7 +393,9 @@ def build_documented_vulnerabilities(record: dict[str, Any]) -> list[dict[str, A
         same_context = (not item.get("protocol_id") or item.get("protocol_id") == record.get("id")) and (
             not item.get("version") or item.get("version") == record.get("version")
         )
-        if exploited and cited and item.get("incident_date") and not fallback_only and same_context:
+        if not cited or fallback_only:
+            status = "unverified"
+        elif exploited and item.get("incident_date") and same_context:
             status = "documented_and_exploited"
         elif remediated:
             status = "documented_fixed"
@@ -424,7 +426,7 @@ def build_documented_vulnerabilities(record: dict[str, Any]) -> list[dict[str, A
             normalized.append(item)
     # A real provider result wins over a case-file placeholder for the same claim.
     real_titles = {item["title"].strip().lower() for item in normalized
-                   if item.get("evidence_status") == "cited"}
+                   if item.get("reference") and item.get("evidence_status") != "placeholder"}
     return [item for item in normalized
             if not (item.get("evidence_status") == "placeholder" and
                     item.get("title", "").strip().lower() in real_titles)]
@@ -484,8 +486,12 @@ def search_incidents(term: str, limit: int = 5, config: dict | None = None,
     if enabled["helius"] and results:
         for result in results:
             result["on_chain_verification"] = verify_incident_on_chain(result, env or {}, ttl)
-        provider_log.append({"provider": "helius", "status": "ok", "count": len(results),
-                             "items": [result.get("on_chain_verification") for result in results]})
+        helius_items = [result.get("on_chain_verification") for result in results]
+        usable = [item for item in helius_items if item and item.get("status") == "observed"]
+        provider_log.append({"provider": "helius",
+                             "status": "ok" if len(usable) == len(helius_items) else
+                                      "partial" if usable else "unavailable",
+                             "count": len(usable), "items": helius_items})
     elif not enabled["helius"]:
         provider_log.append({"provider": "helius", "status": "disabled", "count": 0, "items": []})
     else:
@@ -503,6 +509,49 @@ def incident_provider_log(term: str, limit: int = 5, config: dict | None = None,
     enabled, _ = _provider_config(config, env)
     key = f"aggregate:{term}:{limit}:{sorted(enabled.items())}"
     return deepcopy(_INCIDENT_PROVIDER_LOG.get(key, []))
+
+
+def incident_to_candidates(incident: dict[str, Any], env: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Extract only explicit Solana identities from an incident item.
+
+    News text is not treated as proof of an address.  Resolution is delegated
+    to discovery so the same read-only RPC checks and provenance rules apply
+    to incident, event, and seed-based candidates.
+    """
+    text = " ".join(str(incident.get(key, "")) for key in
+                    ("title", "text", "description", "summary", "note"))
+    addresses: list[tuple[str, str]] = []
+    for key, kind in (("program_id", "program"), ("programId", "program"),
+                      ("mint", "mint"), ("pool", "pool"), ("address", "program")):
+        value = incident.get(key)
+        if value and isinstance(value, str):
+            addresses.append((value, kind))
+    for key in ("reference", "url", "link"):
+        value = incident.get(key)
+        if isinstance(value, str):
+            match = re.search(r"/(?:account|token|address)/([1-9A-HJ-NP-Za-km-z]{32,44})(?:$|[/?#])", value)
+            if match:
+                addresses.append((match.group(1), "program" if "/account/" in value else "mint"))
+    for value in re.findall(r"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])", text):
+        addresses.append((value, "program"))
+    deduped = []
+    seen = set()
+    protocol = incident.get("protocol") or incident.get("project") or incident.get("name")
+    if not protocol:
+        title = str(incident.get("title") or "").strip()
+        protocol = re.split(r"\s+(?:exploit|hack|incident|vulnerability)\b", title, flags=re.I)[0].strip(" -:")
+    reference = incident.get("reference") or incident.get("url") or incident.get("link")
+    for address, kind in addresses:
+        if (kind, address) in seen:
+            continue
+        seen.add((kind, address))
+        deduped.append({"kind": kind, "id": address, "source": "incident",
+                        "reference": reference, "date": incident.get("date") or incident.get("published"),
+                        "provenance": {"provider": incident.get("provider", "incident"),
+                                        "protocol_name": protocol or None,
+                                        "reference": reference, "extraction": "explicit_address",
+                                        "text_present": bool(text)}})
+    return deduped
 
 
 def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dict | None = None) -> dict[str, Any]:
