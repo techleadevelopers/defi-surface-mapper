@@ -17,7 +17,7 @@ except ImportError:
         return False
 
 from .phase1.discovery import run_discovery
-from .phase1.entity_resolver import build_entity
+from .phase1.entity_resolver import build_entity, resolve_relationships
 from .phase1.source_intel import attach_source_intel
 from .phase1.architecture import classify_architecture
 from .phase1.risk_surface import extract_risk_surface
@@ -85,8 +85,20 @@ def cmd_recon(args, cfg, env):
     records = []
     for c in cands:
         mints = [c["id"]] if c.get("kind") == "mint" else []
-        programs = [{"id": c["id"], "label": None}] if c.get("kind") == "program" else []
+        owner = None
+        for provenance in c.get("provenance", []) if isinstance(c.get("provenance"), list) else [c.get("provenance")]:
+            if isinstance(provenance, dict):
+                owner = provenance.get("owner") or provenance.get("program_id") or owner
+        if not owner and str(c.get("source", "")).startswith(("launchpad:", "program:")):
+            owner = c["source"].split(":", 1)[1]
+        programs = ([{"id": c["id"], "label": None}] if c.get("kind") == "program"
+                    else [{"id": owner, "label": None}] if owner else [])
         ent = build_entity(env.get("SOLANA_RPC_URL", ""), mints, programs)
+        if c.get("kind") == "program_account":
+            ent["pools"].append(PoolInfo(account=c["id"], type="launchpad_candidate",
+                                          owner_program=owner))
+            ent["relationships"].extend(resolve_relationships(
+                "", [], ent["programs"], ent["pools"][-1:]))
         rec = {
             "id": c.get("id", "unknown"),
             "discovery_source": c.get("source", "unknown"),
@@ -96,6 +108,8 @@ def cmd_recon(args, cfg, env):
             "relationships": ent.get("relationships", []),
             "discovery_provenance": c.get("provenance", []),
             "documented_vulnerabilities": c.get("documented_vulnerabilities", []),
+            "candidate_kind": c.get("kind"),
+            "discovered_slot": c.get("slot"),
         }
         rec = attach_source_intel(rec, env, cfg)
         rec["architecture"] = classify_architecture(rec)
