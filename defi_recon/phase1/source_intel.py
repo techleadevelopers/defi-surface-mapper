@@ -30,6 +30,17 @@ _GITHUB_RATE_STATE = {"window_start": 0.0, "requests": 0, "blocked_until": 0.0,
 _GITHUB_TOKEN_STATES: dict[int, dict[str, float]] = {}
 _GITHUB_TOKEN_CURSOR = 0
 
+_KNOWN_PROTOCOL_ALIASES = {
+    "kamino": "kamino", "marginfi": "marginfi", "allbridge": "allbridge",
+    "pump.fun": "pumpfun", "pumpfun": "pumpfun", "switchboard": "switchboard",
+    "drift": "drift", "hylo": "hylo", "solend": "solend", "jito": "jito",
+    "sanctum": "sanctum", "orca": "orca", "raydium": "raydium",
+    "meteora": "meteora", "marinade": "marinade", "tensor": "tensor",
+    "wormhole": "wormhole", "saber": "saber", "parcl": "parcl",
+}
+_PROTOCOL_TITLE_NOISE = {"explained", "cross", "solana", "exploit", "hack", "incident",
+                         "attack", "breach", "vulnerability", "discloses", "disclosure"}
+
 
 def fetch_github_repo_meta(repo: str, token: str) -> dict | None:
     if not token or requests is None:
@@ -696,18 +707,17 @@ def incident_to_candidates(incident: dict[str, Any], env: dict[str, str] | None 
         addresses.append((value, "program"))
     deduped = []
     seen = set()
-    protocol = incident.get("protocol") or incident.get("project") or incident.get("name")
-    if not protocol:
-        title = str(incident.get("title") or "").strip()
-        protocol = _clean_protocol_name(title)
-    else:
-        protocol = _clean_protocol_name(protocol)
+    title = str(incident.get("title") or "").strip()
+    protocol = _extract_incident_protocol(incident)
     reference = incident.get("reference") or incident.get("url") or incident.get("link")
     date = incident.get("date") or incident.get("published")
     provider = incident.get("provider", "incident")
     if not addresses:
         generic = str(protocol or "").strip().lower() in {"solana", "exploit", "hack", "incident", "vulnerability"}
-        return [{"protocol": protocol or "unknown", "source": "incident",
+        clean_protocol = protocol or "unknown"
+        return [{"id": incident.get("id") or _incident_candidate_id(clean_protocol, title),
+                 "protocol": clean_protocol, "source": "incident",
+                 "title": title,
                  "reference": reference, "date": date, "provider": provider,
                  "verified_by": "fallback" if incident.get("verified_by") == "fallback" else "none",
                  "evidence_basis": "inferred", "resolution": "unresolved",
@@ -726,6 +736,34 @@ def incident_to_candidates(incident: dict[str, Any], env: dict[str, str] | None 
                                         "reference": reference, "extraction": "explicit_address",
                                         "text_present": bool(text)}})
     return deduped
+
+
+def _extract_incident_protocol(incident: dict[str, Any]) -> str:
+    """Extract a stable protocol label without treating headline prose as identity."""
+    explicit = incident.get("protocol") or incident.get("project") or incident.get("name")
+    title = str(incident.get("title") or "")
+    haystack = " ".join(str(value or "") for value in (explicit, title,
+                                                          incident.get("text"),
+                                                          incident.get("description")))
+    normalized = re.sub(r"[^a-z0-9.]+", " ", haystack.lower())
+    for alias, canonical in sorted(_KNOWN_PROTOCOL_ALIASES.items(),
+                                   key=lambda item: len(item[0]), reverse=True):
+        alias_pattern = re.escape(alias.lower()).replace(r"\.", r"(?:\.|\\s+)")
+        if re.search(rf"(?<![a-z0-9]){alias_pattern}(?![a-z0-9])", normalized):
+            return canonical
+    candidate = _clean_protocol_name(str(explicit or title))
+    words = candidate.split()
+    if len(words) == 1 and words[0].lower() in _PROTOCOL_TITLE_NOISE:
+        return ""
+    if words and words[0].lower() in _PROTOCOL_TITLE_NOISE:
+        candidate = " ".join(words[1:])
+    return candidate.strip()
+
+
+def _incident_candidate_id(protocol: str, title: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", str(protocol or "unknown").lower()).strip("_") or "unknown"
+    digest = hashlib.sha256(str(title or protocol or "unknown").strip().lower().encode()).hexdigest()[:10]
+    return f"{slug}_{digest}"
 
 
 def _identity_from_payload(payload: Any) -> str | None:

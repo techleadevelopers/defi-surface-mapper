@@ -398,7 +398,8 @@ def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None
             if source == "github":
                 from .source_intel import enrich_unresolved_candidate
                 found = [enrich_unresolved_candidate(item, env, github_only=True) for item in found]
-            incident_resolved += sum(1 for item in found if item.get("id"))
+            incident_resolved += sum(1 for item in found
+                                     if item.get("id") and item.get("resolution") != "unresolved")
             all_cands += found
         report("incident", "no_resolvable_id" if incident_found and not incident_resolved else
                "ok" if incident_resolved else "empty", incident_found, incident_resolved)

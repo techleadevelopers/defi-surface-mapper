@@ -68,7 +68,7 @@ def test_incident_without_identity_becomes_unresolved_candidate():
         "verified_by": "fallback",
     }])
     assert len(candidates) == 1
-    assert candidates[0]["protocol"] == "Hylo"
+    assert candidates[0]["protocol"] == "hylo"
     assert candidates[0]["resolution"] == "unresolved"
     assert candidates[0]["source"] == "incident"
     assert candidates[0]["reference"].startswith("https://")
@@ -364,6 +364,29 @@ def test_github_tokens_fail_over_and_record_token_evidence(monkeypatch):
     assert calls
 
 
+def test_incident_protocol_extraction_uses_known_entity_and_stable_id():
+    from defi_recon.phase1.source_intel import incident_to_candidates
+    cases = {
+        "Explained: Kamino Names Yieldstreet Co": "kamino",
+        "Asymmetric Research discloses Marginfi exploit": "marginfi",
+        "HYLO hack": "hylo",
+    }
+    for title, expected in cases.items():
+        candidate = incident_to_candidates({"title": title, "url": "https://news.test/item"})[0]
+        assert candidate["protocol"] == expected
+        assert candidate["id"].startswith(expected + "_")
+    unknown = incident_to_candidates({"title": "Explained", "url": "https://news.test/item"})[0]
+    assert unknown["protocol"] == "unknown"
+    assert unknown["id"].startswith("unknown_")
+
+
+def test_three_same_protocol_incidents_have_distinct_ids():
+    from defi_recon.phase1.source_intel import incident_to_candidates
+    candidates = [incident_to_candidates({"title": title})[0]
+                  for title in ("Kamino exploit", "Kamino hack", "Kamino incident")]
+    assert len({candidate["id"] for candidate in candidates}) == 3
+
+
 def test_manual_override_resolves_candidate_and_generates_todo(tmp_path, monkeypatch, capsys):
     candidate_file = tmp_path / "candidates.jsonl"
     candidate_file.write_text(json.dumps({
@@ -402,6 +425,51 @@ def test_manual_override_resolves_candidate_and_generates_todo(tmp_path, monkeyp
                   {"phase1": {"risk_queue": {"threshold": 60}, "scoring": {}}}, {})
     assert captured["records"][0].resolution != "resolved"
     assert (tmp_path / "manual_overrides.todo.jsonl").exists()
+
+
+def test_manual_override_accepts_string_programs(tmp_path, monkeypatch):
+    candidate_file = tmp_path / "candidates.jsonl"
+    candidate_file.write_text(json.dumps({
+        "id": "unknown", "protocol": "Kamino", "resolution": "unresolved",
+        "architecture": "unknown", "mints": [], "programs": []
+    }) + "\n", encoding="utf-8")
+    overrides = tmp_path / "manual_overrides.jsonl"
+    overrides.write_text(json.dumps({
+        "protocol": "kamino", "programs": ["Program111111111111111111111111111111111"],
+        "architecture": "financial"
+    }) + "\n", encoding="utf-8")
+    captured = {}
+    monkeypatch.setattr(cli, "attach_source_intel", lambda record, env, cfg: record)
+    monkeypatch.setattr(cli, "_persist_records", lambda env, collection, out, records:
+                        (captured.setdefault("records", records), len(records))[1])
+    cli.cmd_recon(SimpleNamespace(input=str(candidate_file), manual_overrides=str(overrides),
+                                  max_candidate=0, out="recon.jsonl"),
+                  {"phase1": {"risk_queue": {"threshold": 60}, "scoring": {}}}, {})
+    record = captured["records"][0]
+    assert record.id.startswith("kamino_")
+    assert record.resolution_source == "manual_override"
+    assert record.programs[0]["program_id"] == "Program111111111111111111111111111111111"
+
+
+def test_verify_unknown_candidates_get_distinct_filenames(tmp_path, monkeypatch):
+    source = tmp_path / "recon.jsonl"
+    source.write_text("\n".join(json.dumps({
+        "id": "unknown", "protocol": protocol, "queue": "verify", "mints": [],
+        "programs": [], "pools": [], "risk_surface": {}, "architecture": "financial"
+    }) for protocol in ("kamino", "marginfi")) + "\n", encoding="utf-8")
+    outputs = []
+
+    class Finding:
+        def to_dict(self):
+            return {}
+
+    monkeypatch.setattr(cli, "_verify_case", lambda case, cfg, env, dry_run: (case, Finding()))
+    monkeypatch.setattr(cli, "_persist_records", lambda env, collection, out, records:
+                        (outputs.append(out), len(records))[1])
+    cli.cmd_verify(SimpleNamespace(from_recon=str(source), manual_overrides=str(tmp_path / "none"),
+                                   max_candidate=0, case=None, out=None, dry_run=False, surfpool=False),
+                   {}, {})
+    assert outputs == ["findings_kamino.jsonl", "findings_marginfi.jsonl"]
 
 
 def test_low_confidence_candidate_stays_in_inventory():
