@@ -4,6 +4,7 @@ phase1:
       - helius_webhook
       - dune
       - launchpad
+      - incidents
     lookback_days: 30
   incidents:
     cache_ttl_seconds: 3600
