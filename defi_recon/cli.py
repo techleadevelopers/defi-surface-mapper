@@ -6,6 +6,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -27,7 +28,7 @@ from .phase2.fork_sim import run_simulation
 from .phase2.cap_check import check_caps
 from .phase2.scorer import finalize_finding
 from .phase2.verification import verify_finding
-from .storage import write_jsonl, load_jsonl
+from .storage import get_storage, write_jsonl, load_jsonl
 from .models import ReconRecord, RiskSurface, MintInfo, ProgramInfo, PoolInfo, AuditFinding, PublicIncident
 
 
@@ -44,8 +45,20 @@ def load_env() -> dict:
         "HELIUS_WEBHOOK_FILE", "LAUNCHPAD_PROGRAM_IDS", "INCIDENT_CACHE_TTL",
         "INCIDENT_DEFILLAMA_ENABLED", "INCIDENT_REKT_ENABLED", "INCIDENT_GOOGLE_NEWS_ENABLED",
         "INCIDENT_GITHUB_ENABLED", "INCIDENT_HELIUS_ENABLED",
+        "DEFI_RECON_STORAGE", "DEFI_RECON_SQLITE_PATH", "DATABASE_URL",
     ) + tuple(f"SOLANA_RPC_URL_{i}" for i in range(1, 8))
     return {k: os.environ.get(k, "") for k in keys}
+
+
+def _persist_records(env: dict[str, str], collection: str, out: str, records: list[Any]) -> int:
+    """Use the selected backend while retaining the historical JSONL artifact."""
+    backend = env.get("DEFI_RECON_STORAGE", "jsonl").lower()
+    if backend == "jsonl":
+        return write_jsonl(out, records)
+    count = get_storage(backend, env).write(collection, records)
+    if out:
+        write_jsonl(out, records)
+    return count
 
 
 def _normalize_case(case: dict) -> dict:
@@ -62,7 +75,7 @@ def _normalize_case(case: dict) -> dict:
 def cmd_discover(args, cfg, env):
     cands = run_discovery(cfg, env)
     out = args.out or "recon_candidates.jsonl"
-    n = write_jsonl(out, cands)
+    n = _persist_records(env, "recon", out, cands)
     print(f"[discover] {n} candidatos -> {out}")
 
 
@@ -91,7 +104,7 @@ def cmd_recon(args, cfg, env):
         records.append(rec)
     final = apply_queue(records, cfg)
     out = args.out or "recon.jsonl"
-    n = write_jsonl(out, final)
+    n = _persist_records(env, "recon", out, final)
     print(f"[recon] {n} registros -> {out}")
 
 
@@ -113,9 +126,20 @@ def cmd_verify(args, cfg, env):
     finding.verification = verify_finding(rec, finding.evidence, env)
 
     out = args.out or f"findings_{rec.get('id','target')}.jsonl"
-    n = write_jsonl(out, [finding])
+    n = _persist_records(env, "findings", out, [finding])
     print(f"[verify] {n} finding -> {out}")
     print(json.dumps(finding.to_dict(), indent=2, ensure_ascii=False))
+
+
+def cmd_storage_import(args, env):
+    records = load_jsonl(args.source)
+    collection = "findings" if any(
+        isinstance(record, dict) and "protocol_id" in record and "hypothesis" in record
+        for record in records
+    ) else "recon"
+    storage = get_storage(args.backend, env)
+    count = storage.write(collection, records)
+    print(f"[storage] {count} registros importados -> {args.backend}:{collection}")
 
 
 def main(argv=None):
@@ -126,6 +150,11 @@ def main(argv=None):
     d = sub.add_parser("discover"); d.add_argument("--out")
     r = sub.add_parser("recon"); r.add_argument("--input"); r.add_argument("--out")
     v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true")
+    st = sub.add_parser("storage")
+    sts = st.add_subparsers(dest="storage_cmd", required=True)
+    imp = sts.add_parser("import")
+    imp.add_argument("--from", dest="source", required=True)
+    imp.add_argument("--to", dest="backend", choices=("jsonl", "sqlite", "postgres"), required=True)
 
     args = ap.parse_args(argv)
     cfg = load_config(args.config) if os.path.exists(args.config) else {}
@@ -137,6 +166,8 @@ def main(argv=None):
         cmd_recon(args, cfg, env)
     elif args.cmd == "verify":
         cmd_verify(args, cfg, env)
+    elif args.cmd == "storage" and args.storage_cmd == "import":
+        cmd_storage_import(args, env)
     return 0
 
 
