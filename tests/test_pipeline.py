@@ -26,7 +26,7 @@ from defi_recon.phase1.queue import apply_queue
 from defi_recon.phase1.risk_surface import build_cross_program_graph
 from defi_recon.phase1.source_intel import (
     build_documented_vulnerabilities, inspect_public_source, inspect_program_deployment,
-    incident_provider_log,
+    incident_provider_log, enrich_unresolved_candidate,
 )
 from defi_recon.phase2.verification import (
     check_economic_quantity, check_update_rules, invariant_liquidity,
@@ -94,6 +94,84 @@ def test_incident_terms_enable_provider_without_config_source(monkeypatch):
     run_discovery({"phase1": {"discovery": {"sources": []}}},
                   {"INCIDENT_DISCOVERY_TERMS": "hylo"}, [])
     assert calls == ["hylo"]
+
+
+def test_discovery_modes_isolate_incidents_and_events(monkeypatch, tmp_path):
+    from defi_recon.phase1 import source_intel
+    monkeypatch.setattr(source_intel, "search_incidents", lambda *args, **kwargs: [{
+        "provider": "google_news", "title": "Hylo exploit", "reference": "https://news.example.org/hylo",
+        "date": "2026-12", "verified_by": "fallback",
+    }])
+    event_file = tmp_path / "events.jsonl"
+    event_file.write_text(json.dumps({"type": "TRANSACTION", "slot": 12, "signature": "TX",
+        "instructions": [{"parsed": {"type": "initializeMint", "info": {"mint": "MintMode111111111111111111111111111111111"}}}]}) + "\n",
+        encoding="utf-8")
+    env = {"INCIDENT_DISCOVERY_TERMS": "hylo", "HELIUS_WEBHOOK_FILE": str(event_file)}
+    incident = run_discovery({"phase1": {"discovery": {"sources": []}}}, env, [], mode="incident")
+    events = run_discovery({"phase1": {"discovery": {"sources": []}}}, env, [], mode="new-mints")
+    combined = run_discovery({"phase1": {"discovery": {"sources": ["events"]}}}, env, [], mode="all")
+    assert incident[0]["resolution"] == "unresolved"
+    assert events[0]["kind"] == "mint" and events[0]["source"] == "event"
+    assert {item.get("source") for item in combined} == {"incident", "event"}
+
+
+def test_recon_accepts_multiple_candidate_files(tmp_path, monkeypatch):
+    first = tmp_path / "incident.jsonl"
+    second = tmp_path / "events.jsonl"
+    first.write_text(json.dumps({"id": "incident-id", "source": "incident", "kind": "program"}) + "\n", encoding="utf-8")
+    second.write_text(json.dumps({"id": "mint-id", "source": "event", "kind": "mint"}) + "\n", encoding="utf-8")
+    captured = {}
+    monkeypatch.setattr(cli, "attach_source_intel", lambda record, env, cfg: record)
+    monkeypatch.setattr(cli, "build_entity", lambda *args: {
+        "mints": [], "programs": [], "pools": [], "relationships": [],
+    })
+    monkeypatch.setattr(cli, "_persist_records", lambda env, collection, out, records:
+                        (captured.setdefault("records", records), len(records))[1])
+    cli.cmd_recon(SimpleNamespace(input=[str(first), str(second)], out="recon.jsonl"),
+                  {"phase1": {"risk_queue": {"threshold": 1}, "scoring": {}}}, {})
+    assert [record.id for record in captured["records"]] == ["incident-id", "mint-id"]
+
+
+def test_unresolved_enrichment_resolves_solscan_reference():
+    candidate = {"protocol": "Hylo", "resolution": "unresolved",
+                 "reference": "https://solscan.io/account/11111111111111111111111111111111"}
+    enriched = enrich_unresolved_candidate(candidate)
+    assert enriched["resolution"] == "resolved"
+    assert enriched["kind"] == "program"
+    assert enriched["id"] == "11111111111111111111111111111111"
+
+
+def test_unresolved_enrichment_retains_reason_when_not_resolved():
+    enriched = enrich_unresolved_candidate({"protocol": "Unknown", "resolution": "unresolved"})
+    assert enriched["resolution"] == "unresolved"
+    assert enriched["resolution_reason"] == "no_reproducible_program_or_mint_identity"
+
+
+def test_low_confidence_candidate_stays_in_inventory():
+    records = apply_queue([{"id": "generic", "architecture": "financial",
+                            "risk_surface": {"price_sources": ["a", "b"]},
+                            "low_confidence": True}], {"phase1": {"risk_queue": {"threshold": 1}}})
+    assert records[0].queue == "inventory"
+
+
+def test_summary_is_written_for_discover_and_recon(tmp_path, monkeypatch):
+    from defi_recon import cli
+    monkeypatch.chdir(tmp_path)
+    candidate = {"kind": "mint", "id": "MintSummary111111111111111111111111111111", "source": "event"}
+    monkeypatch.setattr(cli, "run_discovery", lambda cfg, env, diagnostics, mode="all": [candidate])
+    monkeypatch.setattr(cli, "_persist_records", lambda env, collection, out, records: len(records))
+    cli.cmd_discover(SimpleNamespace(mode="new-mints", out=None), {}, {})
+    summary = json.loads((tmp_path / "recon_summary.json").read_text(encoding="utf-8"))
+    assert summary["total"] == 1
+    assert summary["by_source"] == {"event": 1}
+
+
+def test_verify_from_recon_reports_enrichment_next_step(capsys, tmp_path):
+    recon = tmp_path / "unresolved.jsonl"
+    recon.write_text(json.dumps({"id": "unknown", "queue": "inventory", "resolution": "unresolved"}) + "\n",
+                     encoding="utf-8")
+    cli.cmd_verify(SimpleNamespace(case=None, from_recon=str(recon), out=None, dry_run=False), {}, {})
+    assert "next: enrichment required (1 unresolved)" in capsys.readouterr().out
 
 
 def test_verify_from_recon_processes_only_verify_queue(tmp_path, monkeypatch):
