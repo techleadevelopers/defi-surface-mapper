@@ -164,8 +164,7 @@ def test_healthy_target_has_no_documented_false_positive():
     docs = build_documented_vulnerabilities(rec)
     score, _ = score_documented_vulnerabilities(rec, {})
     finding = finalize_finding(rec, [], [], SimulationResult(fork="dry_run"), None, {})
-    assert docs[0]["evidence_status"] == "placeholder"
-    assert docs[0]["confirmation"] == "unverified"
+    assert docs == []
     assert score == 0
     assert finding.severity == "info"
 
@@ -174,7 +173,9 @@ def test_uncited_mention_never_confirms_or_scores():
     rec = {"risk_surface": {"cache_window": "epoch", "price_sources": ["a", "b"]},
            "news": [{"source": "report", "title": "stale price", "date": "2026-07"}]}
     docs = build_documented_vulnerabilities(rec)
-    assert docs == []
+    assert docs[0]["evidence_status"] == "placeholder"
+    assert docs[0]["confirmation"] == "unverified"
+    assert docs[0]["reference"] is None
     assert score_documented_vulnerabilities(rec, {})[0] == 0
 
 
@@ -273,13 +274,13 @@ def test_placeholder_reference_is_unverified_and_real_provider_wins():
            "documented_vulnerabilities": [
                {"source": "report", "reference": "https://example.com/report",
                 "date": "2026-07", "title": "stale price"},
-               {"source": "incident", "reference": "https://real.example/report",
+               {"source": "incident", "reference": "https://accretion.org/report",
                 "date": "2026-08", "title": "stale price",
                 "exploited_in_incident": True},
            ]}
     docs = build_documented_vulnerabilities(rec)
     assert len(docs) == 1
-    assert docs[0]["reference"] == "https://real.example/report"
+    assert docs[0]["reference"] == "https://accretion.org/report"
     assert docs[0]["confirmation"] == "confirmed"
 
 
