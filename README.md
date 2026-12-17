@@ -65,10 +65,20 @@ python -m defi_recon.cli verify --from-recon recon.jsonl
 
 **Novos mints/programas:**
 ~~~powershell
+# Opção A: webhook JSONL exportado pelo Helius
+$env:HELIUS_WEBHOOK_FILE = "webhook_events.jsonl"
+# Opção B: logsSubscribe; HELIUS_API_KEY permite derivar a URL padrão
+$env:HELIUS_LOGS_WS_URL = "wss://mainnet.helius-rpc.com/?api-key=$env:HELIUS_API_KEY"
 python -m defi_recon.cli discover --mode new-mints
 python -m defi_recon.cli recon --input recon_candidates_new_mints.jsonl --out recon.jsonl
 python -m defi_recon.cli verify --from-recon recon.jsonl
 ~~~
+
+Sem webhook/websocket, `new-mints` também consulta `getProgramAccounts` em
+`RAYDIUM_PROGRAM_IDS`, `ORCA_PROGRAM_IDS` e `METEORA_PROGRAM_IDS`, preservando
+owner, slot e provenance. A ausência dessas fontes aparece no diagnóstico como
+`empty` com motivo, nunca como sucesso silencioso. O objetivo operacional é o
+conjunto de candidatos `event`/`pool_provider`, não o caso HYLO.
 
 `new-mints` ingere `initializeMint`/`initializeMint2`, deploy BPF e criação de
 pools, preservando `kind`, `source: event`, `slot` e `tx`. O `recon` executa
