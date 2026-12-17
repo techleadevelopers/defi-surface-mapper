@@ -73,12 +73,23 @@ def discover_from_dune(query_id: str, api_key: str) -> list[dict]:
 def discover_from_launchpad(rpc_url: str, program_id: str, limit: int = 100) -> list[dict]:
     """List accounts of a known launchpad program (read-only)."""
     try:
-        res = _rpc_call(rpc_url, "getProgramAccounts", [program_id, {"encoding": "base64", "dataSlice": {"offset": 0, "length": 0}}])
+        res = _rpc_call(rpc_url, "getProgramAccounts", [program_id, {
+            "encoding": "base64", "dataSlice": {"offset": 0, "length": 0},
+            "withContext": True,
+        }])
     except Exception:
         return []
+    result = res.get("result") or []
+    slot = None
+    if isinstance(result, dict):
+        slot = (result.get("context") or {}).get("slot")
+        result = result.get("value") or []
     cands = []
-    for acc in res.get("result", [])[:limit]:
-        cands.append({"kind": "program_account", "id": acc.get("pubkey"), "source": f"program:{program_id}"})
+    for acc in result[:limit]:
+        cands.append({"kind": "program_account", "id": acc.get("pubkey"),
+                      "source": f"launchpad:{program_id}", "slot": slot,
+                      "provenance": {"provider": "launchpad", "program_id": program_id,
+                                      "method": "getProgramAccounts", "slot": slot}})
     return cands
 
 
@@ -106,16 +117,24 @@ def discover_from_rpc_program(rpc_url: str, program_id: str, limit: int = 100) -
         res = _rpc_call(rpc_url, "getProgramAccounts", [program_id, {
             "encoding": "jsonParsed",
             "dataSlice": {"offset": 0, "length": 0},
+            "withContext": True,
         }])
     except Exception:
         return []
     out = []
-    for acc in (res.get("result") or [])[:limit]:
+    result = res.get("result") or []
+    slot = None
+    if isinstance(result, dict):
+        slot = (result.get("context") or {}).get("slot")
+        result = result.get("value") or []
+    for acc in result[:limit]:
         pubkey = acc.get("pubkey")
         if pubkey:
             out.append({"kind": "program_account", "id": pubkey,
                         "source": f"rpc_owner:{program_id}",
-                        "provenance": {"owner": program_id, "method": "getProgramAccounts"}})
+                        "slot": slot,
+                        "provenance": {"owner": program_id, "method": "getProgramAccounts",
+                                        "slot": slot}})
     return out
 
 
