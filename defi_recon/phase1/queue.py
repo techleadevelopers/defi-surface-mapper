@@ -51,9 +51,10 @@ def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
     out: list[ReconRecord] = []
     for rec in records:
         token_only = rec.get("architecture") == "token_only"
+        low_confidence = bool(rec.get("low_confidence", False))
         score = 0 if token_only else score_risk(rec, cfg)
         rec["risk_score"] = score
-        rec["queue"] = "inventory" if token_only else route_to_queue(score, cfg)
+        rec["queue"] = "inventory" if token_only or low_confidence else route_to_queue(score, cfg)
         out.append(ReconRecord(
             id=rec.get("id", "unknown"),
             discovered_at=rec.get("discovered_at", ""),
@@ -74,5 +75,10 @@ def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
             unverified_mentions=rec.get("unverified_mentions", []),
             candidate_kind=rec.get("candidate_kind"),
             discovered_slot=rec.get("discovered_slot"),
+            protocol=rec.get("protocol"),
+            resolution=rec.get("resolution"),
+            resolution_reason=rec.get("resolution_reason"),
+            low_confidence=bool(rec.get("low_confidence", False)),
+            discovery_diagnostics=rec.get("discovery_diagnostics", []),
         ))
     return out
