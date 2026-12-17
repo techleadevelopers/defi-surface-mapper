@@ -264,6 +264,14 @@ def test_low_confidence_candidate_stays_in_inventory():
     assert records[0].queue == "inventory"
 
 
+def test_resolved_financial_candidate_enters_verify_queue():
+    records = apply_queue([{"id": "program", "architecture": "financial",
+                            "resolution": "resolved", "risk_surface": {}}],
+                          {"phase1": {"risk_queue": {"threshold": 60}}})
+    assert records[0].queue == "verify"
+    assert records[0].risk_score == 60
+
+
 def test_summary_is_written_for_discover_and_recon(tmp_path, monkeypatch):
     from defi_recon import cli
     monkeypatch.chdir(tmp_path)
