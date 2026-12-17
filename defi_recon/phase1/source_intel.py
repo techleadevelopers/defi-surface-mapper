@@ -367,6 +367,10 @@ def build_documented_vulnerabilities(record: dict[str, Any]) -> list[dict[str, A
                          "severity_current": incident.get("severity_current", "high"),
                          "exploited_in_incident": incident.get("post_mortem_confirmed", False)})
     supplied.extend(record.get("news", []) or [])
+    for provider in record.get("incident_providers", []) or []:
+        if provider.get("status") == "ok" and (provider.get("count") or 0) > 0:
+            if provider.get("provider") != "helius":
+                supplied.extend(provider.get("items") or [])
     risk_surface = record.get("risk_surface") or {}
     active = _active_risk_detectors(risk_surface)
     normalized = []
@@ -453,16 +457,17 @@ def search_incidents(term: str, limit: int = 5, config: dict | None = None,
 
     def query(name: str, fetcher, *args) -> list[dict[str, Any]]:
         if not enabled[name]:
-            provider_log.append({"provider": name, "status": "disabled"})
+            provider_log.append({"provider": name, "status": "disabled", "count": 0, "items": []})
             return []
         try:
             rows = fetcher(*args)
         except Exception as exc:  # providers must not break verification
             provider_log.append({"provider": name, "status": "unavailable",
+                                 "count": None, "items": None,
                                  "error_type": type(exc).__name__})
             return []
         provider_log.append({"provider": name, "status": "ok" if rows else "empty",
-                             "count": len(rows)})
+                             "count": len(rows), "items": deepcopy(rows)})
         return rows
 
     results.extend(query("defillama", fetch_defillama_incidents, term, limit, ttl))
@@ -471,7 +476,7 @@ def search_incidents(term: str, limit: int = 5, config: dict | None = None,
     if not results and enabled["google_news"]:
         results.extend(query("google_news", fetch_google_news_incidents, term, limit, ttl))
     elif not enabled["google_news"]:
-        provider_log.append({"provider": "google_news", "status": "disabled"})
+        provider_log.append({"provider": "google_news", "status": "disabled", "count": 0, "items": []})
     if len(results) < limit:
         repo = (env or {}).get("GITHUB_REPO", "")
         results.extend(query("github", fetch_github_incidents, repo,
@@ -479,11 +484,12 @@ def search_incidents(term: str, limit: int = 5, config: dict | None = None,
     if enabled["helius"] and results:
         for result in results:
             result["on_chain_verification"] = verify_incident_on_chain(result, env or {}, ttl)
-        provider_log.append({"provider": "helius", "status": "ok"})
+        provider_log.append({"provider": "helius", "status": "ok", "count": len(results),
+                             "items": [result.get("on_chain_verification") for result in results]})
     elif not enabled["helius"]:
-        provider_log.append({"provider": "helius", "status": "disabled"})
+        provider_log.append({"provider": "helius", "status": "disabled", "count": 0, "items": []})
     else:
-        provider_log.append({"provider": "helius", "status": "empty"})
+        provider_log.append({"provider": "helius", "status": "empty", "count": 0, "items": []})
     final = _cache_put(cache_key, results[:limit], ttl)
     _INCIDENT_PROVIDER_LOG[cache_key] = deepcopy(provider_log)
     if persistent_storage is not None:
