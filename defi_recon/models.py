@@ -109,6 +109,9 @@ class ReconRecord:
     resolution: Optional[str] = None
     resolution_source: Optional[str] = None
     resolution_reason: Optional[str] = None
+    repo_url: Optional[str] = None
+    search_evidence: list[dict[str, Any]] = field(default_factory=list)
+    discovery_source_mode: Optional[str] = None
     low_confidence: bool = False
     discovery_diagnostics: list[dict[str, Any]] = field(default_factory=list)
     fork_accounts: list[str] = field(default_factory=list)

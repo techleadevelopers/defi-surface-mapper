@@ -272,3 +272,36 @@ No estado atual, `discover` grava `recon_candidates_incident.jsonl` e
 evidência suficiente; somente `queue: verify` segue para `verify --from-recon`.
 HYLO permanece um golden de regressão; o alvo operacional é descobrir novos
 program IDs, pools e mints potencialmente vulneráveis.
+### Tokens GitHub no enrichment
+
+`GITHUB_TOKEN` aceita múltiplos tokens separados por vírgula, por exemplo
+`GITHUB_TOKEN=ghp_T1,ghp_T2,ghp_T3`. O resolver faz round-robin e failover em
+`403/429`; o `GITHUB_CODE_SEARCH_MAX` é um budget **por token**, enquanto
+`GITHUB_REQUESTS_PER_MINUTE` limita cada janela de token. Quando todos estão
+limitados, o candidato permanece explícito como `github_rate_limited` com
+`retry_after` e o pipeline segue para o próximo candidato.
+
+Overrides manuais podem ser aplicados sem substituir dados existentes:
+
+~~~powershell
+python -m defi_recon.cli recon --input recon_candidates.jsonl --manual-overrides manual_overrides.jsonl
+python -m defi_recon.cli verify --from-recon recon.jsonl --manual-overrides manual_overrides.jsonl
+~~~
+
+Falhas de resolução geram `manual_overrides.todo.jsonl` com os campos mínimos
+para preenchimento do operador.
+
+### Cascata RPC e GitHub manual
+
+No modo `--source rpc`, o runtime não executa busca GitHub aberta. A cascata
+read-only tenta, nesta ordem: PDA de verificação Otter, Solscan Verification,
+catálogo IDL (`SOLANA_IDLS_URL`), Solscan IDL Dictionary, Metaplex,
+`PROTOCOL_PROGRAM_IDS` e `manual_overrides.jsonl`. Cada etapa possui timeout;
+falhas ficam como `unavailable`, registram `search_evidence` e seguem para a
+próxima fonte.
+
+Use `--source github` separadamente para o enriquecimento batch (repo/code
+search). Candidatos RPC sem PDA, Verification ou repositório geram
+`github_manual.todo.jsonl`; o operador pode preencher o arquivo ou injetar o
+programa por `PROTOCOL_PROGRAM_IDS`/`manual_overrides.jsonl` e repetir o recon.
+Assim, o GitHub nunca fica no caminho crítico do runtime.

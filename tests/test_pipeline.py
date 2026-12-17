@@ -29,6 +29,7 @@ from defi_recon.phase1.risk_surface import build_cross_program_graph
 from defi_recon.phase1.source_intel import (
     build_documented_vulnerabilities, inspect_public_source, inspect_program_deployment,
     incident_provider_log, enrich_unresolved_candidate, resolve_protocol_identity,
+    resolve_rpc_program_cascade,
 )
 from defi_recon.phase2.verification import (
     check_economic_quantity, check_update_rules, invariant_liquidity,
@@ -257,6 +258,150 @@ def test_github_code_search_confirms_identity_with_evidence(monkeypatch):
     assert result["id"] == program_id
     assert result["method"] == "github_code_search"
     assert result["search_evidence"][0]["query"].startswith("hylo-resolved") or result["search_evidence"]
+
+
+def test_incident_titles_clean_protocol_and_identity_cache(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    titles = ["Cache Protocol exploit", "Cache Protocol hack", "Cache Protocol incident",
+              "Cache Protocol vulnerability", "Cache Protocol attack"]
+    candidates = [source_intel.incident_to_candidates({"title": title, "url": "https://news.test/x",
+                                                        "date": "2026-01"})[0]
+                  for title in titles]
+    assert {candidate["protocol"] for candidate in candidates} == {"Cache Protocol"}
+    calls = []
+    program_id = "11111111111111111111111111111111"
+
+    class Response:
+        status_code = 200
+        headers = {}
+        def raise_for_status(self):
+            return None
+        def json(self):
+            if self.url.endswith("/repositories"):
+                return {"items": [{"full_name": "acme/cache", "score": 1}]}
+            return {"incomplete_results": False, "total_count": 1,
+                    "items": [{"program_id": program_id, "path": "programs/cache/src/lib.rs"}]}
+
+    def get(url, **kwargs):
+        calls.append(url)
+        response = Response()
+        response.url = url
+        return response
+    monkeypatch.setattr(source_intel.requests, "get", get)
+    for _ in candidates:
+        assert source_intel.resolve_protocol_identity("Cache Protocol", {
+            "GITHUB_TOKEN": "token", "GITHUB_CODE_SEARCH_MAX": "1"
+        })["id"] == program_id
+    assert calls.count("https://api.github.com/search/repositories") == 1
+    assert sum(url.endswith("/code") for url in calls) == 1
+
+
+def test_github_rate_limit_returns_retry_after_and_falls_through(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    class Response:
+        status_code = 429
+        headers = {"retry-after": "17"}
+        def raise_for_status(self):
+            raise RuntimeError("rate limited")
+    monkeypatch.setattr(source_intel.requests, "get", lambda *args, **kwargs: Response())
+    result = source_intel.resolve_protocol_identity("Rate Limited Protocol", {
+        "GITHUB_TOKEN": "token", "GITHUB_CODE_SEARCH_MAX": "2"
+    })
+    assert result["reason"] == "github_rate_limited"
+    assert result["retry_after"] == 17
+
+
+def test_idl_catalog_fallback_resolves_identity(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    program_id = "11111111111111111111111111111111"
+    class Response:
+        status_code = 200
+        headers = {}
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return {"items": [{"name": "IDL Protocol", "program_id": program_id}]}
+    monkeypatch.setattr(source_intel.requests, "get", lambda *args, **kwargs: Response())
+    result = source_intel.resolve_protocol_identity("IDL Protocol", {
+        "SOLANA_IDLS_URL": "https://idls.test/catalog.json", "GITHUB_CODE_SEARCH_MAX": "0"
+    })
+    assert result["id"] == program_id
+    assert result["resolution_source"] == "idl_catalog"
+
+
+def test_github_tokens_fail_over_and_record_token_evidence(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    program_id = "11111111111111111111111111111111"
+    calls = []
+    class Response:
+        def __init__(self, status, token):
+            self.status_code = status
+            self.headers = {"retry-after": "9"} if status in (403, 429) else {}
+            self.token = token
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError("rate limited")
+        def json(self):
+            if self.status_code != 200:
+                return {}
+            if self.token == "T2" and self.url.endswith("/code"):
+                return {"incomplete_results": False, "total_count": 1,
+                        "items": [{"program_id": program_id, "path": "programs/x/src/lib.rs"}]}
+            return {"items": []}
+    def get(url, **kwargs):
+        token = kwargs.get("headers", {}).get("Authorization", "").split()[-1]
+        calls.append((url, token))
+        response = Response(429 if token == "T1" else 200, token)
+        response.url = url
+        return response
+    monkeypatch.setattr(source_intel.requests, "get", get)
+    result = source_intel.resolve_protocol_identity("Multi Token Protocol", {
+        "GITHUB_TOKEN": "T1,T2", "GITHUB_CODE_SEARCH_MAX": "2"
+    })
+    assert result["id"] == program_id
+    assert result["resolution_source"] == "github"
+    assert any(item.get("token_index") == 1 for item in result["search_evidence"])
+    assert calls
+
+
+def test_manual_override_resolves_candidate_and_generates_todo(tmp_path, monkeypatch, capsys):
+    candidate_file = tmp_path / "candidates.jsonl"
+    candidate_file.write_text(json.dumps({
+        "id": "program-manual", "protocol": "Manual Protocol", "resolution": "unresolved",
+        "resolution_reason": "no_program_id_found", "architecture": "unknown",
+        "risk_surface": {"price_sources": ["live"]}, "mints": [], "programs": []
+    }) + "\n", encoding="utf-8")
+    overrides = tmp_path / "manual_overrides.jsonl"
+    overrides.write_text(json.dumps({
+        "id": "program-manual", "programs": [{"id": "Program111111111111111111111111111111111"}],
+        "architecture": "financial", "risk_surface": {"cache_window": "epoch"},
+        "fork_accounts": ["Program111111111111111111111111111111111"]
+    }) + "\n", encoding="utf-8")
+    captured = {}
+    monkeypatch.setattr(cli, "attach_source_intel", lambda record, env, cfg: record)
+    monkeypatch.setattr(cli, "_persist_records", lambda env, collection, out, records:
+                        (captured.setdefault("records", records), len(records))[1])
+    cli.cmd_recon(SimpleNamespace(input=str(candidate_file), manual_overrides=str(overrides),
+                                  max_candidate=0, out="recon.jsonl"),
+                  {"phase1": {"risk_queue": {"threshold": 60}, "scoring": {}}}, {})
+    record = captured["records"][0]
+    assert record.resolution == "resolved"
+    assert record.resolution_source == "manual_override"
+    assert record.queue == "verify"
+    assert record.risk_surface.cache_window == "epoch"
+    assert "[manual_override] program-manual -> resolved" in capsys.readouterr().out
+
+    no_override = tmp_path / "none.jsonl"
+    no_override.write_text(json.dumps({"id": "unresolved", "resolution": "unresolved",
+                                       "resolution_reason": "no_program_id_found"}) + "\n",
+                            encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    captured.clear()
+    cli.cmd_recon(SimpleNamespace(input=str(no_override), manual_overrides=str(tmp_path / "missing.jsonl"),
+                                  max_candidate=0, out="recon.jsonl"),
+                  {"phase1": {"risk_queue": {"threshold": 60}, "scoring": {}}}, {})
+    assert captured["records"][0].resolution != "resolved"
+    assert (tmp_path / "manual_overrides.todo.jsonl").exists()
 
 
 def test_low_confidence_candidate_stays_in_inventory():
@@ -1002,3 +1147,65 @@ def test_onchain_observation_falls_back_to_rpc_pool(monkeypatch):
     assert result["status"] == "inferred_from_case"
     assert calls == ["https://primary", "https://backup"]
     assert result["accounts"][0]["rpc"] == "https://backup"
+
+
+def test_rpc_cascade_otter_pda_extracts_repo_without_github(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    program_id = "11111111111111111111111111111111"
+    monkeypatch.setattr(source_intel, "derive_otter_verify_pda", lambda value: "PDA111")
+    monkeypatch.setattr(source_intel, "_rpc", lambda *args: {
+        "result": {"value": {"data": [base64.b64encode(
+            b"https://github.com/acme/protocol 0123456789abcdef0123456789abcdef01234567"
+        ).decode(), "base64"]}}
+    })
+    result = resolve_rpc_program_cascade(program_id, {"SOLANA_RPC_URL": "https://rpc"})
+    assert result["resolution_source"] == "otter_verify_pda"
+    assert result["repo_url"] == "https://github.com/acme/protocol"
+
+
+def test_rpc_cascade_solscan_verified_and_idl_fallback(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    program_id = "11111111111111111111111111111111"
+    monkeypatch.setattr(source_intel, "derive_otter_verify_pda", lambda value: None)
+    monkeypatch.setattr(source_intel, "_onchain_cascade_request", lambda *args: (
+        {"verified": True, "external_url": "https://github.com/acme/verified"}, {"status": "ok"}
+    ))
+    result = resolve_rpc_program_cascade(program_id, {
+        "SOLSCAN_VERIFICATION_URL": "https://solscan.test/{program_id}"
+    })
+    assert result["resolution_source"] == "solscan_verification"
+    assert result["repo_url"].endswith("acme/verified")
+
+    monkeypatch.setattr(source_intel, "_onchain_cascade_request", lambda *args: (None, {
+        "status": "unavailable", "reason": "timeout"}))
+    monkeypatch.setattr(source_intel, "_lookup_idl_by_program", lambda *args: {
+        "resolution_source": "idl_catalog", "idl": {"program_id": program_id},
+        "search_evidence": [{"source": "idl_catalog", "status": "ok"}],
+    })
+    result = resolve_rpc_program_cascade(program_id, {
+        "SOLSCAN_VERIFICATION_URL": "https://solscan.test/{program_id}",
+        "SOLANA_IDLS_URL": "https://idls.test/catalog.json",
+    })
+    assert result["resolution_source"] == "idl_catalog"
+
+
+def test_rpc_recon_does_not_open_github_and_writes_manual_todo(tmp_path, monkeypatch):
+    candidate_file = tmp_path / "candidates.jsonl"
+    candidate_file.write_text(json.dumps({
+        "id": "Program111111111111111111111111111111111",
+        "source": "rpc_owner:Program111111111111111111111111111111111",
+        "kind": "program", "resolution": "unresolved", "architecture": "unknown",
+        "provenance": [{"program_id": "Program111111111111111111111111111111111"}],
+        "discovery_source_mode": "rpc",
+    }) + "\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "resolve_rpc_program_cascade", lambda *args: {
+        "resolution_source": "none", "search_evidence": []})
+    monkeypatch.setattr(cli, "attach_source_intel", lambda record, env, cfg: record)
+    monkeypatch.setattr(cli, "_persist_records", lambda env, collection, out, records: len(records))
+    cli.cmd_recon(SimpleNamespace(input=str(candidate_file), manual_overrides=str(tmp_path / "none"),
+                                  max_candidate=0, out="recon.jsonl"),
+                  {"phase1": {"risk_queue": {"threshold": 60}, "scoring": {}}}, {})
+    todo = list((tmp_path / "github_manual.todo.jsonl").read_text(encoding="utf-8").splitlines())
+    assert len(todo) == 1
+    assert json.loads(todo[0])["repo_url"] is None
