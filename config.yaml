@@ -5,6 +5,7 @@ phase1:
       - dune
       - launchpad
       - incidents
+      - events
     lookback_days: 30
   incidents:
     cache_ttl_seconds: 3600
