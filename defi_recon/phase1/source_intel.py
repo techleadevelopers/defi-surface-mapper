@@ -155,7 +155,9 @@ def _reference_status(reference: Any, date: Any) -> str:
         return "placeholder"
     if parsed.scheme not in ("http", "https") or not host:
         return "placeholder"
-    if host in {"example.com", "example.org", "example.net", "example.invalid"}:
+    if (host in {"example.com", "example.org", "example.net", "example.invalid", "localhost"}
+            or host.endswith(".example") or host.endswith(".invalid")
+            or host.startswith("127.")):
         return "placeholder"
     return "cited"
 
@@ -397,7 +399,9 @@ def build_documented_vulnerabilities(record: dict[str, Any]) -> list[dict[str, A
         if exploited and severity.lower() not in ("critical",):
             severity = "high"
         item.update({
-            "source": item.get("source", "report"), "reference": item.get("reference") or item.get("url"),
+            "source": item.get("source", "report"),
+            "reference": (None if evidence_status == "placeholder"
+                           else item.get("reference") or item.get("url")),
             "date": item.get("date"), "title": title,
             "severity_at_reporting": item.get("severity_at_reporting", "info"),
             "severity_current": severity, "remediated": remediated,
