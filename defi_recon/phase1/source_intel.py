@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover
 
 _INCIDENT_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _INCIDENT_PROVIDER_LOG: dict[str, list[dict[str, Any]]] = {}
+_GITHUB_SEARCH_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 def fetch_github_repo_meta(repo: str, token: str) -> dict | None:
@@ -566,13 +567,138 @@ def incident_to_candidates(incident: dict[str, Any], env: dict[str, str] | None 
     return deduped
 
 
-def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] | None = None) -> dict[str, Any]:
-    """Resolve an incident candidate when a cited identity is available.
+def _identity_from_payload(payload: Any) -> str | None:
+    if isinstance(payload, dict):
+        for key in ("program_id", "programId", "mint", "address", "pubkey", "id"):
+            value = payload.get(key)
+            if isinstance(value, str) and 32 <= len(value) <= 44:
+                return value
+        for value in payload.values():
+            identity = _identity_from_payload(value)
+            if identity:
+                return identity
+    if isinstance(payload, list):
+        for value in payload:
+            identity = _identity_from_payload(value)
+            if identity:
+                return identity
+    return None
 
-    This is intentionally conservative: protocol names alone never become a
-    program ID.  Solscan account/token URLs, explicit provenance, and an
-    operator-provided protocol map are reproducible resolution sources.
-    """
+
+def _github_search(query: str, token: str, ttl: int, evidence: list[dict[str, Any]],
+                   cache_key: str | None = None) -> dict[str, Any]:
+    cache_key = cache_key or query
+    cached = _GITHUB_SEARCH_CACHE.get(cache_key)
+    if cached and time.monotonic() - cached[0] < ttl:
+        evidence.extend(deepcopy(cached[1].get("search_evidence", [])))
+        return deepcopy(cached[1])
+    if requests is None:
+        return {"reason": "github_search_inconclusive"}
+    try:
+        response = requests.get("https://api.github.com/search/code",
+                               params={"q": query, "per_page": 10},
+                               headers={"Authorization": f"token {token}", "Accept": "application/vnd.github+json"},
+                               timeout=20)
+        status = getattr(response, "status_code", 200)
+        if status in (403, 429):
+            reset = (getattr(response, "headers", {}) or {}).get("x-ratelimit-reset")
+            try:
+                retry_after = max(0, int(reset) - int(time.time())) if reset else None
+            except (TypeError, ValueError):
+                retry_after = None
+            result = {"reason": "github_rate_limited", "rate_limit_reset": reset,
+                      "retry_after_seconds": retry_after}
+        elif status == 503:
+            result = {"reason": "github_search_inconclusive", "http_status": status}
+        else:
+            response.raise_for_status()
+            payload = response.json() or {}
+            items = payload.get("items") or []
+            evidence_item = {"query": query,
+                             "repo": (items[0].get("repository") or {}).get("full_name") if items else None,
+                             "path": items[0].get("path") if items else None,
+                             "score": items[0].get("score") if items else None,
+                             "incomplete_results": bool(payload.get("incomplete_results")),
+                             "total_count": payload.get("total_count", 0)}
+            evidence.append(evidence_item)
+            if payload.get("incomplete_results") or (payload.get("total_count", 0) > 0 and not items):
+                result = {"reason": "github_search_inconclusive"}
+            else:
+                identity = _identity_from_payload(items)
+                result = ({"id": identity, "method": "github_code_search"}
+                          if identity and items else {"reason": "github_search_inconclusive" if items else "empty"})
+        _GITHUB_SEARCH_CACHE[cache_key] = (time.monotonic(), deepcopy({**result, "search_evidence": evidence[-1:]}))
+        return result
+    except Exception:
+        return {"reason": "github_search_inconclusive"}
+
+
+def resolve_protocol_identity(protocol: str, env: dict[str, str]) -> dict[str, Any]:
+    """Layered GitHub identity lookup with bounded, cached code searches."""
+    if not protocol or requests is None:
+        return {}
+    try:
+        ttl = int(env.get("GITHUB_SEARCH_CACHE_TTL", "3600") or 3600)
+        budget = int(env.get("GITHUB_CODE_SEARCH_MAX", "4") or 4)
+    except ValueError:
+        ttl, budget = 3600, 4
+    evidence: list[dict[str, Any]] = []
+    token = env.get("GITHUB_TOKEN", "")
+    repo_names: list[str] = []
+    if token:
+        try:
+            response = requests.get("https://api.github.com/search/repositories",
+                                   params={"q": f"{protocol} solana", "per_page": 10},
+                                   headers={"Authorization": f"token {token}"}, timeout=20)
+            response.raise_for_status()
+            repositories = (response.json() or {}).get("items", [])
+            repo_names = [item.get("full_name") for item in repositories if item.get("full_name")]
+            evidence.extend({"query": f"{protocol} solana", "repo": item.get("full_name"),
+                             "path": None, "score": item.get("score")} for item in repositories[:3])
+        except Exception:
+            pass
+    queries = []
+    for repo in repo_names[:2]:
+        queries.extend([f"repo:{repo} language:rust in:file", f"repo:{repo} filename:Anchor.toml"])
+    if repo_names:
+        org = repo_names[0].split("/", 1)[0]
+        queries.append(f"org:{org} language:rust filename:Anchor.toml")
+    queries.append(f'"{protocol}" language:rust solana in:file')
+    for query in queries[:budget]:
+        result = _github_search(query, token, ttl, evidence,
+                                cache_key=f"{protocol.lower()}:{query}")
+        if result.get("reason") == "github_rate_limited":
+            return {"reason": "github_rate_limited", "search_evidence": evidence,
+                    "rate_limit_reset": result.get("rate_limit_reset")}
+        if result.get("id"):
+            return {**result, "search_evidence": evidence}
+    if evidence and any(item.get("incomplete_results") or item.get("total_count", 0) > 0
+                        for item in evidence if "total_count" in item):
+        return {"reason": "github_search_inconclusive", "search_evidence": evidence}
+    rpc_url = env.get("SOLANA_RPC_URL", "")
+    if rpc_url:
+        try:
+            response = _rpc(rpc_url, "getAssetsBySearch", [{"searchString": protocol,
+                                                             "page": 1, "limit": 10}])
+            identity = _identity_from_payload((response.get("result") or {}).get("items", []))
+            if identity:
+                return {"id": identity, "method": "onchain_metadata"}
+        except Exception:
+            pass
+    try:
+        response = requests.get("https://public-api.solscan.io/account/search",
+                               params={"keyword": protocol}, timeout=20)
+        response.raise_for_status()
+        identity = _identity_from_payload(response.json())
+        if identity:
+            return {"id": identity, "method": "solscan_search"}
+    except Exception:
+        pass
+    return {"reason": "github_search_inconclusive" if token and evidence else "", "search_evidence": evidence}
+
+
+def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Resolve an unresolved candidate without classifying missing data as a token."""
     result = dict(candidate)
     if result.get("resolution") != "unresolved":
         return result
@@ -586,14 +712,22 @@ def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] |
     match = re.search(r"/(?:account|token|address)/([1-9A-HJ-NP-Za-km-z]{32,44})(?:$|[/?#])", reference)
     identity = match.group(1) if match else None
     method = "solscan_reference" if identity and "solscan" in reference.lower() else None
+    lookup_reason = None
     if not identity:
-        identity = None
         for provenance in provenance_items:
-            identity = (provenance.get("program_id") or provenance.get("mint") or
-                        provenance.get("id"))
+            identity = provenance.get("program_id") or provenance.get("mint") or provenance.get("id")
             if identity:
+                method = "provenance"
                 break
-        method = "provenance" if identity else None
+    if not identity and result.get("protocol") and any(
+            item.get("extraction") == "protocol_name_only" for item in provenance_items):
+        lookup = ({"reason": result.get("resolution_reason", "github_search_inconclusive"),
+                   "search_evidence": result.get("search_evidence", [])}
+                  if result.get("search_evidence") else
+                  resolve_protocol_identity(str(result["protocol"]), env or {}))
+        identity, method = lookup.get("id"), lookup.get("method")
+        lookup_reason = lookup.get("reason")
+        result.update({key: value for key, value in lookup.items() if key not in {"id", "method"}})
     if not identity and env:
         mappings = {}
         for entry in str(env.get("PROTOCOL_PROGRAM_IDS", "")).split(","):
@@ -601,19 +735,25 @@ def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] |
                 name, value = entry.split("=", 1)
                 mappings[name.strip().lower()] = value.strip()
         identity = mappings.get(str(result.get("protocol", "")).lower())
-        method = "protocol_map" if identity else None
+        method = "protocol_map" if identity else method
     if not identity:
-        result["resolution_reason"] = "no_identity_in_provenance"
+        result["resolution_reason"] = (lookup_reason if lookup_reason in {"github_rate_limited", "github_search_inconclusive"}
+                                        else "no_identity_in_provenance" if raw_provenance and provenance_items and
+                                        not any(item.get("extraction") == "protocol_name_only"
+                                                for item in provenance_items)
+                                        else "no_program_id_found")
         return result
     has_mint = any(item.get("mint") == identity for item in provenance_items)
     kind = "mint" if "/token/" in reference.lower() or has_mint else "program"
-    resolution_evidence = {"resolution": method, "resolved_id": identity}
-    merged_provenance = ([*raw_provenance, resolution_evidence]
-                         if isinstance(raw_provenance, list)
-                         else {**raw_provenance, **resolution_evidence})
+    evidence = {"resolution": method, "resolved_id": identity}
+    merged = ([*raw_provenance, evidence] if isinstance(raw_provenance, list)
+              else {**raw_provenance, **evidence})
     result.update({"kind": kind, "id": identity, "resolution": "resolved",
                    "reference": result.get("reference") or provenance_reference,
-                   "provenance": merged_provenance})
+                   "provenance": merged, "architecture": result.get("architecture", "financial"),
+                   "fork_accounts": list(dict.fromkeys((result.get("fork_accounts") or []) + [identity])),
+                   "risk_surface": result.get("risk_surface") or
+                   {"inference": "protocol identity resolved; financial surface requires verification"}})
     result.pop("resolution_reason", None)
     return result
 
