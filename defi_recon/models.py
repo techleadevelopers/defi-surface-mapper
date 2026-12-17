@@ -112,6 +112,7 @@ class ReconRecord:
     low_confidence: bool = False
     discovery_diagnostics: list[dict[str, Any]] = field(default_factory=list)
     fork_accounts: list[str] = field(default_factory=list)
+    simulation_script: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

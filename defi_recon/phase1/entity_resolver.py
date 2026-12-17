@@ -124,11 +124,17 @@ def resolve_pool_account(rpc_url: str, pool_account: str,
                     "mints": [], "evidence": {"source": "getAccountInfo",
                                                  "encoding": "base64", "layout": "raydium_amm_v4",
                                                  "active": False}}
-        mints = [_base58_encode(raw[400:432]), _base58_encode(raw[432:464])]
+        base_mint = raw[400:432]
+        quote_mint = raw[432:464]
+        base_vault = raw[336:368]
+        quote_vault = raw[368:400]
+        mints = [_base58_encode(base_mint), _base58_encode(quote_mint)]
         if any(not field or not any(field) for field in (raw[400:432], raw[432:464])):
             mints = []
         return {"status": "resolved" if len(set(mints)) == 2 else "unresolved",
                 "pool": pool_account, "owner": owner, "mints": mints,
+                "vaults": [_base58_encode(base_vault), _base58_encode(quote_vault)]
+                if all(any(field) for field in (base_vault, quote_vault)) else [],
                 "resolution_source": "rpc",
                 "evidence": {"source": "getAccountInfo", "encoding": "base64",
                              "layout": "raydium_amm_v4", "base_mint_offset": 400,
