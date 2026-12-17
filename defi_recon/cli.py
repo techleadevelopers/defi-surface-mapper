@@ -26,6 +26,7 @@ from .phase2.static_analysis import analyze_static
 from .phase2.fork_sim import run_simulation
 from .phase2.cap_check import check_caps
 from .phase2.scorer import finalize_finding
+from .phase2.verification import verify_finding
 from .storage import write_jsonl, load_jsonl
 from .models import ReconRecord, RiskSurface, MintInfo, ProgramInfo, PoolInfo, AuditFinding, PublicIncident
 
@@ -37,11 +38,14 @@ def load_config(path: str) -> dict:
 
 def load_env() -> dict:
     load_dotenv()
-    return {k: os.environ.get(k, "") for k in (
+    keys = (
         "SOLANA_RPC_URL", "HELIUS_API_KEY", "DUNE_API_KEY", "DUNE_QUERY_ID",
-        "GITHUB_TOKEN", "SOLANA_TEST_VALIDATOR_BIN", "LAUNCHPAD_PROGRAM_ID",
-        "HELIUS_WEBHOOK_FILE",
-    )}
+        "GITHUB_TOKEN", "GITHUB_REPO", "SOLANA_TEST_VALIDATOR_BIN", "LAUNCHPAD_PROGRAM_ID",
+        "HELIUS_WEBHOOK_FILE", "LAUNCHPAD_PROGRAM_IDS", "INCIDENT_CACHE_TTL",
+        "INCIDENT_DEFILLAMA_ENABLED", "INCIDENT_REKT_ENABLED", "INCIDENT_GOOGLE_NEWS_ENABLED",
+        "INCIDENT_GITHUB_ENABLED", "INCIDENT_HELIUS_ENABLED",
+    ) + tuple(f"SOLANA_RPC_URL_{i}" for i in range(1, 8))
+    return {k: os.environ.get(k, "") for k in keys}
 
 
 def _normalize_case(case: dict) -> dict:
@@ -76,8 +80,11 @@ def cmd_recon(args, cfg, env):
             "mints": [m.__dict__ for m in ent["mints"]],
             "programs": [p.__dict__ for p in ent["programs"]],
             "pools": [p.__dict__ for p in ent["pools"]],
+            "relationships": ent.get("relationships", []),
+            "discovery_provenance": c.get("provenance", []),
+            "documented_vulnerabilities": c.get("documented_vulnerabilities", []),
         }
-        rec = attach_source_intel(rec, env)
+        rec = attach_source_intel(rec, env, cfg)
         rec["architecture"] = classify_architecture(rec)
         rs = extract_risk_surface(rec)
         rec["risk_surface"] = rs.__dict__
@@ -93,12 +100,17 @@ def cmd_verify(args, cfg, env):
     with open(path, "r", encoding="utf-8") as f:
         case = json.load(f)
     rec = _normalize_case(case)
+    rec["evidence_sources"] = rec.get("evidence_sources") or [
+        {"name": f"rpc_{i}", "url": env.get(f"SOLANA_RPC_URL_{i}", ""), "read_only": True}
+        for i in range(1, 8) if env.get(f"SOLANA_RPC_URL_{i}", "")
+    ]
 
     hs = generate_hypotheses(rec)
     ev = analyze_static(rec, hs)
     sim = run_simulation(rec, cfg, env, dry_run=args.dry_run)
     caps = check_caps(rec)
     finding = finalize_finding(rec, hs, ev, sim, caps, cfg)
+    finding.verification = verify_finding(rec, finding.evidence, env)
 
     out = args.out or f"findings_{rec.get('id','target')}.jsonl"
     n = write_jsonl(out, [finding])
