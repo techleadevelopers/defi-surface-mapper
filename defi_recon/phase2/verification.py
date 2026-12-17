@@ -134,7 +134,9 @@ def check_onchain_observation(record: dict[str, Any], env: dict[str, str] | None
     returned as unavailable and never clear an existing finding.
     """
     env = env or {}
-    rpc_url = env.get("SOLANA_RPC_URL", "")
+    rpc_urls = [env.get("SOLANA_RPC_URL", "")]
+    rpc_urls.extend(env.get(f"SOLANA_RPC_URL_{index}", "") for index in range(1, 8))
+    rpc_urls = list(dict.fromkeys(url for url in rpc_urls if url))
     pools = record.get("pools") or []
     addresses = []
     for pool in pools:
@@ -146,29 +148,40 @@ def check_onchain_observation(record: dict[str, Any], env: dict[str, str] | None
                 addresses.append(address)
     addresses.extend(record.get("pool_accounts") or [])
     addresses = list(dict.fromkeys(addresses))
-    if not rpc_url or not addresses or requests is None:
+    if not rpc_urls or not addresses or requests is None:
         return {"check": "onchain_observation", "status": "unavailable",
-                "reason": "rpc_or_pool_account_unavailable", "preserved_finding": True}
+                "reason": "rpc_or_pool_account_unavailable", "attempted_rpcs": rpc_urls,
+                "preserved_finding": True}
     observed = []
+    attempted_rpcs = []
     for address in addresses:
-        try:
-            response = requests.post(
-                rpc_url,
-                json={"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo",
-                      "params": [address, {"encoding": "jsonParsed"}]},
-                timeout=30,
-            )
-            response.raise_for_status()
-            payload = response.json()
-            if "error" in payload:
-                raise RuntimeError(str(payload["error"]))
-            value = (payload.get("result") or {}).get("value")
-            observed.append({"address": address, "exists": value is not None,
-                             "owner": (value or {}).get("owner"), "lamports": (value or {}).get("lamports")})
-        except Exception as exc:
+        last_error = None
+        for rpc_url in rpc_urls:
+            attempted_rpcs.append(rpc_url)
+            try:
+                response = requests.post(
+                    rpc_url,
+                    json={"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo",
+                          "params": [address, {"encoding": "jsonParsed"}]},
+                    timeout=30,
+                )
+                response.raise_for_status()
+                payload = response.json()
+                if "error" in payload:
+                    raise RuntimeError(str(payload["error"]))
+                value = (payload.get("result") or {}).get("value")
+                observed.append({"address": address, "exists": value is not None,
+                                 "owner": (value or {}).get("owner"),
+                                 "lamports": (value or {}).get("lamports"),
+                                 "rpc": rpc_url})
+                break
+            except Exception as exc:
+                last_error = exc
+        else:
             return {"check": "onchain_observation", "status": "unavailable",
-                    "reason": "rpc_request_failed", "error_type": type(exc).__name__,
-                    "address": address, "preserved_finding": True}
+                    "reason": "rpc_request_failed", "error_type": type(last_error).__name__,
+                    "address": address, "attempted_rpcs": attempted_rpcs,
+                    "preserved_finding": True}
     risk_surface = record.get("risk_surface") or {}
     expected = risk_surface.get("onchain_observation") or {}
     expected_accounts = set(expected.get("accounts") or [])
@@ -183,7 +196,8 @@ def check_onchain_observation(record: dict[str, Any], env: dict[str, str] | None
     matches_surface = not expected_surface or expected_surface.issubset(set(active))
     status = "confirmed_onchain" if expected and matches_account and matches_surface else "inferred_from_case"
     return {"check": "onchain_observation", "status": status, "accounts": observed,
-            "matched_risk_surface": active, "direct_evidence": status == "confirmed_onchain"}
+            "attempted_rpcs": attempted_rpcs, "matched_risk_surface": active,
+            "direct_evidence": status == "confirmed_onchain"}
 
 
 def verify_finding(record: dict[str, Any], evidence: list[dict[str, Any]],
@@ -208,33 +222,44 @@ def verify_finding(record: dict[str, Any], evidence: list[dict[str, Any]],
     documented = build_documented_vulnerabilities(record)
     record["documented_vulnerabilities"] = documented
     contradictions: list[dict[str, Any]] = []
-    for vulnerability in documented:
+    for index, vulnerability in enumerate(documented):
         item = {"check": "documented_vulnerability", "status": vulnerability["status"],
                              "evidence_status": vulnerability["evidence_status"],
                              "confirmation": vulnerability["confirmation"],
                              "contradiction": vulnerability["contradiction"],
-                             "matched_risk_surface": vulnerability["matched_risk_surface"]}
-        verification.append(item)
+                             "matched_risk_surface": vulnerability["matched_risk_surface"],
+                             "vulnerability_index": index, "checks": []}
         if vulnerability["contradiction"]:
             contradiction = {"type": "documented_vs_detector",
                              "reason": "audit says fixed, on-chain still shows pattern",
                              "matched_risk_surface": vulnerability["matched_risk_surface"]}
             contradictions.append(contradiction)
-            verification.append({"check": "contradiction", "status": "contradictory", **contradiction})
+            item["checks"].append({"check": "contradiction", "status": "contradictory",
+                                    **contradiction})
+        verification.append(item)
     record["contradictions"] = contradictions
+    def append_check(check: dict[str, Any]) -> None:
+        targets = [item for item in verification
+                   if item.get("check") == "documented_vulnerability"]
+        if targets:
+            for target in targets:
+                target.setdefault("checks", []).append(check)
+        else:
+            verification.append(check)
+
     onchain = check_onchain_observation(record, env)
     record["onchain_observation"] = onchain
-    verification.append(onchain)
+    append_check(onchain)
     for item in evidence:
-        verification.append({"check": "observation", "status": "inference",
-                              "source": item.get("source", "unknown"),
-                              "direct_evidence": item.get("source") not in ("hypothesis", None)})
+        append_check({"check": "observation", "status": "inference",
+                      "source": item.get("source", "unknown"),
+                      "direct_evidence": item.get("source") not in ("hypothesis", None)})
         if item.get("date"):
-            verification.append(check_freshness(item.get("date")))
+            append_check(check_freshness(item.get("date")))
         if any(key in item for key in ("left_quantity", "right_quantity", "left_unit", "right_unit")):
-            verification.append(check_economic_quantity(item))
+            append_check(check_economic_quantity(item))
         if any(key in item for key in ("documented_update_rule", "observed_update_rule")):
-            verification.append(check_update_rules(item))
+            append_check(check_update_rules(item))
 
     independent = list(record.get("independent_evidence") or [])
     configured_sources = record.get("evidence_sources") or []
@@ -242,24 +267,24 @@ def verify_finding(record: dict[str, Any], evidence: list[dict[str, Any]],
         independent.extend(collect_source_evidence(configured_sources))
     fallback = record.get("fallback_evidence") or []
     for source in independent:
-        verification.append(_source_check(source, "independent"))
+        append_check(_source_check(source, "independent"))
     if fallback and (not independent or any(source.get("status") == "failed" for source in independent)):
         for source in fallback:
             item = _source_check(source, "fallback")
             item["status"] = "unverified" if item.get("status") == "confirmed" else item["status"]
             item["fallback_does_not_confirm"] = True
-            verification.append(item)
+            append_check(item)
     observed = [source for source in independent if source.get("status") == "observed"]
     values = {repr(source.get("observation", source.get("result"))) for source in observed}
     if len(values) > 1:
-        verification.append({"check": "source_consensus", "status": "contradictory",
-                             "sources": [source.get("source") for source in observed]})
+        append_check({"check": "source_consensus", "status": "contradictory",
+                      "sources": [source.get("source") for source in observed]})
     elif len(observed) >= 2:
-        verification.append({"check": "source_consensus", "status": "corroborated",
-                             "sources": [source.get("source") for source in observed],
-                             "confirmed": False,
-                             "reason": "independent RPC corroboration is not finding confirmation"})
+        append_check({"check": "source_consensus", "status": "corroborated",
+                      "sources": [source.get("source") for source in observed],
+                      "confirmed": False,
+                      "reason": "independent RPC corroboration is not finding confirmation"})
     if not independent and not fallback:
-        verification.append({"check": "independent_source", "status": "unverified",
-                             "reason": "no_independent_source_available"})
+        append_check({"check": "independent_source", "status": "unverified",
+                      "reason": "no_independent_source_available"})
     return verification
