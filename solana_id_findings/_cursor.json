@@ -1,0 +1,152 @@
+{
+ "\"declare_id!\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"PROGRAM_ID\" solana created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"programId\" solana created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"anchor\" \"declare_id\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"anchor.toml\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"solana program deploy\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"program_id\" \"Pubkey\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"declare_id!\" created:>=2026-10-01 created:<=2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"PROGRAM_ID\" solana created:>=2026-10-01 created:<=2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"programId\" solana created:>=2026-10-01 created:<=2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"anchor\" \"declare_id\" created:>=2026-10-01 created:<=2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"anchor.toml\" created:>=2026-10-01 created:<=2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"solana program deploy\" created:>=2026-10-01 created:<=2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"IDL\" \"address\" \"metadata\" created:2026-10-01..2026-10-31": {
+  "frontier": 2,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"#[program]\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"program-id\" \"solana\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"MINT_ADDRESS\" solana created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"token mint\" solana created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"mintAuthority\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"mint_authority\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"spl-token\" \"mint\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"@solana/spl-token\" \"mint\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"createMint\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"getMint\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"token-2022\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"TOKEN_2022\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"solana\" \"pubkey\" \"program\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"solana\" \"program id\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"solana\" \"mint address\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ },
+ "\"keypair\" \"mint\" \"solana\" created:2026-10-01..2026-10-31": {
+  "frontier": 1,
+  "last_min_page": 1,
+  "done": true
+ }
+}
