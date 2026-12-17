@@ -23,6 +23,8 @@ FINANCIAL_HINTS = {
 
 def classify_architecture(record: dict[str, Any]) -> str:
     """Classify from program labels / known program ids / metadata."""
+    if record.get("resolution") == "unresolved":
+        return "unknown"
     labels = " ".join(
         [str(p.get("label") or "") for p in record.get("programs", [])]
         + [str(p.get("program_id") or "") for p in record.get("programs", [])]
