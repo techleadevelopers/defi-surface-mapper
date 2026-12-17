@@ -4,6 +4,7 @@ import os
 import sys
 import sqlite3
 import tempfile
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
@@ -15,7 +16,10 @@ from defi_recon.phase2.static_analysis import analyze_static
 from defi_recon.phase2.cap_check import check_caps
 from defi_recon.phase2.scorer import finalize_finding, score_documented_vulnerabilities
 from defi_recon.models import SimulationResult
-from defi_recon.phase1.discovery import dedupe, discover_from_rpc_program, discover_from_launchpad
+from defi_recon.phase1.discovery import (
+    dedupe, discover_from_rpc_program, discover_from_launchpad,
+    discover_from_creation_event, discover_from_helius_webhook, discover_from_incidents,
+)
 from defi_recon.phase1.entity_resolver import resolve_relationships
 from defi_recon.phase1.queue import apply_queue
 from defi_recon.phase1.risk_surface import build_cross_program_graph
@@ -29,11 +33,42 @@ from defi_recon.phase2.verification import (
 )
 from defi_recon.models import MintInfo, ProgramInfo, PoolInfo
 from defi_recon.storage import JsonlStorage, SqliteStorage, get_storage
+from defi_recon import cli
 
 
 def load_case():
     with open(os.path.join(os.path.dirname(__file__), "..", "cases", "hylo.json")) as f:
         return json.load(f)
+
+
+def test_incident_identity_becomes_program_candidate():
+    program_id = "11111111111111111111111111111111"
+    candidates = discover_from_incidents([{
+        "provider": "github", "title": "Acme exploit",
+        "reference": "https://github.com/acme/protocol/issues/1",
+        "date": "2026-12", "program_id": program_id,
+    }])
+    assert candidates == [{
+        "kind": "program", "id": program_id, "source": "incident",
+        "reference": "https://github.com/acme/protocol/issues/1", "date": "2026-12",
+        "provenance": {"provider": "github", "protocol_name": "Acme",
+                        "reference": "https://github.com/acme/protocol/issues/1",
+                        "extraction": "explicit_address", "text_present": True},
+    }]
+
+
+def test_verify_from_recon_processes_only_verify_queue(tmp_path, monkeypatch):
+    recon = tmp_path / "recon.jsonl"
+    rows = [{"id": "program-a", "queue": "verify", "mints": [], "programs": [], "pools": []},
+            {"id": "program-b", "queue": "verify", "mints": [], "programs": [], "pools": []},
+            {"id": "token-c", "queue": "inventory", "mints": [], "programs": [], "pools": []}]
+    recon.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    persisted = []
+    monkeypatch.setattr(cli, "_persist_records", lambda env, collection, out, records:
+                        persisted.append((out, records)) or 1)
+    cli.cmd_verify(SimpleNamespace(case=None, from_recon=str(recon), out=None, dry_run=False), {}, {})
+    assert [item[0] for item in persisted] == ["findings_program-a.jsonl", "findings_program-b.jsonl"]
+    assert all(item[1][0].simulation.fork == "dry_run" for item in persisted)
 
 
 def test_token_only_not_financial():
@@ -166,6 +201,49 @@ def test_open_recon_launchpad_preserves_source_slot_and_separates_inventory(monk
     assert classify_architecture({"mints": [{"symbol": "TOKEN"}], "programs": []}) == "token_only"
 
 
+def test_creation_event_initialize_mint_reaches_recon(monkeypatch, tmp_path):
+    mint = "MintCreated111111111111111111111111111111111"
+    event = {"type": "TRANSACTION", "slot": 777, "signature": "TxMint",
+             "instructions": [{"program": "spl-token", "parsed": {
+                 "type": "initializeMint2", "info": {"mint": mint}}}]}
+    webhook = tmp_path / "events.jsonl"
+    webhook.write_text(json.dumps(event) + "\n", encoding="utf-8")
+    candidates = discover_from_helius_webhook(str(webhook))
+    assert candidates == [{"kind": "mint", "id": mint, "source": "event",
+                           "slot": 777, "tx": "TxMint",
+                           "provenance": {"provider": "event", "slot": 777, "tx": "TxMint"}}]
+
+    candidates_file = tmp_path / "recon_candidates.jsonl"
+    candidates_file.write_text(json.dumps(candidates[0]) + "\n", encoding="utf-8")
+
+    from types import SimpleNamespace
+    from defi_recon import cli
+    captured = {}
+    monkeypatch.setattr(cli, "attach_source_intel", lambda record, env, cfg: record)
+    monkeypatch.setattr(cli, "build_entity", lambda *args: {
+        "mints": [MintInfo(mint=mint)], "programs": [], "pools": [], "relationships": [],
+    })
+    monkeypatch.setattr(cli, "_persist_records", lambda env, collection, out, records: (captured.setdefault("records", records), len(records))[1])
+    cli.cmd_recon(SimpleNamespace(input=str(candidates_file), out="out.jsonl"),
+                  {"phase1": {"risk_queue": {"threshold": 1}, "scoring": {}}}, {})
+    record = captured["records"][0]
+    assert record.id == mint
+    assert record.architecture == "token_only"
+    assert record.queue == "inventory"
+    assert record.discovered_slot == 777
+
+
+def test_creation_events_include_deploy_and_pool_candidates():
+    deploy = discover_from_creation_event({"slot": 10, "signature": "TxDeploy",
+        "logs": ["Program BPFLoader111 DeployWithMaxDataLen"],
+        "programId": "ProgramCreated111111111111111111111111111111"})
+    pool = discover_from_creation_event({"slot": 11, "signature": "TxPool",
+        "logs": ["initialize2 pool"], "pool": "PoolCreated111111111111111111111111111111"})
+    merged = dedupe(deploy + pool)
+    assert {item["kind"] for item in merged} == {"program", "pool"}
+    assert all(item["source"] == "event" and item["slot"] in (10, 11) for item in merged)
+
+
 def test_cross_program_path_is_explicit():
     record = {"programs": [{"program_id": "A"}, {"program_id": "B"}],
               "relationships": [{"from": "A", "to": "POOL"},
@@ -202,6 +280,7 @@ def test_uncited_mention_never_confirms_or_scores():
            "news": [{"source": "report", "title": "stale price", "date": "2026-07"}]}
     docs = build_documented_vulnerabilities(rec)
     assert docs[0]["evidence_status"] == "placeholder"
+    assert docs[0]["status"] == "unverified"
     assert docs[0]["confirmation"] == "unverified"
     assert docs[0]["reference"] is None
     assert score_documented_vulnerabilities(rec, {})[0] == 0
@@ -210,9 +289,9 @@ def test_uncited_mention_never_confirms_or_scores():
 def test_fixed_documentation_with_active_detector_is_contradiction():
     rec = {"risk_surface": {"cache_window": "epoch"},
            "documented_vulnerabilities": [{
-               "source": "audit", "reference": "https://example.com/report", "date": "2026-01",
+               "source": "audit", "reference": "https://audit.accretion.org/report", "date": "2026-01",
                "title": "stale epoch price", "remediated": True,
-               "remediation_evidence": "https://example.com/fix",
+               "remediation_evidence": "https://audit.accretion.org/fix",
            }]}
     doc = build_documented_vulnerabilities(rec)[0]
     assert doc["status"] == "documented_fixed"
@@ -427,6 +506,57 @@ def test_verification_has_one_entry_per_documented_vulnerability():
     result = verify_finding(record, [], {})
     assert sum(item.get("check") == "documented_vulnerability" for item in result) == 1
     assert sum(item.get("check") == "contradiction" for item in result) == 0
+
+
+def test_fallback_provider_items_are_unverified_vulnerabilities():
+    record = {"id": "protocol", "incident_providers": [{
+        "provider": "google_news", "status": "ok", "count": 5,
+        "items": [{"title": f"mention-{index}",
+                    "reference": f"https://news.accretion.org/{index}",
+                    "date": "2026-12", "verified_by": "fallback"}
+                   for index in range(5)],
+    }]}
+    docs = build_documented_vulnerabilities(record)
+    assert len(docs) == 5
+    assert all(item["status"] == "unverified" for item in docs)
+    assert all(item["verified_by"] == "fallback" for item in docs)
+    assert all(item["evidence_basis"] == "inferred" for item in docs)
+    assert all(item["reference"].startswith("https://news.accretion.org/") for item in docs)
+
+
+def test_unverified_mentions_are_separate_from_verification():
+    record = {"documented_vulnerabilities": [{
+        "source": "audit", "reference": "https://audit.accretion.org/finding",
+        "date": "2026-01", "title": "real finding",
+    }] + [{
+        "source": "report", "reference": f"https://news.accretion.org/{index}",
+        "date": "2026-12", "title": f"mention-{index}", "verified_by": "fallback",
+    } for index in range(5)]}
+    result = verify_finding(record, [], {})
+    assert len([item for item in result if item.get("check") == "documented_vulnerability"]) == 1
+    assert len(record["unverified_mentions"]) == 5
+
+
+def test_helius_unavailable_is_not_logged_as_ok(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    monkeypatch.setattr(source_intel, "fetch_defillama_incidents", lambda *args: [])
+    monkeypatch.setattr(source_intel, "fetch_rekt_incidents", lambda *args: [])
+    monkeypatch.setattr(source_intel, "fetch_google_news_incidents", lambda *args: [{
+        "title": "incident", "reference": "https://news.accretion.org/incident",
+        "date": "2026-12", "verified_by": "fallback",
+    }])
+    monkeypatch.setattr(source_intel, "fetch_github_incidents", lambda *args: [])
+    monkeypatch.setattr(source_intel, "verify_incident_on_chain", lambda *args: {
+        "status": "unverified", "reason": "helius_data_unavailable",
+    })
+    config = {"phase1": {"incidents": {"providers": {
+        "defillama": False, "rekt": False, "google_news": True,
+        "github": False, "helius": True}}}}
+    source_intel.search_incidents("helius-schema", config=config, env={})
+    helius = next(item for item in source_intel.incident_provider_log(
+        "helius-schema", config=config, env={}) if item["provider"] == "helius")
+    assert helius["status"] == "unavailable"
+    assert helius["count"] == 0
 
 
 def test_onchain_observation_falls_back_to_rpc_pool(monkeypatch):
