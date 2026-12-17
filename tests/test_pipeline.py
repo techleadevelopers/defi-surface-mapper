@@ -2,6 +2,8 @@
 import json
 import os
 import sys
+import sqlite3
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
@@ -24,6 +26,7 @@ from defi_recon.phase2.verification import (
     invariant_share_rate, verify_finding,
 )
 from defi_recon.models import MintInfo, ProgramInfo, PoolInfo
+from defi_recon.storage import JsonlStorage, SqliteStorage, get_storage
 
 
 def load_case():
@@ -182,6 +185,52 @@ def test_fixed_documentation_with_active_detector_is_contradiction():
     doc = build_documented_vulnerabilities(rec)[0]
     assert doc["status"] == "documented_fixed"
     assert doc["contradiction"] is True
+
+
+def test_jsonl_sqlite_storage_payload_parity_and_tables():
+    records = [{"id": "hylo", "risk_score": 90,
+                "documented_vulnerabilities": [{"status": "documented_and_exploited"}]}]
+    with tempfile.TemporaryDirectory() as directory:
+        jsonl = JsonlStorage(directory)
+        jsonl.write("recon.jsonl", records)
+        db_path = os.path.join(directory, "defi_recon.db")
+        sqlite = SqliteStorage(db_path)
+        assert sqlite.write("recon", jsonl.read("recon.jsonl")) == 1
+        assert sqlite.read("recon") == records
+        connection = sqlite3.connect(db_path)
+        try:
+            tables = {row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )}
+        finally:
+            connection.close()
+        assert {"recon", "findings", "documented_vulnerabilities", "incident_cache"} <= tables
+        assert sqlite.read("documented_vulnerabilities") == records[0]["documented_vulnerabilities"]
+
+
+def test_sqlite_incident_cache_ttl():
+    with tempfile.TemporaryDirectory() as directory:
+        sqlite = SqliteStorage(os.path.join(directory, "cache.db"))
+        sqlite.cache_set("incident", [{"title": "cached"}])
+        assert sqlite.cache_get("incident", 3600) == [{"title": "cached"}]
+        connection = sqlite3.connect(sqlite.path)
+        try:
+            connection.execute("UPDATE incident_cache SET fetched_at = fetched_at - 10")
+            connection.commit()
+        finally:
+            connection.close()
+        assert sqlite.cache_get("incident", 1) is None
+
+
+def test_storage_selection_defaults_to_jsonl_and_import_cli(tmp_path, monkeypatch):
+    assert isinstance(get_storage(env={}), JsonlStorage)
+    source = tmp_path / "recon.jsonl"
+    source.write_text(json.dumps({"id": "migrated"}) + "\n", encoding="utf-8")
+    db_path = tmp_path / "import.db"
+    monkeypatch.setenv("DEFI_RECON_SQLITE_PATH", str(db_path))
+    from defi_recon.cli import main
+    assert main(["storage", "import", "--from", str(source), "--to", "sqlite"]) == 0
+    assert SqliteStorage(str(db_path)).read("recon") == [{"id": "migrated"}]
 
 
 def test_fallback_provider_never_confirms_and_is_cached(monkeypatch):
