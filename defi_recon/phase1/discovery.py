@@ -14,6 +14,11 @@ try:
 except ImportError:  # pragma: no cover
     requests = None
 
+try:
+    import websocket
+except ImportError:  # pragma: no cover
+    websocket = None
+
 
 def _rpc_call(rpc_url: str, method: str, params: list) -> dict:
     if requests is None:
@@ -24,8 +29,103 @@ def _rpc_call(rpc_url: str, method: str, params: list) -> dict:
     return r.json()
 
 
-def discover_from_helius_webhook(webhook_file: str) -> list[dict]:
-    """Ingest Helius webhook payloads from a file (one JSON object per line)."""
+def _event_text(event: dict[str, Any]) -> str:
+    parts = [str(event.get("type", "")), str(event.get("description", ""))]
+    parts.extend(str(log) for log in event.get("logs", []) or [])
+    for instruction in event.get("instructions", []) or []:
+        parts.append(json.dumps(instruction, sort_keys=True))
+    return " ".join(parts).lower()
+
+
+def _event_value(event: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if event.get(key):
+            return event[key]
+        nested = event.get("accounts") or event.get("accountData") or {}
+        if isinstance(nested, dict) and nested.get(key):
+            return nested[key]
+    for instruction in event.get("instructions", []) or []:
+        parsed = instruction.get("parsed") if isinstance(instruction, dict) else None
+        info = parsed.get("info", {}) if isinstance(parsed, dict) else {}
+        for key in keys:
+            if info.get(key):
+                return info[key]
+            if instruction.get(key):
+                return instruction[key]
+    return None
+
+
+def discover_from_creation_event(event: dict[str, Any],
+                                pool_program_ids: dict[str, set[str]] | None = None) -> list[dict]:
+    """Convert creation/deploy/pool events into common discovery candidates."""
+    text = _event_text(event)
+    slot = event.get("slot") or event.get("context", {}).get("slot")
+    tx = event.get("tx") or event.get("signature") or event.get("transactionSignature")
+    base = {"source": "event", "slot": slot, "tx": tx,
+            "provenance": {"provider": "event", "slot": slot, "tx": tx}}
+    candidates = []
+    if "initializemint" in text or "initializemint2" in text:
+        mint = _event_value(event, "mint")
+        if mint:
+            candidates.append({**base, "kind": "mint", "id": mint})
+    if "deploywithmaxdatalen" in text:
+        program_id = _event_value(event, "programId", "program_id", "program")
+        if program_id:
+            candidates.append({**base, "kind": "program", "id": program_id})
+    pool_markers = ("initializepool", "initialize2", "createpool", "create_pool", "initialize_pool")
+    if any(marker in text for marker in pool_markers):
+        pool = _event_value(event, "pool", "poolId", "pool_id", "amm", "pair")
+        if pool:
+            provider = "pool_event"
+            program_id = event.get("programId") or event.get("program_id")
+            for name, ids in (pool_program_ids or {}).items():
+                if program_id in ids:
+                    provider = name
+                    break
+            candidates.append({**base, "kind": "pool", "id": pool,
+                               "provenance": {**base["provenance"], "provider": provider,
+                                               "owner": program_id}})
+    return candidates
+
+
+def discover_from_incidents(incidents: list[dict[str, Any]], env: dict[str, str] | None = None) -> list[dict]:
+    """Turn cited incident identities into candidates using shared provenance."""
+    from .source_intel import incident_to_candidates
+    candidates = []
+    for incident in incidents:
+        candidates.extend(incident_to_candidates(incident, env))
+    rpc_urls = []
+    if env:
+        rpc_urls = [env.get("SOLANA_RPC_URL", "")] + [env.get(f"SOLANA_RPC_URL_{i}", "") for i in range(1, 8)]
+    rpc_urls = list(dict.fromkeys(url for url in rpc_urls if url))
+    for candidate in candidates:
+        for rpc_url in rpc_urls:
+            try:
+                response = _rpc_call(rpc_url, "getAccountInfo", [candidate["id"], {"encoding": "jsonParsed"}])
+                value = (response.get("result") or {}).get("value")
+                if not value:
+                    continue
+                parsed = ((value.get("data") or {}).get("parsed")
+                          if isinstance(value.get("data"), dict) else None) or {}
+                info = parsed.get("info") or {}
+                if value.get("executable"):
+                    candidate["kind"] = "program"
+                elif parsed.get("type") == "mint" or "decimals" in info:
+                    candidate["kind"] = "mint"
+                candidate["provenance"] = {**candidate.get("provenance", {}),
+                                            "resolution": "onchain",
+                                            "rpc": rpc_url,
+                                            "owner": value.get("owner"),
+                                            "executable": bool(value.get("executable"))}
+                break
+            except Exception:
+                continue
+    return candidates
+
+
+def discover_from_helius_webhook(webhook_file: str,
+                                 pool_program_ids: dict[str, set[str]] | None = None) -> list[dict]:
+    """Ingest Helius webhook payloads from a JSONL file."""
     cands: list[dict] = []
     if not os.path.exists(webhook_file):
         return cands
@@ -38,18 +138,49 @@ def discover_from_helius_webhook(webhook_file: str) -> list[dict]:
                 evt = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            cands.extend(discover_from_creation_event(evt, pool_program_ids))
             ev_type = evt.get("type", "")
             if "MINT" in ev_type.upper():
                 for tok in evt.get("tokenTransfers", []) or []:
                     m = tok.get("mint")
                     if m:
-                        cands.append({"kind": "mint", "id": m, "source": "helius_webhook"})
+                        cands.append({"kind": "mint", "id": m, "source": "helius_webhook",
+                                      "slot": evt.get("slot"), "tx": evt.get("signature")})
             if any(marker in ev_type.upper() for marker in ("PROGRAM", "DEPLOY")):
                 pid = (evt.get("programId") or evt.get("program_id")
                        or evt.get("accountData", {}).get("account"))
                 if pid:
-                    cands.append({"kind": "program", "id": pid, "source": "helius_webhook"})
+                    cands.append({"kind": "program", "id": pid, "source": "helius_webhook",
+                                  "slot": evt.get("slot"), "tx": evt.get("signature")})
     return cands
+
+
+def discover_from_logs_subscribe(ws_url: str, pool_program_ids: dict[str, set[str]] | None = None,
+                                 max_messages: int = 100, timeout: int = 10) -> list[dict]:
+    """Consume a bounded read-only logsSubscribe window when websocket is installed."""
+    if websocket is None or not ws_url:
+        return []
+    candidates = []
+    try:
+        connection = websocket.create_connection(ws_url, timeout=timeout)
+        connection.send(json.dumps({"jsonrpc": "2.0", "id": 1,
+                                     "method": "logsSubscribe",
+                                     "params": ["all", {"commitment": "confirmed"}]}))
+        connection.recv()  # subscription acknowledgement
+        for _ in range(max_messages):
+            message = json.loads(connection.recv())
+            value = ((message.get("params") or {}).get("result") or {}).get("value") or {}
+            candidates.extend(discover_from_creation_event({
+                "logs": value.get("logs", []), "signature": value.get("signature"),
+                "slot": (message.get("params") or {}).get("context", {}).get("slot"),
+            }, pool_program_ids))
+        connection.close()
+    except Exception:
+        try:
+            connection.close()
+        except Exception:
+            pass
+    return candidates
 
 
 def discover_from_dune(query_id: str, api_key: str) -> list[dict]:
@@ -168,15 +299,34 @@ def run_discovery(config: dict, env: dict) -> list[dict]:
     rpc_urls = list(dict.fromkeys(url for url in rpc_urls if url))
     all_cands: list[dict] = []
     src_cfg = config.get("phase1", {}).get("discovery", {}).get("sources", [])
+    pool_program_ids = {
+        name: {item.strip() for item in env.get(f"{name.upper()}_PROGRAM_IDS", "").split(",") if item.strip()}
+        for name in ("raydium", "orca", "meteora")
+    }
 
-    if "helius_webhook" in src_cfg:
+    if "helius_webhook" in src_cfg or "events" in src_cfg or "creation_events" in src_cfg:
         wf = env.get("HELIUS_WEBHOOK_FILE", "webhook_events.jsonl")
-        all_cands += discover_from_helius_webhook(wf)
+        all_cands += discover_from_helius_webhook(wf, pool_program_ids)
     if "deploy_events" in src_cfg:
         wf = env.get("HELIUS_WEBHOOK_FILE", "webhook_events.jsonl")
         all_cands += discover_from_deploy_events(wf)
+    if "logs_subscribe" in src_cfg:
+        ws_url = env.get("HELIUS_LOGS_WS_URL", "")
+        try:
+            max_messages = int(env.get("DISCOVERY_LOGS_MAX_MESSAGES", "100") or 100)
+            timeout = int(env.get("DISCOVERY_LOGS_TIMEOUT", "10") or 10)
+        except ValueError:
+            max_messages, timeout = 100, 10
+        all_cands += discover_from_logs_subscribe(ws_url, pool_program_ids,
+                                                  max_messages=max_messages, timeout=timeout)
     if "dune" in src_cfg:
         all_cands += discover_from_dune(env.get("DUNE_QUERY_ID", ""), env.get("DUNE_API_KEY", ""))
+    if "incidents" in src_cfg or "incident" in src_cfg:
+        from .source_intel import search_incidents
+        terms = [item.strip() for item in env.get("INCIDENT_DISCOVERY_TERMS", "").split(",") if item.strip()]
+        for term in terms:
+            incidents = search_incidents(term, config=config, env=env)
+            all_cands += discover_from_incidents(incidents, env)
     if "launchpad" in src_cfg and rpc_urls:
         launchpad_ids = [env.get("LAUNCHPAD_PROGRAM_ID", "")]
         launchpad_ids += [item.strip() for item in env.get("LAUNCHPAD_PROGRAM_IDS", "").split(",")]
