@@ -1,0 +1,33 @@
+﻿# pastas de saida da coleta (chaves/saidas)
+helius_key_findings/
+helius_findings/
+solana_id_findings/
+new_mint_findings/
+*_findings/
+
+# memoria/cursor da coleta
+solana_ids.txt
+new_mints.txt
+_cursor.json
+
+# scripts de coleta de credenciais (ferramenta local)
+hunt_*.py
+helius_*.py
+
+# env / chaves
+.env
+.env.*
+!.env.example
+
+# python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# misc
+*.db
+*.sqlite
