@@ -20,6 +20,20 @@
     "pausable": true,
     "loss_absorber": "earn_pool_depositors"
   },
+  "documented_vulnerabilities": [
+    {
+      "source": "postmortem",
+      "reference": "https://example.com/accretion-report",
+      "date": "2026-07",
+      "title": "stale LST price within epoch",
+      "severity_at_reporting": "info",
+      "severity_current": "critical",
+      "remediated": false,
+      "remediation_evidence": null,
+      "exploited_in_incident": true,
+      "incident_date": "2026-08"
+    }
+  ],
   "audit": [
     {"auditor": "Accretion", "date": "2026-07", "finding": "stale LST price within epoch", "severity": "info", "remediated": false}
   ],
