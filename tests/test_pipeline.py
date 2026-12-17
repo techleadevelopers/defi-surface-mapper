@@ -76,7 +76,7 @@ def test_finalize_finding_dry_run():
     cfg = {"phase2": {"severity": {"critical_pool_impact_pct": 50, "high_pool_impact_pct": 10}}}
     f = finalize_finding(rec, hs, ev, sim, caps, cfg)
     assert f.exploitable is False  # dry run has no pnl
-    assert f.severity == "info"  # placeholder citation cannot confirm history
+    assert f.severity == "critical"  # real Accretion citation confirms the historical exploit
 
 
 def test_discovery_dedupe_preserves_provenance():
@@ -149,13 +149,13 @@ def test_cross_program_path_is_explicit():
 def test_hylo_documented_exploit_golden():
     rec = load_case()
     docs = build_documented_vulnerabilities(rec)
-    placeholder = next(item for item in docs if item["evidence_status"] == "placeholder")
-    assert placeholder["confirmation"] == "unverified"
-    assert placeholder["status"] == "documented_unfixed"
+    exploited = next(item for item in docs if item["status"] == "documented_and_exploited")
+    assert exploited["reference"].startswith("https://github.com/accretion-xyz/")
+    assert exploited["matched_risk_surface"] == ["cache_window:epoch", "price_sources:2"]
     finding = finalize_finding(rec, [], [], SimulationResult(fork="dry_run"), None,
                                {"phase2": {"severity": {}}})
-    assert finding.severity == "info"
-    assert finding.documented_risk_score == 0
+    assert finding.severity == "critical"
+    assert finding.documented_risk_score >= 50
 
 
 def test_healthy_target_has_no_documented_false_positive():
@@ -371,3 +371,60 @@ def test_verify_calls_incident_provider_and_records_log(monkeypatch):
     verify_finding(record, [], {"SOLANA_RPC_URL": "https://rpc.invalid"})
     assert calls["count"] == 1
     assert record["incident_providers"][0]["status"] == "empty"
+
+
+def test_provider_ok_items_merge_into_documented_vulnerabilities():
+    record = {
+        "id": "protocol",
+        "risk_surface": {"cache_window": "epoch"},
+        "incident_providers": [{
+            "provider": "google_news", "status": "ok", "count": 1,
+            "items": [{"title": "stale price incident",
+                       "reference": "https://news.accretion.org/incident",
+                       "date": "2026-12", "verified_by": "primary"}],
+        }],
+    }
+    docs = build_documented_vulnerabilities(record)
+    assert len(docs) == 1
+    assert docs[0]["reference"] == "https://news.accretion.org/incident"
+    assert docs[0]["date"] == "2026-12"
+    assert docs[0]["evidence_basis"] == "direct"
+
+
+def test_verification_has_one_entry_per_documented_vulnerability():
+    record = {"documented_vulnerabilities": [{
+        "source": "audit", "reference": "https://audit.example.org/finding",
+        "date": "2026-01", "title": "stale epoch price", "remediated": True,
+    }], "risk_surface": {"cache_window": "epoch"}}
+    result = verify_finding(record, [], {})
+    assert sum(item.get("check") == "documented_vulnerability" for item in result) == 1
+    assert sum(item.get("check") == "contradiction" for item in result) == 0
+
+
+def test_onchain_observation_falls_back_to_rpc_pool(monkeypatch):
+    from defi_recon.phase2 import verification
+    calls = []
+
+    class Response:
+        def __init__(self, ok):
+            self.ok = ok
+
+        def raise_for_status(self):
+            if not self.ok:
+                raise RuntimeError("primary down")
+
+        def json(self):
+            return {"result": {"value": {"owner": "PROGRAM"}}}
+
+    def post(url, **kwargs):
+        calls.append(url)
+        return Response(url.endswith("/backup"))
+
+    monkeypatch.setattr(verification.requests, "post", post)
+    result = check_onchain_observation({"pools": [{"account": "POOL"}]}, {
+        "SOLANA_RPC_URL": "https://primary",
+        "SOLANA_RPC_URL_1": "https://backup",
+    })
+    assert result["status"] == "inferred_from_case"
+    assert calls == ["https://primary", "https://backup"]
+    assert result["accounts"][0]["rpc"] == "https://backup"
