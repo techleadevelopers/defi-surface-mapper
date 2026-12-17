@@ -50,9 +50,10 @@ def route_to_queue(score: int, cfg: dict) -> str:
 def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
     out: list[ReconRecord] = []
     for rec in records:
-        score = score_risk(rec, cfg)
+        token_only = rec.get("architecture") == "token_only"
+        score = 0 if token_only else score_risk(rec, cfg)
         rec["risk_score"] = score
-        rec["queue"] = route_to_queue(score, cfg)
+        rec["queue"] = "inventory" if token_only else route_to_queue(score, cfg)
         out.append(ReconRecord(
             id=rec.get("id", "unknown"),
             discovered_at=rec.get("discovered_at", ""),
