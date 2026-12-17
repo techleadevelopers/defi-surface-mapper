@@ -28,6 +28,14 @@ class ProgramInfo:
     label: Optional[str] = None
     verified_source: bool = False
     repo_url: Optional[str] = None
+    source_status: Optional[str] = None
+    source_evidence: list[dict[str, Any]] = field(default_factory=list)
+    deployment_evidence: list[dict[str, Any]] = field(default_factory=list)
+    program_data: Optional[str] = None
+    upgrade_authority: Optional[str] = None
+    bytecode_hash: Optional[str] = None
+    source_available: Optional[bool] = None
+    verified_deployment: Optional[bool] = None
 
 
 @dataclass
@@ -35,6 +43,7 @@ class PoolInfo:
     account: str
     type: str = "unknown"
     lamports: int = 0
+    owner_program: Optional[str] = None
 
 
 @dataclass
@@ -44,6 +53,8 @@ class AuditFinding:
     finding: str
     severity: str
     remediated: bool = False
+    reference: Optional[str] = None
+    remediation_evidence: Optional[str] = None
 
 
 @dataclass
@@ -64,6 +75,13 @@ class RiskSurface:
     cooldown: Optional[bool] = None
     pausable: Optional[bool] = None
     loss_absorber: Optional[str] = None
+    duplicate_price_references: list[dict[str, Any]] = field(default_factory=list)
+    stale_pricing: Optional[bool] = None
+    share_accounting_consistent: Optional[bool] = None
+    collateral_valuation_consistent: Optional[bool] = None
+    liquidity_accounting_consistent: Optional[bool] = None
+    cross_program_dependencies: list[dict[str, Any]] = field(default_factory=list)
+    accounting_inconsistencies: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -80,6 +98,9 @@ class ReconRecord:
     public_incidents: list[PublicIncident] = field(default_factory=list)
     risk_score: int = 0
     queue: str = "inventory"
+    relationships: list[dict[str, Any]] = field(default_factory=list)
+    discovery_provenance: list[dict[str, Any]] = field(default_factory=list)
+    documented_vulnerabilities: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -108,6 +129,10 @@ class FindingRecord:
     remediation: str = ""
     references: list[str] = field(default_factory=list)
     generated_at: str = field(default_factory=now_iso)
+    verification: list[dict[str, Any]] = field(default_factory=list)
+    documented_vulnerabilities: list[dict[str, Any]] = field(default_factory=list)
+    documented_risk_score: int = 0
+    contradictions: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
