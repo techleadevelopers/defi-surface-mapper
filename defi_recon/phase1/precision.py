@@ -15,6 +15,19 @@ _NON_EVIDENCE_STATUS = {"", "none", "empty", "unavailable", "error", "failed",
 _MANUAL_SOURCES = {"manual_override", "manual", "protocol_map", "provenance"}
 
 
+def _canonical_origin(value: Any) -> str | None:
+    origin = str(value or "").strip().lower()
+    if not origin or origin == "hypothesis" or origin in {"structured_enrichment", "manual"}:
+        return "manual_override" if origin == "manual" else None
+    if origin.startswith("rpc"):
+        return "rpc"
+    if origin in {"github", "github_oficial", "github_official", "solscan", "idl", "idl_catalog", "metaplex",
+                  "otter_pda", "otter_verify_pda", "solscan_verification",
+                  "solscan_idl", "manual_override"}:
+        return origin
+    return None
+
+
 def _source_name(item: dict[str, Any]) -> str | None:
     value = (item.get("source") or item.get("provider") or item.get("method") or
              item.get("resolution") or item.get("name"))
@@ -155,17 +168,40 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
             program_items.extend(program.get("deployment_evidence") or [])
     program_items = [item for item in program_items if _usable_evidence(item)]
     direct_evidence = evidence_items + search_items + [item for item in program_items]
-    direct_sources = {_source_name(item) for item in direct_evidence if _source_name(item)}
+    direct_sources = {_canonical_origin(_source_name(item)) for item in direct_evidence
+                      if _canonical_origin(_source_name(item)) and
+                      _canonical_origin(_source_name(item)) != "manual_override"}
     onchain_confirmed = ((candidate.get("onchain_observation") or {}).get("status")
                          == "confirmed_onchain")
     resolution_source = str(candidate.get("resolution_source") or "").strip().lower()
     independent_resolution = bool(resolution_source and
                                    resolution_source not in (_MANUAL_SOURCES | {"none", ""}))
     if independent_resolution:
-        direct_sources.add(resolution_source)
+        canonical_resolution = _canonical_origin(resolution_source)
+        if canonical_resolution:
+            direct_sources.add(canonical_resolution)
+    if any(isinstance(item, dict) and item.get("official_candidate") is True
+           for item in search_items):
+        direct_sources.discard("github")
+        direct_sources.add("github_oficial")
+    manual_basis = resolution_source in _MANUAL_SOURCES
+    prior_origins = candidate.get("evidence_origins") or {}
+    if isinstance(prior_origins, dict):
+        prior_direct = prior_origins.get("direct") or []
+        if isinstance(prior_direct, list):
+            direct_sources.update(origin for origin in (_canonical_origin(value) for value in prior_direct)
+                                  if origin and origin != "manual_override")
+        prior_inferred = prior_origins.get("inferred") or []
+        if isinstance(prior_inferred, list) and "manual_override" in prior_inferred:
+            manual_basis = True
+    elif isinstance(prior_origins, list):
+        prior_canonical = {_canonical_origin(value) for value in prior_origins}
+        direct_sources.update(origin for origin in prior_canonical
+                              if origin and origin != "manual_override")
+        if "manual_override" in prior_canonical:
+            manual_basis = True
     structured_enrichment = bool(candidate.get("architecture") not in (None, "", "unknown") and
                                   (risk or programs))
-    manual_basis = resolution_source in _MANUAL_SOURCES
     evidence_quality = min(1.0, (0.3 if direct_sources else 0) +
                           min(0.35, 0.12 * len(documented)) +
                           (0.2 if search_items else 0) +
@@ -210,5 +246,4 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
             "gates": gates, "gates_passed": gates_passed, "confidence": confidence,
             "evidence_basis": evidence_basis,
             "evidence_origins": {"direct": sorted(direct_sources),
-                                 "inferred": sorted(set((["manual_override"] if manual_basis else []) +
-                                                          (["structured_enrichment"] if structured_enrichment else [])))}}
+                                 "inferred": ["manual_override"] if manual_basis else []}}

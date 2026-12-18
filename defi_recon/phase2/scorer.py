@@ -9,6 +9,82 @@ from .economic import assess_economic_impact
 from .state import transition_state
 
 
+_EVIDENCE_ORIGINS = {"github", "github_oficial", "github_official", "solscan", "idl", "idl_catalog", "metaplex",
+                     "otter_pda", "otter_verify_pda", "solscan_verification",
+                     "solscan_idl", "manual_override", "rpc"}
+_EVIDENCE_FAILURES = {"", "none", "empty", "unavailable", "error", "failed",
+                      "inconclusive", "github_token_missing", "github_search_inconclusive"}
+
+
+def _canonical_evidence_origin(value: Any) -> str | None:
+    origin = str(value or "").strip().lower()
+    if origin.startswith("rpc"):
+        return "rpc"
+    if origin in _EVIDENCE_ORIGINS:
+        return origin
+    return None
+
+
+def _record_evidence_provenance(record: dict[str, Any]) -> tuple[str | None, list[str]]:
+    """Return finding-level provenance; hypotheses are never evidence origins."""
+    origins: set[str] = set()
+    basis_payload = record.get("evidence_origins") or {}
+    if isinstance(basis_payload, dict):
+        direct_values = basis_payload.get("direct") or []
+        inferred_values = basis_payload.get("inferred") or []
+        direct_values = direct_values if isinstance(direct_values, list) else [direct_values]
+        inferred_values = inferred_values if isinstance(inferred_values, list) else [inferred_values]
+        values = direct_values + inferred_values
+    elif isinstance(basis_payload, list):
+        values = basis_payload
+    else:
+        values = []
+    for value in values:
+        origin = _canonical_evidence_origin(value)
+        if origin:
+            origins.add(origin)
+
+    resolution = _canonical_evidence_origin(record.get("resolution_source"))
+    if resolution:
+        origins.add(resolution)
+    if str(record.get("resolution_source") or "").lower() == "manual_override":
+        origins.add("manual_override")
+
+    for item in record.get("search_evidence") or []:
+        if not isinstance(item, dict):
+            continue
+        status = str(item.get("status") or "ok").strip().lower()
+        if status in _EVIDENCE_FAILURES:
+            continue
+        origin = _canonical_evidence_origin(item.get("source") or item.get("provider") or item.get("method"))
+        if origin and origin != "manual_override":
+            origins.add(origin)
+        if item.get("official_candidate") is True:
+            origins.discard("github")
+            origins.add("github_oficial")
+    for program in record.get("programs") or []:
+        if not isinstance(program, dict):
+            continue
+        for item in (program.get("source_evidence") or []) + (program.get("deployment_evidence") or []):
+            if not isinstance(item, dict):
+                continue
+            status = str(item.get("status") or item.get("evidence_status") or "ok").strip().lower()
+            if status in _EVIDENCE_FAILURES:
+                continue
+            origin = _canonical_evidence_origin(item.get("source") or item.get("provider") or item.get("method"))
+            if origin and origin != "manual_override":
+                origins.add(origin)
+
+    direct = origins - {"manual_override"}
+    inferred_marker = False
+    if isinstance(record.get("evidence_basis"), dict):
+        inferred_marker = bool(record["evidence_basis"].get("inferred"))
+    if record.get("risk_surface") or record.get("architecture") not in (None, "", "unknown"):
+        inferred_marker = True
+    basis = "direct" if direct else "inferred" if inferred_marker or "manual_override" in origins else None
+    return basis, sorted(origins)
+
+
 def score_documented_vulnerabilities(record: dict[str, Any], cfg: dict) -> tuple[int, list[dict[str, Any]]]:
     docs = build_documented_vulnerabilities(record)
     weights = cfg.get("phase2", {}).get("documented_vulnerabilities", {})
@@ -111,6 +187,7 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
                       "artificial_conditions": getattr(sim, "artificial_conditions", None),
                       "verification_complete": verification_complete}
     economic = assess_economic_impact(economic_input, record)
+    evidence_basis, evidence_origins = _record_evidence_provenance(record)
     if economic["state"] == "economic_impact_confirmed":
         verified_state = transition_state(
             "candidate", "verified_invariant",
@@ -158,4 +235,6 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
                                                          if reason.startswith("precision_gate:")],
                             "simulation_verified": simulation_verified,
                             "contradictions": bool(contradictions)},
+        evidence_basis=evidence_basis,
+        evidence_origins=evidence_origins,
     )
