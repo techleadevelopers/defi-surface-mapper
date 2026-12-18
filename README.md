@@ -744,6 +744,14 @@ necessidade de reavaliação. Essa inteligência melhora a qualidade e a
 proveniência da evidência, mas não cria observação no fork, validação
 independente ou impacto econômico confirmado.
 
+No `verify --from-recon --no-dry-run`, a seleção é determinística: tenta B
+quando a pesquisa está `complete` e o runner existe; se a pesquisa está
+`insufficient` ou não há runner, tenta A quando há um script de operador com
+`data_source=operator_script`; sem B/A usa C e mantém o finding como
+`candidate`. O finding registra `fallback_used` (`B`, `A` ou `C`) e a razão da
+seleção. Os templates sintéticos distribuídos pelo projeto nunca são tratados
+como scripts A.
+
 ### Pesquisa de protocolo e Modo B
 
 Use `override research add` para registrar IDL, source, invariante e exploit em

@@ -744,6 +744,11 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         economic_assessment=economic,
     )
     result.verification_level, result.verification_level_reason = verification_level_for_simulation(result)
+    if result.verification_level == "real_verification":
+        if getattr(result, "fallback_used", None) == "B":
+            result.verification_level_reason = "operator_research_complete"
+        elif getattr(result, "fallback_used", None) == "A":
+            result.verification_level_reason = "operator_script_observed"
     _stop_validator(proc)
     if job_dir:
         shutil.rmtree(job_dir, ignore_errors=True)

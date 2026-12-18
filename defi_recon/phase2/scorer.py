@@ -321,4 +321,5 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         fork_accounts_reason=record.get("fork_accounts_reason"),
         verification_level=verification_level,
         verification_level_reason=verification_level_reason,
+        fallback_used=getattr(sim, "fallback_used", None),
     )

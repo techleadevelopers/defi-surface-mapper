@@ -251,3 +251,118 @@ def test_fork_without_architecture_fails_closed_before_execution(monkeypatch):
     assert result.error == "operator_sequence_required"
     assert result.simulation_script is None
     assert result.validator_command == []
+
+
+def test_verification_fallback_b_prefers_complete_research(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "research").mkdir()
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts" / "kamino_lending_cdp.py"
+    script.write_text("# real operator runner\n", encoding="utf-8")
+    (tmp_path / "research" / "kamino_lending_cdp.json").write_text(
+        json.dumps({"status": "complete", "generated_script": str(script)}),
+        encoding="utf-8",
+    )
+    selected = cli._select_verification_fallback(
+        {"protocol": "kamino", "architecture": "lending_cdp"}
+    )
+    assert selected["_fallback_used"] == "B"
+    assert selected["data_source"] == "operator_script"
+    assert selected["reference_only"] is False
+
+
+def test_verification_fallback_insufficient_research_uses_a(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "research").mkdir()
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts" / "kamino_lending_cdp.py"
+    script.write_text("# operator sequence\n", encoding="utf-8")
+    (tmp_path / "research" / "kamino_lending_cdp.json").write_text(
+        json.dumps({"status": "insufficient"}), encoding="utf-8"
+    )
+    selected = cli._select_verification_fallback(
+        {"protocol": "kamino", "architecture": "lending_cdp"}
+    )
+    assert selected["_fallback_used"] == "A"
+    assert selected["_fallback_reason"] == "research_insufficient_fallback_operator_script"
+
+
+def test_verification_fallback_a_without_research(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "pumpfun_launchpad.py").write_text(
+        "# operator sequence\n", encoding="utf-8"
+    )
+    selected = cli._select_verification_fallback(
+        {"protocol": "pumpfun", "architecture": "launchpad"}
+    )
+    assert selected["_fallback_used"] == "A"
+
+
+def test_verification_fallback_c_without_research_or_operator_script(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    selected = cli._select_verification_fallback(
+        {"protocol": "marginfi", "architecture": "lending_cdp"}
+    )
+    assert selected["_fallback_used"] == "C"
+    assert selected["_fallback_reason"] == "real_protocol_sequence_required"
+
+
+def test_verification_fallback_c_finding_is_synthetic_candidate(tmp_path, monkeypatch):
+    from defi_recon.models import SimulationResult
+
+    monkeypatch.chdir(tmp_path)
+
+    def unavailable(*_args, **_kwargs):
+        return SimulationResult(fork="unavailable", status="unavailable",
+                                error="simulation_unavailable")
+
+    monkeypatch.setattr(cli, "run_simulation", unavailable)
+    _, finding = cli._verify_case(
+        {"id": "marginfi-c", "protocol": "marginfi", "architecture": "lending_cdp"},
+        {"phase2": {"severity": {}}}, {}, False,
+    )
+    assert finding.state == "candidate"
+    assert finding.fallback_used == "C"
+    assert finding.verification_level == "synthetic_simulation"
+    assert finding.verification_level_reason == "real_protocol_sequence_required"
+
+
+def test_complete_research_path_can_reach_real_verification(tmp_path, monkeypatch):
+    from defi_recon.models import SimulationResult
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "research").mkdir()
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts" / "pumpfun_launchpad.py"
+    script.write_text("# generated operator runner\n", encoding="utf-8")
+    (tmp_path / "research" / "pumpfun_launchpad.json").write_text(
+        json.dumps({"status": "complete", "generated_script": str(script)}),
+        encoding="utf-8",
+    )
+
+    def real_result(*_args, **_kwargs):
+        return SimulationResult(
+            fork="local", status="verified", reproduction=True,
+            invariant_violated=True, caps_bypassed=True,
+            data_source="operator_script", simulation_script=str(script),
+            artificial_conditions=False, pnl_usd=20.0, fees_costs_usd=2.0,
+            observed={"cap_exceeded": True, "invariant_violated": True},
+            evidence=[{"account": "POOL", "slot": 2,
+                       "before": {"cap": 1}, "after": {"cap": 2},
+                       "diff": {"cap": {"before": 1, "after": 2}},
+                       "criterion": "executor_state_diff"}],
+            independent_validation={"passed": True},
+            economic={"pnl_usd": 20.0, "fees_costs_usd": 2.0,
+                      "slippage_usd": 1.0, "capital_usd": 5.0},
+        )
+
+    monkeypatch.setattr(cli, "run_simulation", real_result)
+    _, finding = cli._verify_case(
+        {"id": "pumpfun-b", "protocol": "pumpfun", "architecture": "launchpad",
+         "fork_accounts": ["POOL"], "risk_surface": {"pool_reserves": ["POOL"]}},
+        {"phase2": {"severity": {}}}, {}, False,
+    )
+    assert finding.fallback_used == "B"
+    assert finding.verification_level == "real_verification"
+    assert finding.verification_level_reason == "operator_research_complete"

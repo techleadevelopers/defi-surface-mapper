@@ -198,6 +198,7 @@ class SimulationResult:
     economic_assessment: dict[str, Any] = field(default_factory=dict)
     verification_level: str = "recon_only"
     verification_level_reason: str = "not_verified"
+    fallback_used: Optional[str] = None
 
 
 @dataclass
@@ -258,6 +259,7 @@ class FindingRecord:
     fork_accounts_reason: Optional[str] = None
     verification_level: str = "recon_only"
     verification_level_reason: str = "not_verified"
+    fallback_used: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -268,8 +270,17 @@ def verification_level_for_simulation(simulation: Any) -> tuple[str, str]:
     status = getattr(simulation, "status", None)
     data_source = getattr(simulation, "data_source", None)
     error = getattr(simulation, "error", None)
-    if status == "dry_run" or status == "unavailable":
+    fallback_used = getattr(simulation, "fallback_used", None)
+    if status == "dry_run":
         return "recon_only", error or ("dry_run" if status == "dry_run" else "simulation_unavailable")
+    # C is deliberately a fail-closed synthetic path.  Keep that contract
+    # even when the executor is unavailable or the selected template returns
+    # no result; otherwise finalize_finding can silently downgrade C to the
+    # generic recon-only level.
+    if fallback_used == "C":
+        return "synthetic_simulation", "real_protocol_sequence_required"
+    if status == "unavailable":
+        return "recon_only", error or "simulation_unavailable"
     if data_source == "synthetic_fixture" or getattr(simulation, "reference_only", False):
         return "synthetic_simulation", error or "synthetic_fixture_not_promoted"
     if not getattr(simulation, "simulation_script", None):
@@ -292,6 +303,8 @@ def verification_level_for_simulation(simulation: Any) -> tuple[str, str]:
         and getattr(simulation, "artificial_conditions", None) is False
     )
     if real_verified:
+        if fallback_used == "B":
+            return "real_verification", "operator_research_complete"
         return "real_verification", "operator_script_observed"
     return "recon_only", error or "operator_script_not_verified"
 

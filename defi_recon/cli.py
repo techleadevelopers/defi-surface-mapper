@@ -910,8 +910,71 @@ def _write_github_manual_todo(records: list[Any], path: str = "github_manual.tod
               "run GitHub batch manually; veja github_manual.todo.jsonl")
 
 
+def _verification_slug(value: Any) -> str:
+    return re.sub(r"[^a-z0-9_]+", "_", str(value or "").strip().lower()).strip("_")
+
+
+def _looks_like_synthetic_script(path: Path) -> bool:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "data_source" in text and "synthetic_fixture" in text and "reference_only" in text
+
+
+def _select_verification_fallback(case: dict[str, Any]) -> dict[str, Any]:
+    """Select B (research), A (operator), or C (safe template) deterministically."""
+    selected = dict(case)
+    protocol = _verification_slug(case.get("protocol") or case.get("protocol_id"))
+    architecture = _verification_slug(case.get("architecture"))
+    if not protocol or not architecture:
+        selected["_fallback_used"] = "C"
+        return selected
+    stem = f"{protocol}_{architecture}"
+    root = Path.cwd()
+    research_path = root / "research" / f"{stem}.json"
+    research_status = None
+    generated_script = root / "scripts" / f"{stem}.py"
+    if research_path.is_file():
+        try:
+            research = json.loads(research_path.read_text(encoding="utf-8"))
+            research_status = research.get("status") if isinstance(research, dict) else None
+            candidate = research.get("generated_script") if isinstance(research, dict) else None
+            if isinstance(candidate, str) and candidate:
+                generated_script = Path(candidate)
+                if not generated_script.is_absolute():
+                    generated_script = root / generated_script
+        except (OSError, ValueError):
+            research_status = "invalid"
+    if research_status == "complete" and generated_script.is_file():
+        selected.update({"simulation_script": str(generated_script),
+                         "data_source": "operator_script", "reference_only": False,
+                         "_fallback_used": "B", "_fallback_reason": "operator_research_complete"})
+        return selected
+
+    operator_script = case.get("simulation_script")
+    if not isinstance(operator_script, str) or not Path(operator_script).is_file():
+        operator_script = root / "scripts" / f"{stem}.py"
+    operator_path = Path(operator_script) if isinstance(operator_script, (str, Path)) else None
+    explicit_operator = case.get("data_source") == "operator_script"
+    if (operator_path and operator_path.is_file() and
+            (explicit_operator or not _looks_like_synthetic_script(operator_path))):
+        selected.update({"simulation_script": str(operator_script),
+                         "data_source": "operator_script", "reference_only": False,
+                         "_fallback_used": "A",
+                         "_fallback_reason": (
+                             "research_insufficient_fallback_operator_script"
+                             if research_status == "insufficient" else "operator_script_observed")})
+        return selected
+
+    selected["_fallback_used"] = "C"
+    selected["_fallback_reason"] = "real_protocol_sequence_required"
+    return selected
+
+
 def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     sanitized_case, invalid_program_id = _sanitize_invalid_program_ids(case)
+    sanitized_case = _select_verification_fallback(sanitized_case)
     rec = _normalize_case(sanitized_case)
     if invalid_program_id:
         rec["resolution"] = "unresolved"
@@ -929,6 +992,14 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     hs = generate_hypotheses(rec)
     ev = analyze_static(rec, hs)
     sim = run_simulation(rec, cfg, env, dry_run=dry_run)
+    sim.fallback_used = rec.get("_fallback_used")
+    if sim.fallback_used == "C" and not dry_run:
+        sim.verification_level = "synthetic_simulation"
+        sim.verification_level_reason = "real_protocol_sequence_required"
+    elif sim.fallback_used == "A" and sim.verification_level != "real_verification":
+        sim.verification_level_reason = rec.get("_fallback_reason") or "operator_script_not_verified"
+    elif sim.fallback_used == "B" and sim.verification_level != "real_verification":
+        sim.verification_level_reason = rec.get("_fallback_reason") or "operator_research_complete"
     # Verifiability must include the result of this actual local execution;
     # an earlier recon-time score cannot be reused for that gate.
     rec["simulation"] = dict(sim.__dict__)
