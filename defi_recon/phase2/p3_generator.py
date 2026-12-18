@@ -225,6 +225,11 @@ def _provider_responses(body: dict[str, Any], env: dict[str, str],
             break
         if provider not in {"gemini", "groq", "openrouter", "mistral", "sambanova", "github_models"}:
             continue
+        # Optional providers are not failures when their key is absent.  Skip
+        # them so diagnostics identify the real exhausted provider rather than
+        # ending with a misleading ``provider_key_missing`` error.
+        if _provider_config(provider, env) is None:
+            continue
         response = _call_provider(provider, body, env)
         yield provider, response
 
