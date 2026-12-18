@@ -28,6 +28,7 @@ from .phase1.risk_surface import extract_risk_surface
 from .phase1.graph import build_dependency_graph
 from .phase1.temporal import snapshot, diff_snapshots, state_freshness
 from .phase1.queue import apply_queue
+from .phase1.precision import score_precision
 from .phase2.hypothesis import generate_hypotheses
 from .phase2.static_analysis import analyze_static
 from .phase2.fork_sim import run_simulation
@@ -414,6 +415,10 @@ def _write_github_manual_todo(records: list[Any], path: str = "github_manual.tod
 
 def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     rec = _normalize_case(case)
+    # Recon files may have been scored before manual enrichment. Re-score the
+    # complete current record so stale failed gates cannot survive an override;
+    # the scorer itself remains fail-closed and deterministic.
+    rec.update(score_precision(rec, cfg))
     rec["evidence_sources"] = rec.get("evidence_sources") or [
         {"name": f"rpc_{i}", "url": env.get(f"SOLANA_RPC_URL_{i}", ""), "read_only": True}
         for i in range(1, 8) if env.get(f"SOLANA_RPC_URL_{i}", "")

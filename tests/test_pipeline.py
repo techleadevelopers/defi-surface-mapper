@@ -507,6 +507,9 @@ def test_precision_strong_evidence_can_reach_high_confidence():
     result = score_precision({"architecture": "amm", "resolution": "resolved",
         "programs": [{"program_id": "PROGRAM"}], "mints": [{"mint": "MINT"}],
         "fork_accounts": ["PROGRAM", "POOL"], "evidence": [{"source": "rpc"}],
+        "hypothesis_invariant": "liquidity_accounting_consistent == True",
+        "reproduction_method": "local fork",
+        "refutation_criterion": "invariant holds",
         "search_evidence": [{"source": "idl_catalog"}], "risk_surface": {
             "price_sources": ["live", "cached"], "cache_window": "epoch",
             "caps_per_tx": False}}, {"verify_threshold": 30})

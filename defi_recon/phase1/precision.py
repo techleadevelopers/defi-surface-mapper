@@ -10,6 +10,67 @@ DEFAULT_PRECISION = {
     "gates": {"evidence_quality_min": 0.5, "verifiability_min": 0.4},
 }
 
+_NON_EVIDENCE_STATUS = {"", "none", "empty", "unavailable", "error", "failed",
+                        "inconclusive", "github_token_missing", "github_search_inconclusive"}
+_MANUAL_SOURCES = {"manual_override", "manual", "protocol_map", "provenance"}
+
+
+def _source_name(item: dict[str, Any]) -> str | None:
+    value = (item.get("source") or item.get("provider") or item.get("method") or
+             item.get("resolution") or item.get("name"))
+    return str(value).strip().lower() if value not in (None, "") else None
+
+
+def _usable_evidence(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    status = str(item.get("status") or item.get("evidence_status") or "ok").strip().lower()
+    source = _source_name(item)
+    return status not in _NON_EVIDENCE_STATUS and bool(source) and source != "hypothesis"
+
+
+def _structured_hypothesis(candidate: dict[str, Any], risk: dict[str, Any]) -> dict[str, Any]:
+    """Read explicit structured hypothesis fields without inventing proof."""
+    sources = [candidate.get("hypothesis"), risk, candidate]
+
+    def value(*keys: str) -> Any:
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            for key in keys:
+                current = source.get(key)
+                if isinstance(current, str) and current.strip():
+                    return current.strip()
+        return None
+
+    invariant = value("hypothesis_invariant", "invariant")
+    reproduction = value("reproduction_method")
+    refutation = value("refutation_criterion", "refutation")
+    return {"invariant": invariant, "reproduction": reproduction, "refutation": refutation}
+
+
+def _applicable_invariant(candidate: dict[str, Any], risk: dict[str, Any]) -> bool:
+    architecture = str(candidate.get("architecture") or "").lower()
+    if architecture in {"lending_cdp", "cdp_stable_lst"}:
+        return any(key in risk for key in {
+            "caps_per_tx", "cooldown", "oracle", "oracle_risk", "collateral_valuation_consistent",
+            "share_accounting_consistent", "rate_derivation", "price_sources", "cache_window",
+        })
+    if architecture == "amm":
+        return bool(risk)
+    if architecture in {"stake_pool", "lst"}:
+        return str(risk.get("cache_window") or "").lower() in {"epoch", "live"}
+    if architecture == "bridge":
+        return any(key in risk for key in {
+            "attestation_consistent", "bridge_state_consistent", "cross_program_dependencies",
+        })
+    if architecture == "launchpad":
+        return any(key in risk for key in {
+            "liquidity_accounting_consistent", "launch_state_consistent", "pool_reserves",
+            "reserves", "pool", "pool_accounts",
+        })
+    return False
+
 
 def _config(env: dict[str, Any] | None) -> dict[str, Any]:
     value = env or {}
@@ -67,22 +128,65 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
     accounting_risk = min(1.0, 0.4 * sum(risk.get(key) is False for key in (
         "share_accounting_consistent", "collateral_valuation_consistent",
         "liquidity_accounting_consistent")) + (0.3 if risk.get("rate_derivation") else 0))
-    verifiability = min(1.0, (0.35 if programs else 0) + (0.15 if mints else 0) +
-                        (0.25 if candidate.get("resolution") == "resolved" else 0) +
-                        (0.25 if candidate.get("fork_accounts") else 0))
-    direct_evidence = [item for item in evidence if isinstance(item, dict)
-                       and item.get("source") not in (None, "hypothesis")]
+    structured = _structured_hypothesis(candidate, risk)
+    explicit_hypothesis = all(structured.values())
+    simulation = candidate.get("simulation") or candidate.get("simulation_result") or {}
+    if not isinstance(simulation, dict):
+        simulation = {}
+    local_simulation = (simulation.get("status") == "verified" and
+                        simulation.get("fork") in {"local", "surfpool"})
+    verifiability = min(1.0, (0.20 if programs else 0) + (0.10 if mints else 0) +
+                        (0.10 if candidate.get("resolution") == "resolved" else 0) +
+                        (0.10 if candidate.get("fork_accounts") else 0) +
+                        (0.20 if _applicable_invariant(candidate, risk) else 0) +
+                        (0.20 if explicit_hypothesis else 0) +
+                        (0.30 if local_simulation else 0))
+    # Identity/enrichment/fork inputs are prerequisites, not a reproduction.
+    # Without either an explicit method+refutation pair or an executed local
+    # simulation, the verification gate remains below its default minimum.
+    if not (structured["reproduction"] and structured["refutation"]) and not local_simulation:
+        verifiability = min(verifiability, 0.35)
+    evidence_items = [item for item in evidence if _usable_evidence(item)]
+    search_items = [item for item in (candidate.get("search_evidence") or []) if _usable_evidence(item)]
+    program_items = []
+    for program in programs:
+        if isinstance(program, dict):
+            program_items.extend(program.get("source_evidence") or [])
+            program_items.extend(program.get("deployment_evidence") or [])
+    program_items = [item for item in program_items if _usable_evidence(item)]
+    direct_evidence = evidence_items + search_items + [item for item in program_items]
+    direct_sources = {_source_name(item) for item in direct_evidence if _source_name(item)}
     onchain_confirmed = ((candidate.get("onchain_observation") or {}).get("status")
                          == "confirmed_onchain")
-    evidence_quality = min(1.0, (0.3 if direct_evidence else 0) +
+    resolution_source = str(candidate.get("resolution_source") or "").strip().lower()
+    independent_resolution = bool(resolution_source and
+                                   resolution_source not in (_MANUAL_SOURCES | {"none", ""}))
+    if independent_resolution:
+        direct_sources.add(resolution_source)
+    structured_enrichment = bool(candidate.get("architecture") not in (None, "", "unknown") and
+                                  (risk or programs))
+    manual_basis = resolution_source in _MANUAL_SOURCES
+    evidence_quality = min(1.0, (0.3 if direct_sources else 0) +
                           min(0.35, 0.12 * len(documented)) +
-                          (0.2 if candidate.get("search_evidence") else 0) +
+                          (0.2 if search_items else 0) +
+                          (0.15 if independent_resolution else 0) +
+                          (0.15 if program_items else 0) +
+                          (0.10 if structured_enrichment else 0) +
+                          (0.05 if manual_basis else 0) +
                           (0.2 if onchain_confirmed else 0))
+
+    evidence_basis = {
+        "direct": sorted(direct_sources),
+        "inferred": sorted(set((["structured_enrichment"] if structured_enrichment else []) +
+                                (["manual_override"] if manual_basis else []))),
+    }
 
     breakdown = {"exposure": round(exposure, 3), "attack_surface": round(attack_surface, 3),
                  "oracle_risk": round(oracle_risk, 3), "state_freshness": round(state_freshness, 3),
                  "accounting_risk": round(accounting_risk, 3), "verifiability": round(verifiability, 3),
-                 "evidence_quality": round(evidence_quality, 3)}
+                 "evidence_quality": round(evidence_quality, 3),
+                 "explicit_hypothesis": 1.0 if explicit_hypothesis else 0.0,
+                 "local_simulation": 1.0 if local_simulation else 0.0}
     score = round(100 * (0.18 * exposure + 0.18 * attack_surface + 0.16 * oracle_risk +
                          0.12 * state_freshness + 0.14 * accounting_risk +
                          0.12 * verifiability + 0.10 * evidence_quality))
@@ -103,4 +207,8 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
     else:
         confidence = "low"
     return {"precision_score": max(0, min(100, score)), "precision_breakdown": breakdown,
-            "gates": gates, "gates_passed": gates_passed, "confidence": confidence}
+            "gates": gates, "gates_passed": gates_passed, "confidence": confidence,
+            "evidence_basis": evidence_basis,
+            "evidence_origins": {"direct": sorted(direct_sources),
+                                 "inferred": sorted(set((["manual_override"] if manual_basis else []) +
+                                                          (["structured_enrichment"] if structured_enrichment else [])))}}

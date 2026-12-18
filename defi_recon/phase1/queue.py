@@ -108,6 +108,8 @@ def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
             precision_score=rec.get("precision_score", 0),
             precision_breakdown=rec.get("precision_breakdown", {}),
             precision_gates=rec.get("gates", rec.get("precision_gates", [])),
+            evidence_basis=rec.get("evidence_basis", {}),
+            evidence_origins=rec.get("evidence_origins", {}),
             gates_passed=bool(rec.get("gates_passed", False)),
             confidence=rec.get("confidence", "low"),
             dependency_graph=rec.get("dependency_graph", {}),
