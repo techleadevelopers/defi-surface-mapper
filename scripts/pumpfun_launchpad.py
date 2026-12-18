@@ -1,8 +1,8 @@
-"""Deterministic local reference sequence for the pumpfun launchpad flow.
+"""Synthetic placeholder for a pumpfun launchpad sequence.
 
-This is a validation fixture for the local fork contract, not an exploit and not
-an on-chain verification. It consumes only the accounts supplied by the recon
-record and writes the declared result file. No RPC or transaction is performed.
+The real protocol sequence requires research from the Pump.fun IDL/Anchor.toml
+and source. This file deliberately does not invent instructions, invariants, or
+economics. It is retained only to exercise the fail-closed executor contract.
 """
 from __future__ import annotations
 
@@ -28,26 +28,16 @@ def main() -> int:
             "artificial_conditions": None,
         }
     else:
-        # Fixed values make this reference sequence deterministic. They are
-        # synthetic flow-validation values, not measured protocol economics.
         result = {
-            "status": "verified",
+            "status": "inconclusive",
             "reference_only": True,
-            "sequence": "deterministic_launch_pool_accounting_reference",
+            "error": "real_protocol_sequence_required",
+            "message": "sequência real de pumpfun requer pesquisa; o operador fornece o script",
             "accounts_used": accounts,
-            "reproduction": True,
-            "invariant_violated": True,
-            "caps_bypassed": True,
-            "pnl_usd": 12.0,
-            "fees_costs_usd": 2.0,
-            "net_usd": 10.0,
-            "artificial_conditions": False,
-            "economic_validation": {
-                "units_valid": True,
-                "slippage_valid": True,
-                "costs_valid": True,
-                "state_match": True,
-            },
+            "reproduction": False,
+            "invariant_violated": False,
+            "artificial_conditions": None,
+            "data_source": "synthetic_fixture",
         }
     result_path = Path(os.environ.get("DEFI_RECON_SIMULATION_RESULT_PATH", "simulation_result.json"))
     result_path.parent.mkdir(parents=True, exist_ok=True)

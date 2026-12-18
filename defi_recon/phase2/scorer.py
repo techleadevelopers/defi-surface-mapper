@@ -189,6 +189,15 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
             not isinstance(independent_validation, dict) or
             independent_validation.get("passed") is not True):
         blocking_reasons.append("independent_validation_missing")
+    # A script's declared booleans are not an observation.  Operator-provided
+    # protocol sequences may promote only after the executor returns both a
+    # state observation and traceable evidence, plus independent validation.
+    # Synthetic fixtures remain non-promotable in economic.py regardless.
+    if getattr(sim, "data_source", None):
+        if not isinstance(observed, dict) or not observed:
+            blocking_reasons.append("observed_state_missing")
+        if not isinstance(getattr(sim, "evidence", None), list) or not sim.evidence:
+            blocking_reasons.append("simulation_evidence_missing")
     precision_gates = record.get("gates") or record.get("precision_gates") or []
     failed_precision_names = {
         gate.get("name") for gate in precision_gates
