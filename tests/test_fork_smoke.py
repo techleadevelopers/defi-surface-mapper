@@ -281,19 +281,25 @@ def test_kamino_marginfi_lending_template_is_inconclusive_fail_closed(tmp_path, 
         result = json.loads((tmp_path / "simulation_result.json").read_text(encoding="utf-8"))
         assert result == {
             "status": "inconclusive",
+            "error": "real_protocol_sequence_required",
+            "reference_only": True,
+            "data_source": "synthetic_fixture",
             "reproduction": False,
             "invariant_violated": False,
             "artificial_conditions": None,
+            "caps_bypassed": None,
             "pnl_usd": None,
             "fees_costs_usd": None,
-            "error": "real_protocol_sequence_required",
+            "net_usd": None,
+            "message": "sequência real de lending_cdp requer pesquisa; o operador fornece o script",
         }
         simulation = fork_sim.SimulationResult(
             status=result["status"], error=result["error"],
-            data_source="synthetic_fixture", reference_only=True,
+            data_source=result["data_source"], reference_only=result["reference_only"],
             reproduction=result["reproduction"],
             invariant_violated=result["invariant_violated"],
             artificial_conditions=result["artificial_conditions"],
+            caps_bypassed=result["caps_bypassed"], net_usd=result["net_usd"],
         )
         case = {"id": protocol, "protocol": protocol, "architecture": "lending_cdp"}
         finding = finalize_finding(case, generate_hypotheses(case), [], simulation, None,
