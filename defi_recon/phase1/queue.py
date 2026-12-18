@@ -72,8 +72,13 @@ def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
         rec["scheduler_cost"] = scheduling["cost_estimate"]
         rec["scheduler_reason"] = scheduling["reason"]
         precision_enabled = "precision" in cfg.get("phase1", {}) or "precision" in rec
-        rec["queue"] = "inventory" if token_only or low_confidence else route_to_queue(
-            score, cfg, precision if precision_enabled else None)
+        # A manual override is an explicit operator decision to enter verify.
+        # Preserve it after enrichment/scoring; otherwise the normal router
+        # can silently turn the override back into research/inventory.
+        forced_queue = rec.get("_manual_override_queue")
+        rec["queue"] = forced_queue if forced_queue == "verify" else (
+            "inventory" if token_only or low_confidence else route_to_queue(
+                score, cfg, precision if precision_enabled else None))
         out.append(ReconRecord(
             id=rec.get("id", "unknown"),
             discovered_at=rec.get("discovered_at", ""),

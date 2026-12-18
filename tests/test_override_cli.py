@@ -152,7 +152,8 @@ def test_override_architecture_and_program_ids_reach_recon_and_reference_script(
     monkeypatch.setattr(fork_sim.subprocess, "run", execute)
     result = fork_sim.run_simulation({**record, "simulation_result_path": str(result_path)}, {},
                                      {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
-    assert result.status == "verified"
+    assert result.status == "inconclusive"
+    assert result.error == "real_protocol_sequence_required"
     assert result.simulation_script and result.simulation_script.endswith("pumpfun_launchpad.py")
     assert result.simulation_script_sha256
     assert result.simulation_script_version == "1.0.0"

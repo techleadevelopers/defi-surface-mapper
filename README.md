@@ -365,6 +365,23 @@ implementada pelo operador:
 | `bridge` | replay local de attestation/estado da bridge |
 | `launchpad` | replay local de pool/estado/liquidez |
 
+Os templates e `scripts/pumpfun_launchpad.py` são fixtures sintéticas: não
+descrevem a sequência real do protocolo e nunca promovem
+`economic_impact_confirmed`. Para executar uma sequência real, o operador deve
+pesquisar o IDL/`Anchor.toml`/source do protocolo e fornecer
+`scripts/<protocol>_<architecture>.py` (ou `simulation_script` no caso). O
+script deve executar as instruções reais contra o fork e gravar o resultado em
+`DEFI_RECON_SIMULATION_RESULT_PATH`, incluindo `observed` (estado observado),
+`evidence` (traços/contas que sustentam a observação),
+`independent_validation: {"passed": true}`, `reproduction: true`,
+`invariant_violated: true` e os valores econômicos medidos (`pnl_usd` e
+`fees_costs_usd`). O executor valida o schema, compara `declared` com
+`observed` e o finding só promove com observação, evidência, validação
+independente e todos os demais gates aprovados.
+
+Para Pump.fun, a sequência real ainda requer pesquisa; o operador deve fornecer
+o script específico. O placeholder local retorna `inconclusive` deliberadamente.
+
 ### Critério e leitura do finding
 
 `simulation_verified` só é verdadeiro quando o resultado tem `status: verified`,

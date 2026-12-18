@@ -522,6 +522,10 @@ def _apply_manual_overrides(candidates: list[dict], path: str | None, quiet: boo
         candidate["resolution"] = "resolved"
         candidate["resolution_source"] = "manual_override"
         candidate["queue"] = "verify"
+        # Carry the operator's routing decision through recon's later scoring
+        # pass.  The marker is internal and is not serialized; the resulting
+        # ReconRecord.queue is the durable contract between recon and verify.
+        candidate["_manual_override_queue"] = "verify"
         candidate.pop("resolution_reason", None)
         if not quiet:
             print(f"[manual_override] {candidate.get('id') or candidate.get('protocol')} -> resolved")
@@ -752,6 +756,7 @@ def cmd_recon(args, cfg, env):
             # storing an architecture-only template here would hide a more
             # specific scripts/<protocol>_<architecture>.py reference.
             "simulation_script": c.get("simulation_script"),
+            "_manual_override_queue": c.get("_manual_override_queue"),
         }
         if not runtime_rpc and not (is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved"):
             rec = attach_source_intel(rec, source_env, cfg)

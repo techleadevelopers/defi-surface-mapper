@@ -216,12 +216,11 @@ def test_protocol_reference_sequence_verifies_and_advances_economic_state(tmp_pa
         case, {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator", "FORK_URL": "mainnet-beta"},
         dry_run=False,
     )
-    assert simulation.status == "verified", simulation
-    assert simulation.reproduction is True
-    assert simulation.invariant_violated is True
-    assert simulation.net_usd == 10.0
-    assert simulation.artificial_conditions is False
-    assert simulation.caps_bypassed is True
+    assert simulation.status == "inconclusive", simulation
+    assert simulation.reproduction is False
+    assert simulation.invariant_violated is False
+    assert simulation.net_usd is None
+    assert simulation.error == "real_protocol_sequence_required"
     assert simulation.command
     assert simulation.script_hash == simulation.simulation_script_sha256
     assert simulation.script_version == "1.0.0"
@@ -235,18 +234,38 @@ def test_protocol_reference_sequence_verifies_and_advances_economic_state(tmp_pa
     from defi_recon.phase2.cap_check import check_caps
     finding = finalize_finding(case, hypotheses, [], simulation, check_caps(case, simulation),
                                {"phase2": {"severity": {}}})
-    assert finding.verification_gates["simulation_verified"] is True
+    assert finding.verification_gates["simulation_verified"] is False
     assert finding.state == "candidate"
     assert finding.data_source == "synthetic_fixture"
-    assert "caps_not_proven_bypassed" in finding.verification_gates["blocking_reasons"]
-    assert finding.economic_impact["net_usd"] == 10.0
+    assert "simulation_not_verified" in finding.verification_gates["blocking_reasons"]
+    assert finding.economic_impact["net_usd"] is None
     assert finding.simulation.command == simulation.command
     assert finding.simulation.script_hash == simulation.script_hash
     assert finding.simulation.script_version == simulation.script_version
-    assert finding.simulation.artificial_conditions is False
+    assert finding.simulation.artificial_conditions is None
     assert simulation.reference_only is True
     assert finding.reference_only is True
     assert finding.economic_impact["reference_only"] is True
+
+
+def test_operator_sequence_requires_observed_evidence_and_validation():
+    from defi_recon.phase2 import fork_sim
+    from defi_recon.phase2.cap_check import check_caps
+
+    simulation = fork_sim.SimulationResult(
+        fork="local", status="verified", reproduction=True,
+        invariant_violated=True, artificial_conditions=False,
+        data_source="operator_script", caps_bypassed=True,
+        pnl_usd=12.0, fees_costs_usd=2.0,
+        independent_validation={"passed": True},
+    )
+    case = {"id": "operator-missing-observation", "architecture": "launchpad",
+            "risk_surface": {"pool_reserves": ["POOL"]}}
+    finding = finalize_finding(case, generate_hypotheses(case), [], simulation,
+                               check_caps(case, simulation), {"phase2": {"severity": {}}})
+    assert finding.state == "candidate"
+    assert "observed_state_missing" in finding.verification_gates["blocking_reasons"]
+    assert "simulation_evidence_missing" in finding.verification_gates["blocking_reasons"]
 
 
 def test_declared_caps_without_observable_evidence_do_not_promote():
