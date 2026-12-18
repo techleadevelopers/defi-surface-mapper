@@ -35,7 +35,8 @@ from .phase1.precision import score_precision
 from .phase2.hypothesis import generate_hypotheses
 from .phase2.autonomous_sequence import build_sequence_plan
 from .phase2.static_analysis import analyze_static
-from .phase2.fork_sim import run_simulation
+from .phase2.fork_sim import run_simulation, _fork_rpc_url
+from .phase2.hylo_runtime import attach_hylo_runtime, runtime_preflight
 from .phase2.cap_check import check_caps
 from .phase2.scorer import finalize_finding
 from .phase2.verification import verify_finding
@@ -411,6 +412,7 @@ def load_env() -> dict:
         "SOLANA_RPC_URL", "HELIUS_API_KEY", "DUNE_API_KEY", "DUNE_QUERY_ID", "BITQUERY_API_KEY",
         "GITHUB_TOKEN", "GITHUB_REPO", "GITHUB_REQUESTS_PER_MINUTE",
         "SOLANA_TEST_VALIDATOR_BIN", "FORK_URL", "FORK_CLONE_ACCOUNTS", "FORK_SCRIPT_TIMEOUT_S",
+        "FORK_RPC_URL", "HYLO_ACCOUNTS_JSON", "HYLO_LIQUIDITY_COMMAND", "HYLO_FORK_RESET_COMMAND",
         "FORK_SCRIPT_MEMORY_MB", "LAUNCHPAD_PROGRAM_ID",
         "HELIUS_WEBHOOK_FILE", "LAUNCHPAD_PROGRAM_IDS", "INCIDENT_CACHE_TTL",
         "HELIUS_LOGS_WS_URL", "DISCOVERY_LOGS_MAX_MESSAGES", "DISCOVERY_LOGS_TIMEOUT",
@@ -1040,6 +1042,10 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     hs = generate_hypotheses(rec)
     rec["autonomous_sequence_plan"] = build_sequence_plan(rec, hs).to_dict()
     ev = analyze_static(rec, hs)
+    if str(rec.get("protocol") or "").lower() == "hylo" and not dry_run:
+        fork_rpc = _fork_rpc_url(cfg, env)
+        rec = attach_hylo_runtime(rec, env, fork_rpc)
+        rec["hylo_runtime_preflight"] = runtime_preflight(rec, env, fork_rpc)
     sim = run_simulation(rec, cfg, env, dry_run=dry_run)
     sim.fallback_used = rec.get("_fallback_used")
     if (sim.fallback_used == "B" and not dry_run and

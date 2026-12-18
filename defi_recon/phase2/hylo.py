@@ -505,6 +505,11 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
                   env: dict[str, str] | None = None, **_: Any) -> dict[str, Any]:
     if not rpc_url:
         return {"status": "inconclusive", "error": "local_rpc_missing"}
+    if case.get("_hylo_runtime_error"):
+        return {"status": "inconclusive", "error": case["_hylo_runtime_error"]}
+    if case.get("hylo_runtime_preflight"):
+        return {"status": "inconclusive", "error": "hylo_runtime_prerequisites_missing",
+                "blocking": list(case["hylo_runtime_preflight"])}
     spec = case.get("hylo_state") if isinstance(case.get("hylo_state"), dict) else case
     idl_binding = case.get("idl_compatibility")
     if not isinstance(idl_binding, dict):
