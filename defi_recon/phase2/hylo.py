@@ -21,6 +21,7 @@ from .kamino import (ASSOCIATED_TOKEN_PROGRAM_ID, SYSTEM_PROGRAM_ID, TOKEN_PROGR
                      _b58decode, _b58encode, _find_program_address,
                      get_associated_token_address)
 from .autonomous_sequence import register_adapter
+from .p3_generator import generate_executable_p3, parse_executable_p3, _concrete_pubkey
 
 
 HYLO_PROGRAM_ID = "HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn"
@@ -82,6 +83,10 @@ def derive_idl_pda(account: dict[str, Any], program_id: str, args: dict[str, Any
     pda = account.get("pda") if isinstance(account, dict) else None
     seeds = pda.get("seeds") if isinstance(pda, dict) else None
     if not isinstance(seeds, list):
+        return None
+    try:
+        return _find_program_address([_seed_bytes(seed, args) for seed in seeds], program_id)
+    except (ValueError, TypeError):
         return None
 
 
@@ -148,8 +153,9 @@ def build_hylo_anchor_instructions(idl: dict[str, Any], sequence: list[dict[str,
         accounts = []
         for account in step.get("accounts") or []:
             role = account.get("name") if isinstance(account, dict) else account
-            address = account_bindings.get(role) if isinstance(role, str) else None
-            if not address:
+            address = ((account.get("address") if isinstance(account, dict) else None)
+                       or (account_bindings.get(role) if isinstance(role, str) else None))
+            if not _concrete_pubkey(address):
                 raise ValueError("researched_account_missing")
             accounts.append({"name": role, "address": address,
                              "isSigner": bool(account.get("isSigner")) if isinstance(account, dict) else False,
@@ -157,10 +163,68 @@ def build_hylo_anchor_instructions(idl: dict[str, Any], sequence: list[dict[str,
         output.append({"program_id": idl.get("address"), "instruction": name,
                        "data": encoded, "accounts": accounts})
     return output
-    try:
-        return _find_program_address([_seed_bytes(seed, args) for seed in seeds], program_id)
-    except (ValueError, TypeError):
-        return None
+
+
+def validate_executable_p3(case: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """Accept only a fully materialized P3 manifest.
+
+    A narrative incident or a list containing only instruction names is not
+    executable research.  JSON manifests must carry an exact ordered
+    ``sequence`` and matching ``instructions`` entries with concrete args and
+    account addresses/PDA material, plus an injected decoder marker.  The
+    decoder itself remains code supplied by the protocol adapter; this
+    function only prevents a descriptive claim from reaching the signer.
+    """
+    manifest = case.get("p3_research")
+    if manifest is None:
+        manifest = case.get("p3_executable")
+    if manifest is None:
+        legacy = case.get("p3_sequence")
+        return (legacy, None) if isinstance(legacy, list) and legacy else (None, "p3_sequence_missing")
+    if not isinstance(manifest, dict):
+        return None, "p3_research_invalid"
+    instructions = manifest.get("instructions")
+    sequence = manifest.get("sequence")
+    if not isinstance(instructions, list) or not instructions:
+        return None, "p3_research_descriptive"
+    if not isinstance(sequence, list) or not sequence:
+        return None, "p3_research_descriptive"
+    by_name: dict[str, dict[str, Any]] = {}
+    for item in instructions:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            return None, "p3_instruction_invalid"
+        if not isinstance(item.get("args"), dict) or not isinstance(item.get("accounts"), list):
+            return None, "p3_instruction_not_materialized"
+        if not item["accounts"] or any(
+            not isinstance(account, dict) or not isinstance(account.get("name"), str)
+            or not (isinstance(account.get("address"), str) or isinstance(account.get("pda"), dict))
+            for account in item["accounts"]
+        ):
+            return None, "p3_accounts_not_concrete"
+        by_name[item["name"]] = item
+    result: list[dict[str, Any]] = []
+    for step in sequence:
+        name = step.get("instruction") if isinstance(step, dict) else step
+        if not isinstance(name, str) or name not in by_name:
+            return None, "p3_sequence_instruction_missing"
+        materialized = dict(by_name[name])
+        # The ordered sequence may override args/accounts only when it keeps
+        # them concrete; this makes the exact replay auditable.
+        if isinstance(step, dict):
+            materialized.update({key: step[key] for key in ("args", "accounts") if key in step})
+        if not isinstance(materialized.get("args"), dict) or not isinstance(materialized.get("accounts"), list):
+            return None, "p3_instruction_not_materialized"
+        if any(not isinstance(account, dict) or
+               not _concrete_pubkey(account.get("address"))
+               for account in materialized["accounts"]):
+            return None, "p3_account_not_concrete"
+        result.append({"instruction": name, "args": materialized["args"],
+                       "accounts": materialized["accounts"]})
+    if not callable(case.get("hylo_decoder")):
+        return None, "p3_decoder_missing"
+    if not isinstance(case.get("liquidity"), dict):
+        return None, "p3_liquidity_missing"
+    return result, None
 
 
 @dataclass
@@ -286,6 +350,7 @@ class HyloExecution:
     independent_validation: dict[str, Any] = field(default_factory=dict)
     economic_assessment: dict[str, Any] = field(default_factory=dict)
     artificial_conditions: bool = True
+    p3_executable: dict[str, Any] = field(default_factory=dict)
 
 
 class HyloForkExecutor:
@@ -324,11 +389,23 @@ class HyloForkExecutor:
     def execute(self, case: dict[str, Any], resolution: HyloResolution) -> HyloExecution:
         if not resolution.resolved or not self.rpc_url or (urlparse(self.rpc_url).hostname or "").lower() not in {"localhost", "127.0.0.1", "::1"}:
             return HyloExecution(error="state_resolution_required")
-        sequence = case.get("p3_sequence")
-        if not isinstance(sequence, list) or not sequence:
-            return HyloExecution(error="p3_sequence_missing")
-        if not all(isinstance(item, dict) and item.get("instruction") for item in sequence):
-            return HyloExecution(error="p3_sequence_invalid")
+        idl = case.get("idl") if isinstance(case.get("idl"), dict) else {}
+        if not idl and isinstance(case.get("hylo_state"), dict):
+            idl = case["hylo_state"].get("idl") if isinstance(case["hylo_state"].get("idl"), dict) else {}
+        # A supplied/generated manifest is revalidated at the trust boundary.
+        # Parser validation is mandatory whenever an IDL is available; the
+        # executor must never trust a pre-labelled `p3_executable` field.
+        manifest = case.get("p3_research") if case.get("p3_research") is not None else case.get("p3_executable")
+        if isinstance(manifest, dict) and idl:
+            _, parser_error = parse_executable_p3(manifest, idl, {
+                role: item.get("address") for role, item in resolution.accounts.items()
+                if isinstance(item, dict) and isinstance(item.get("address"), str)
+            })
+            if parser_error:
+                return HyloExecution(error=parser_error)
+        sequence, p3_error = validate_executable_p3(case)
+        if p3_error:
+            return HyloExecution(error=p3_error)
         if not all((self.keypair_factory, self.instruction_builder, self.signer, self.airdrop, self.liquidity_provider, self.sender)):
             return HyloExecution(error="idl_accounts_keypair_or_liquidity_missing")
         try:
@@ -358,7 +435,10 @@ class HyloForkExecutor:
             if not isinstance(independent, dict) or independent.get("passed") is not True:
                 return HyloExecution(error="independent_validation_missing", observed_state=after,
                                      simulation_evidence=evidence, independent_validation=independent or {})
-            if not isinstance(economic, dict) or not isinstance(economic.get("net_usd"), (int, float)) or economic["net_usd"] <= 0:
+            if (not isinstance(economic, dict) or
+                    not isinstance(economic.get("net_usd"), (int, float)) or
+                    economic["net_usd"] <= 0 or
+                    economic.get("artificial_conditions") is True):
                 return HyloExecution(error="economic_assessment_non_positive", observed_state=after,
                                      simulation_evidence=evidence, independent_validation=independent,
                                      economic_assessment=economic or {})
@@ -370,15 +450,40 @@ class HyloForkExecutor:
             return HyloExecution(error="local_sequence_failed")
 
 
-def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | None = None, **_: Any) -> dict[str, Any]:
+def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | None = None,
+                  env: dict[str, str] | None = None, **_: Any) -> dict[str, Any]:
     if not rpc_url:
         return {"status": "inconclusive", "error": "local_rpc_missing"}
     spec = case.get("hylo_state") if isinstance(case.get("hylo_state"), dict) else case
+    idl_binding = case.get("idl_compatibility")
+    if not isinstance(idl_binding, dict):
+        idl_binding = spec.get("idl_compatibility") if isinstance(spec, dict) else None
+    if isinstance(spec.get("idl"), dict) and (
+            not isinstance(idl_binding, dict) or
+            idl_binding.get("status") not in {"compatible", "verified"}):
+        return {"status": "inconclusive", "error": "idl_bytecode_compatibility_unverified"}
     resolver = HyloStateResolver(rpc_url, decoder=case.get("hylo_decoder"))
     resolution = resolver.resolve(spec)
     if not resolution.resolved:
         return {"status": "inconclusive", "error": "real_protocol_sequence_required",
                 "resolution": resolution.__dict__}
+    executable = case.get("p3_executable")
+    if not isinstance(executable, dict):
+        # The model may propose a sequence, but it cannot bypass the resolver,
+        # the parser, or the local executor. Missing API configuration is C.
+        generated = generate_executable_p3(
+            descriptive=case.get("p3_research") if isinstance(case.get("p3_research"), dict) else {},
+            idl=spec.get("idl") or case.get("idl") or {},
+            risk_surface=case.get("risk_surface") or {},
+            accounts={role: item.get("address") for role, item in resolution.accounts.items()
+                      if isinstance(item, dict) and item.get("address")},
+            env=env or {},
+        )
+        if generated.get("status") != "ready":
+            return {"status": "inconclusive", "error": generated.get("error") or "p3_generation_failed",
+                    "p3_generator": generated}
+        executable = generated["p3"]
+        case = {**case, "p3_research": executable, "p3_executable": executable}
     builder = case.get("instruction_builder")
     if not builder:
         def builder(**kwargs):
@@ -393,6 +498,7 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
                                 independent_validator=case.get("independent_validator"),
                                 economic_calculator=case.get("economic_calculator"))
     result = executor.execute(case, resolution)
+    result.p3_executable = executable
     return result.__dict__
 
 

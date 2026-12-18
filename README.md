@@ -838,7 +838,29 @@ continua `unverified` e o planner não executa. O runtime não inventa a
 sequência Hylo de flash loan, doação, oracle ou mint: a pesquisa P3 deve fornecer
 nomes, argumentos, contas, invariante e critério de refutação.
 
+Uma P3 descritiva não é executável. Na fase 2, `p3_research` precisa conter
+`instructions` e uma `sequence` ordenada; cada instrução deve possuir `args`
+concretos e `accounts` materializadas por endereço ou PDA, além de decoder e
+liquidez local legítima. Sem esses campos o executor retorna C
+(`p3_research_descriptive`, `p3_decoder_missing`, `p3_accounts_not_concrete`
+ou `p3_liquidity_missing`). Com todos eles, o executor constrói os payloads
+Anchor, assina e envia somente no validator local, mantendo os gates de estado,
+evidência, validação independente e `net_usd > 0`.
+
 ### Binding IDL, bytecode e slot
+
+### Gerador P3 via OpenRouter
+
+Quando `OPENROUTER_API_KEY` está configurada, o adapter Hylo pode enviar a
+pesquisa descritiva, o IDL, o `risk_surface` e as contas resolvidas a um modelo
+OpenRouter para propor um manifesto P3. A resposta é tratada como não
+confiável: `p3_generator.py` exige JSON, nomes presentes no IDL, args com tipos
+válidos e contas concretas, rejeitando placeholders ou texto descritivo.
+
+O manifesto validado ainda não é evidência. O `HyloForkExecutor` constrói as
+instruções, assina e envia somente no validator local, observa antes/depois,
+valida independentemente e calcula `net_usd`. Sem chave, JSON válido, decoder,
+liquidez, binding verificado ou evidência completa, o resultado permanece C.
 
 O IDL vindo de GitHub ou crates é um artefato de interface, não uma prova do
 ELF deployado. Com `FORK_SLOT` configurado, o enriquecimento registra o slot,

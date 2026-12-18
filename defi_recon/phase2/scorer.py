@@ -321,6 +321,8 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
                 for item in (record.get("programs") or []) if isinstance(item, dict)
             ]
         },
+        p3_research=dict(record.get("p3_research") or {}),
+        p3_executable=dict(getattr(sim, "p3_executable", {}) or {}),
         evidence=evidence,
         simulation=sim,
         limits_bypassed=(caps_block is False),

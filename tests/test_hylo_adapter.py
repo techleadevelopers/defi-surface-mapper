@@ -89,3 +89,24 @@ def test_hylo_executor_without_p3_sequence_is_c():
     result = executor.execute({}, resolution)
     assert result.status == "candidate"
     assert result.error == "p3_sequence_missing"
+
+
+def test_hylo_descriptive_p3_never_reaches_executor():
+    executor = HyloForkExecutor("http://127.0.0.1:8899")
+    resolution = type("Resolution", (), {"resolved": True, "accounts": {"hylo": {"address": STATE}},
+                                          "state": {}})()
+    result = executor.execute({"p3_research": {"status": "supplied",
+                                                 "sequence": ["mint_stablecoin_lst"]}}, resolution)
+    assert result.status == "candidate"
+    assert result.error == "p3_research_descriptive"
+
+
+def test_hylo_executable_p3_requires_decoder_and_materialized_liquidity():
+    executor = HyloForkExecutor("http://127.0.0.1:8899")
+    resolution = type("Resolution", (), {"resolved": True, "accounts": {"hylo": {"address": STATE}},
+                                          "state": {}})()
+    manifest = {"instructions": [{"name": "mint", "args": {"amount": 5},
+                                   "accounts": [{"name": "hylo", "address": STATE}]}],
+                "sequence": [{"instruction": "mint"}]}
+    result = executor.execute({"p3_research": manifest, "liquidity": {}}, resolution)
+    assert result.error == "p3_decoder_missing"
