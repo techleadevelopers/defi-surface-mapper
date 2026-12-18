@@ -144,6 +144,7 @@ def test_precision_structured_hypothesis_and_independent_source_passes_gates():
                          "refutation_criterion": "invariant holds"},
         "hypothesis_invariant": "collateral_valuation_consistent == True",
         "evidence": [{"source": "rpc", "status": "ok"}],
+        "search_evidence": [{"source": "solscan", "status": "ok", "program_id": "P"}],
     }
     result = score_precision(candidate, {})
     assert result["gates_passed"] is True
@@ -184,6 +185,7 @@ def test_missing_reproduction_or_simulation_keeps_verifiability_gate_closed():
         "risk_surface": {"oracle": "oracle"},
         "hypothesis_invariant": "collateral_valuation_consistent == True",
         "evidence": [{"source": "rpc", "status": "ok"}],
+        "search_evidence": [{"source": "solscan", "status": "ok", "program_id": "P"}],
     }, {})
     assert result["precision_breakdown"]["verifiability"] < 0.4
     assert result["gates_passed"] is False
@@ -211,6 +213,7 @@ def test_verify_rescores_stale_precision_after_enrichment():
         "risk_surface": {"oracle": "oracle", "reproduction_method": "local fork",
                          "refutation_criterion": "invariant holds"},
         "evidence": [{"source": "rpc", "status": "ok"}],
+        "search_evidence": [{"source": "solscan", "status": "ok", "program_id": "P"}],
         "gates_passed": False,
         "precision_gates": [{"name": "evidence_quality", "passed": False}],
     }
@@ -347,7 +350,8 @@ def test_direct_cascade_provenance_is_recorded_for_otter_solscan_and_idl(monkeyp
         None, {"status": "unavailable", "reason": "timeout"}))
     monkeypatch.setattr(source_intel, "_lookup_idl_by_program", lambda *args: {
         "resolution_source": "idl_catalog", "idl": {"program_id": program_id},
-        "search_evidence": [{"source": "idl_catalog", "status": "ok"}],
+        "search_evidence": [{"source": "idl_catalog", "status": "ok",
+                              "program_id": program_id}],
     })
     result = source_intel.resolve_rpc_program_cascade(
         program_id, {"SOLANA_IDLS_URL": "https://idl.test/catalog"})
@@ -572,6 +576,43 @@ def test_unconfigured_solscan_endpoints_are_explicitly_unsupported():
     assert ("solscan_verification", "unsupported") in statuses
     assert ("solscan_idl", "unsupported") in statuses
     assert ("idl_catalog", "not_configured") in statuses
+
+
+def test_failed_source_statuses_never_become_direct_or_pass_evidence_gate():
+    from defi_recon.phase1 import source_intel
+
+    failures = [
+        {"source": "solscan_verification", "status": "http_404", "program_id": "P"},
+        {"source": "solscan_idl", "status": "http_401", "program_id": "P"},
+        {"source": "idl_catalog", "status": "not_configured"},
+        {"source": "otter_verify_pda", "status": "empty", "pda": "PDA"},
+    ]
+    record = {"search_evidence": failures, "resolution_source": "solscan_verification"}
+    source_intel._merge_evidence_provenance(record, failures)
+    assert record["evidence_basis"]["direct"] == []
+    assert record["evidence_origins"]["direct"] == []
+
+    from defi_recon.phase1.precision import score_precision
+    scored = score_precision({
+        **record, "architecture": "lending_cdp", "resolution": "resolved",
+        "risk_surface": {"oracle": "oracle"},
+        "hypothesis_invariant": "collateral_valuation_consistent == True",
+        "reproduction_method": "local fork", "refutation_criterion": "invariant holds",
+    }, {})
+    assert scored["evidence_basis"]["direct"] == []
+    assert scored["gates_passed"] is False
+    assert any(gate["name"] == "evidence_quality" and not gate["passed"]
+               for gate in scored["gates"])
+
+
+def test_success_status_with_useful_payload_becomes_direct():
+    from defi_recon.phase1 import source_intel
+
+    evidence = [{"source": "idl_catalog", "status": "ok",
+                 "program_id": "11111111111111111111111111111111"}]
+    record = {}
+    source_intel._merge_evidence_provenance(record, evidence)
+    assert record["evidence_basis"]["direct"] == ["idl_catalog"]
 
 
 def test_github_rate_continues_to_direct_program_cascade(monkeypatch):

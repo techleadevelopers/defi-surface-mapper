@@ -186,14 +186,22 @@ def _provenance_from_evidence(evidence: list[dict[str, Any]]) -> dict[str, dict[
     """
     direct: set[str] = set()
     inferred: set[str] = set()
+
+    def useful_payload(item: dict[str, Any]) -> bool:
+        """Require an observation, not merely a successful HTTP envelope."""
+        for key in ("program_id", "id", "repo_url", "repository", "repo", "external_url",
+                    "commit_hash", "pda", "mint", "verified", "idl", "payload", "data"):
+            value = item.get(key)
+            if value is True or (value not in (None, "", [], {})):
+                return True
+        return False
+
     for item in evidence:
         if not isinstance(item, dict):
             continue
         source = str(item.get("source") or item.get("method") or "").strip().lower()
         status = str(item.get("status") or "ok").strip().lower()
-        if (status in {"", "none", "empty", "unavailable", "error", "failed", "inconclusive",
-                       "unsupported", "not_configured", "timeout", "http_401", "http_404"}
-                or status.startswith("http_")):
+        if status not in {"ok", "verified", "resolved"} or not useful_payload(item):
             continue
         if source in {"hypothesis", "reproduction", "refutation", "structured_enrichment"}:
             continue

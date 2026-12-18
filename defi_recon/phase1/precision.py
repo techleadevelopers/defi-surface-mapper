@@ -11,7 +11,8 @@ DEFAULT_PRECISION = {
 }
 
 _NON_EVIDENCE_STATUS = {"", "none", "empty", "unavailable", "error", "failed",
-                        "inconclusive", "github_token_missing", "github_search_inconclusive"}
+                        "inconclusive", "unsupported", "not_configured", "timeout",
+                        "http_401", "http_404", "github_token_missing", "github_search_inconclusive"}
 _MANUAL_SOURCES = {"manual_override", "manual", "protocol_map", "provenance"}
 
 
@@ -39,7 +40,8 @@ def _usable_evidence(item: Any) -> bool:
         return False
     status = str(item.get("status") or item.get("evidence_status") or "ok").strip().lower()
     source = _source_name(item)
-    return status not in _NON_EVIDENCE_STATUS and bool(source) and source != "hypothesis"
+    return (status in {"ok", "verified", "resolved"} and bool(source)
+            and source not in {"hypothesis", "reproduction", "refutation"})
 
 
 def _structured_hypothesis(candidate: dict[str, Any], risk: dict[str, Any]) -> dict[str, Any]:
@@ -183,7 +185,10 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
                          == "confirmed_onchain")
     resolution_source = str(candidate.get("resolution_source") or "").strip().lower()
     independent_resolution = bool(resolution_source and
-                                   resolution_source not in (_MANUAL_SOURCES | {"none", ""}))
+                                   resolution_source not in (_MANUAL_SOURCES | {"none", ""}) and
+                                   any(_canonical_origin(_source_name(item)) ==
+                                       _canonical_origin(resolution_source)
+                                       for item in direct_evidence))
     if resolution_source == "github" and not any(
             isinstance(item, dict) and item.get("official_candidate") is True
             for item in search_items):
