@@ -172,6 +172,12 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
     precision_present = "precision" in record or "gates_passed" in record
     precision_passed = bool(record.get("gates_passed", False)) if precision_present else True
     blocking_reasons = []
+    for reason in record.get("artifact_blocking_reasons", []) or []:
+        if reason not in blocking_reasons:
+            blocking_reasons.append(str(reason))
+    if (record.get("idl_resolution_status") in {"idl_unavailable", "repo_unavailable"} and
+            "idl_unavailable" not in blocking_reasons):
+        blocking_reasons.append("idl_unavailable")
     if not invariant_ready:
         blocking_reasons.append("hypothesis_incomplete")
     # An inconclusive run has not reached a cap assertion at all.  Keep the
@@ -303,6 +309,8 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         idl_url=record.get("idl_url"),
         idl_repo_url=record.get("idl_repo_url"),
         artifact_source=record.get("artifact_source"),
+        idl_resolution_status=record.get("idl_resolution_status"),
+        artifact_blocking_reasons=list(record.get("artifact_blocking_reasons") or []),
         deployment_binding={
             "programs": [
                 {"program_id": item.get("program_id") or item.get("id"),

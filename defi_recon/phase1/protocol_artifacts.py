@@ -275,6 +275,21 @@ def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) ->
     if entry is None and not program_ids:
         protocol = str(result.get("protocol") or "").lower()
         entry = next((value for value in CATALOG.values() if value["protocol"] == protocol), None)
+    # A user-supplied repository is also a first-class artifact source.  Do
+    # not require a hard-coded protocol catalog entry just to try conventional
+    # Anchor IDL locations; failures remain explicit and fail closed.
+    if not entry and result.get("repo_url"):
+        entry = {
+            "protocol": str(result.get("protocol") or "unknown").lower(),
+            "architecture": result.get("architecture", "unknown"),
+            "repo_url": result["repo_url"],
+            "source_repo_url": result["repo_url"],
+            "idl_paths": (
+                "target/idl/{program}.json", "target/idl/{protocol}.json",
+                "idl/{program}.json", "idl/{protocol}.json", "idl.json",
+                "target/idl/idl.json",
+            ),
+        }
     if not entry:
         return result
     result.setdefault("protocol", entry["protocol"])
@@ -321,7 +336,11 @@ def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) ->
     elif repositories:
         idl, url, idl_repo_url, evidence = _fetch_idl_from_repositories(repositories, env)
     else:
-        idl, url, evidence = _fetch_idl(result["repo_url"], entry["idl_paths"], env)
+        protocol_slug = str(result.get("protocol") or entry.get("protocol") or "protocol").lower()
+        paths = tuple(str(path).replace("{program}", target_program or "program")
+                      .replace("{protocol}", protocol_slug)
+                      for path in entry.get("idl_paths", ()))
+        idl, url, evidence = _fetch_idl(result["repo_url"], paths, env)
         idl_repo_url = result["repo_url"] if idl else None
     result["search_evidence"] = list(result.get("search_evidence") or []) + evidence
     if idl:
@@ -334,6 +353,13 @@ def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) ->
             stored = store_cached_idl(target_program, reference_slot, idl, env)
             if stored:
                 result["search_evidence"].append(stored)
+        result["idl_resolution_status"] = "ready"
+    else:
+        statuses = [str(item.get("status")) for item in evidence if isinstance(item, dict)]
+        result["idl_resolution_status"] = "repo_unavailable" if statuses and all(
+            status == "http_404" for status in statuses) else "idl_unavailable"
+        result["artifact_blocking_reasons"] = ["repo_unavailable" if result["idl_resolution_status"] == "repo_unavailable"
+                                                else "idl_unavailable"]
     # Source evidence is independent from IDL availability. This preserves a
     # useful source snapshot while still leaving the planner fail-closed when
     # no usable IDL was found.

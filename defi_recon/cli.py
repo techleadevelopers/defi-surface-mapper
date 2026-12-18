@@ -918,6 +918,8 @@ def cmd_recon(args, cfg, env):
             "idl_url": c.get("idl_url"),
             "idl_repo_url": c.get("idl_repo_url"),
             "artifact_source": c.get("artifact_source"),
+            "idl_resolution_status": c.get("idl_resolution_status"),
+            "artifact_blocking_reasons": list(c.get("artifact_blocking_reasons") or []),
             "idl": c.get("idl") or cascade.get("idl") or {},
             "idl_hash": c.get("idl_hash"),
             "source_snapshot": c.get("source_snapshot") or {},
@@ -1077,6 +1079,13 @@ def _ai_provider_failed(result: dict[str, Any]) -> bool:
     }
 
 
+def _ai_all_providers_failed(result: dict[str, Any]) -> bool:
+    """Treat an exhausted provider cascade as disabled, while preserving it."""
+    return (str(result.get("status") or "") in {"invalid", "unavailable"} and
+            bool(result.get("provider_attempts")) and
+            not bool(result.get("hypotheses")))
+
+
 def _disabled_ai_result(reason: str, *, hypotheses: bool = False) -> dict[str, Any]:
     if hypotheses:
         return {"status": "disabled", "enabled": False, "error": reason,
@@ -1089,6 +1098,16 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     sanitized_case, invalid_program_id = _sanitize_invalid_program_ids(case)
     sanitized_case = _select_verification_fallback(sanitized_case)
     rec = _normalize_case(sanitized_case)
+    if not rec.get("idl_resolution_status"):
+        artifact_evidence = [item for item in (rec.get("search_evidence") or [])
+                             if isinstance(item, dict) and item.get("source") == "protocol_idl"]
+        statuses = [str(item.get("status")) for item in artifact_evidence]
+        if statuses and all(status == "http_404" for status in statuses):
+            rec["idl_resolution_status"] = "repo_unavailable"
+            rec["artifact_blocking_reasons"] = ["repo_unavailable"]
+        elif not rec.get("idl"):
+            rec["idl_resolution_status"] = "idl_unavailable"
+            rec["artifact_blocking_reasons"] = ["idl_unavailable"]
     if invalid_program_id:
         rec["resolution"] = "unresolved"
         rec["resolution_reason"] = "invalid_program_id"
@@ -1132,6 +1151,16 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
             rec["_ai_enabled"] = False
             rec["ai_disabled_reason"] = ai_reason
             rec["ai_security_analysis"] = _disabled_ai_result(ai_reason, hypotheses=True)
+        elif _ai_all_providers_failed(rec["ai_security_analysis"]):
+            # Keep provider_attempts/finish_reason in the finding for
+            # diagnosis, but stop the pipeline from pretending that an
+            # unusable model response is a successful AI phase.
+            rec["ai_enabled"] = False
+            rec["_ai_enabled"] = False
+            rec["ai_disabled_reason"] = "all_providers_failed"
+            rec["ai_security_analysis"]["enabled"] = False
+            rec["ai_security_analysis"]["error"] = "all_providers_failed"
+            rec["ai_security_analysis"]["reason"] = "all_providers_failed"
     else:
         rec["ai_security_analysis"] = _disabled_ai_result(ai_reason or "ai_disabled", hypotheses=True)
     if not ai_enabled:
