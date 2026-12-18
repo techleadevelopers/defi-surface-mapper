@@ -130,6 +130,7 @@ class ReconRecord:
     repo_url: Optional[str] = None
     idl: dict[str, Any] = field(default_factory=dict)
     source_snapshot: dict[str, Any] = field(default_factory=dict)
+    contract_analysis: dict[str, Any] = field(default_factory=dict)
     search_evidence: list[dict[str, Any]] = field(default_factory=list)
     discovery_source_mode: Optional[str] = None
     low_confidence: bool = False
