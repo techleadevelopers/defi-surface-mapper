@@ -264,7 +264,8 @@ def test_verification_fallback_b_prefers_complete_research(tmp_path, monkeypatch
         encoding="utf-8",
     )
     selected = cli._select_verification_fallback(
-        {"protocol": "kamino", "architecture": "lending_cdp"}
+        {"protocol": "kamino", "architecture": "lending_cdp",
+         "data_source": "operator_script"}
     )
     assert selected["_fallback_used"] == "B"
     assert selected["data_source"] == "operator_script"
@@ -281,7 +282,8 @@ def test_verification_fallback_insufficient_research_uses_a(tmp_path, monkeypatc
         json.dumps({"status": "insufficient"}), encoding="utf-8"
     )
     selected = cli._select_verification_fallback(
-        {"protocol": "kamino", "architecture": "lending_cdp"}
+        {"protocol": "kamino", "architecture": "lending_cdp",
+         "data_source": "operator_script"}
     )
     assert selected["_fallback_used"] == "A"
     assert selected["_fallback_reason"] == "research_insufficient_fallback_operator_script"
@@ -294,7 +296,8 @@ def test_verification_fallback_a_without_research(tmp_path, monkeypatch):
         "# operator sequence\n", encoding="utf-8"
     )
     selected = cli._select_verification_fallback(
-        {"protocol": "pumpfun", "architecture": "launchpad"}
+        {"protocol": "pumpfun", "architecture": "launchpad",
+         "data_source": "operator_script"}
     )
     assert selected["_fallback_used"] == "A"
 
@@ -366,3 +369,60 @@ def test_complete_research_path_can_reach_real_verification(tmp_path, monkeypatc
     assert finding.fallback_used == "B"
     assert finding.verification_level == "real_verification"
     assert finding.verification_level_reason == "operator_research_complete"
+
+
+def test_generated_research_runner_calls_implemented_sequence(tmp_path, monkeypatch):
+    idl = tmp_path / "program.json"
+    source = tmp_path / "program.rs"
+    idl.write_text("{}", encoding="utf-8")
+    source.write_text("// researched source", encoding="utf-8")
+    script = tmp_path / "runner.py"
+    result = cli.cmd_override(research_args(
+        protocol="kamino", idl=str(idl), source=str(source),
+        invariant="cap <= limit", exploit="sequence bypasses cap",
+        research_out=str(tmp_path / "research.json"), script_out=str(script)), {}, {})
+    assert result["status"] == "complete"
+
+    output = tmp_path / "simulation_result.json"
+    monkeypatch.setenv("DEFI_RECON_SIMULATION_RESULT_PATH", str(output))
+    module = runpy.run_path(str(script), run_name="generated_runner_test")
+    module["main"].__globals__["execute_real_sequence"] = lambda: {
+        "status": "verified", "reproduction": True,
+        "invariant_violated": True, "net_usd": 1,
+    }
+    assert module["main"]() == 0
+    written = json.loads(output.read_text(encoding="utf-8"))
+    assert written["status"] == "verified"
+    assert written["data_source"] == "operator_script"
+
+
+def test_unimplemented_generated_runner_is_demoted_to_c(tmp_path, monkeypatch):
+    from defi_recon.models import SimulationResult
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "research").mkdir()
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts" / "kamino_lending_cdp.py"
+    script.write_text("# generated fail-closed runner\n", encoding="utf-8")
+    (tmp_path / "research" / "kamino_lending_cdp.json").write_text(
+        json.dumps({"status": "complete", "generated_script": str(script)}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        cli, "run_simulation",
+        lambda *_args, **_kwargs: SimulationResult(
+            fork="local", status="inconclusive",
+            error="real_protocol_sequence_required",
+            data_source="operator_script", simulation_script=str(script),
+        ),
+    )
+    _, finding = cli._verify_case(
+        {"id": "kamino-b-incomplete", "protocol": "kamino",
+         "architecture": "lending_cdp"},
+        {"phase2": {"severity": {}}}, {}, False,
+    )
+    assert finding.state == "candidate"
+    assert finding.fallback_used == "C"
+    assert finding.verification_level == "synthetic_simulation"
+    assert finding.verification_level_reason == "real_protocol_sequence_required"

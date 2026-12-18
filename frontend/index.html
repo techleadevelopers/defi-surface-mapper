@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DeFi Recon · análise autônoma</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">DEFI RECON / LOCAL RUNTIME</p>
+        <h1>Análise on-chain com evidência.</h1>
+        <p class="subtitle">A interface coleta o mínimo necessário e entrega a execução ao mesmo CLI usado no terminal.</p>
+      </div>
+      <div class="health"><span id="healthDot"></span><span id="healthText">runtime local</span></div>
+    </header>
+
+    <section class="layout">
+      <form id="analysisForm" class="card form-card">
+        <div class="card-heading"><span class="step">01</span><div><h2>Alvo da análise</h2><p>Program ID é obrigatório; os demais campos refinam a investigação.</p></div></div>
+
+        <label for="programId">Program ID <span class="required">obrigatório</span></label>
+        <input id="programId" name="program_id" required autocomplete="off" placeholder="ex.: 11111111111111111111111111111111">
+        <small class="hint">Base58 Solana. Sem Program ID, a análise não começa.</small>
+
+        <div class="grid-2">
+          <div><label for="protocol">Protocolo <span class="optional">opcional</span></label><input id="protocol" name="protocol" placeholder="Kamino, Marginfi…"></div>
+          <div><label for="architecture">Arquitetura <span class="optional">opcional</span></label>
+            <select id="architecture" name="architecture"><option value="">deixar o runtime classificar</option><option value="amm">AMM</option><option value="lending_cdp">Lending / CDP</option><option value="stake_pool">Stake pool</option><option value="bridge">Bridge</option><option value="launchpad">Launchpad</option></select>
+          </div>
+        </div>
+
+        <label for="repoUrl">Repositório GitHub <span class="optional">opcional</span></label>
+        <input id="repoUrl" name="repo_url" type="url" placeholder="https://github.com/org/protocol">
+        <label for="sourceUrl">IDL / fonte oficial <span class="optional">opcional</span></label>
+        <input id="sourceUrl" name="source_url" type="url" placeholder="https://…">
+
+        <label class="toggle"><input id="dryRun" type="checkbox"><span class="switch"></span><span><strong>Dry-run</strong><small>não iniciar fork local; útil para validar o fluxo</small></span></label>
+        <button id="submitButton" type="submit"><span>Executar análise</span><span class="arrow">↗</span></button>
+        <p id="formError" class="error" role="alert"></p>
+      </form>
+
+      <section class="card result-card">
+        <div class="card-heading"><span class="step">02</span><div><h2>Resultado do runtime</h2><p id="statusText">Aguardando um alvo.</p></div></div>
+        <div id="emptyState" class="empty"><div class="empty-icon">◌</div><p>O finding, as evidências e o caminho de fallback aparecerão aqui.</p></div>
+        <div id="results" hidden>
+          <div id="badges" class="badges"></div>
+          <div id="summary" class="summary"></div>
+          <h3>Finding</h3><pre id="findingOutput"></pre>
+          <details><summary>Recon e diagnóstico do runtime</summary><pre id="reconOutput"></pre></details>
+        </div>
+      </section>
+    </section>
+
+    <footer><span>Fonte da verdade: <code>python -m defi_recon.cli</code></span><span>Fallback de verificação: <b>B → A → C</b></span></footer>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

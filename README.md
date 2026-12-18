@@ -81,6 +81,21 @@ mensagens humanas no stdout. O contrato inclui `id`, `protocol`, `program_ids`,
 discover, recon e verify permanecem compatíveis. dry-run evita fork e escritas.
 A migração de storage é explícita e não altera o JSONL de origem.
 
+### Frontend local
+
+O frontend é uma UI fina sobre o mesmo runtime do CLI. Ele exige `Program ID`,
+aceita protocolo, arquitetura, repositório e fonte oficial como contexto opcional,
+e executa `recon` seguido de `verify --from-recon`. Campos opcionais vazios não
+inventam dados: o runtime tenta classificar/enriquecer e mantém o fallback B → A → C.
+
+~~~powershell
+python -m defi_recon.cli serve
+# abra http://127.0.0.1:8787
+~~~
+
+O endpoint `POST /api/analyze` retorna recon, findings e o diagnóstico dos
+subprocessos do CLI. `dry_run: true` valida o fluxo sem iniciar o fork local.
+
 ### Contrato de `evidence_basis`
 
 No `ReconRecord`, `evidence_basis` e `evidence_origins` são mapas:
@@ -761,7 +776,10 @@ são aceitos como referências. Com pesquisa completa, a ferramenta gera
 `reference_only=false`.
 
 O arquivo gerado é um runner fail-closed: não inventa instruções Anchor/IDL.
-`execute_real_sequence()` deve ser preenchida com as instruções reais, contas
-clonadas, observações RPC e custos econômicos antes de qualquer promoção. Se a
+`execute_real_sequence()` deve ser preenchida com as instruções reais e retornar
+o resultado da sequência; o `main()` chama essa função. Exceção, função não
+implementada ou retorno inválido continua em `real_protocol_sequence_required`.
+As contas clonadas, observações RPC e custos econômicos devem estar completos
+antes de qualquer promoção. Se a
 pesquisa for insuficiente, nenhum script é gerado e o registro informa:
 `pesquisa insuficiente para <protocolo>; operador fornece o script (modo A)`.
