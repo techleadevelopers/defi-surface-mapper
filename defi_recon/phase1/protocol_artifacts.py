@@ -47,6 +47,20 @@ CATALOG: dict[str, dict[str, Any]] = {
         "repo_url": "https://github.com/raydium-io/raydium-idl",
         "idl_paths": ("raydium_clmm.json", "idl/raydium_clmm.json"),
     },
+    "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc": {
+        "protocol": "orca_whirlpool", "architecture": "amm",
+        "repo_url": "https://github.com/orca-so/whirlpools",
+        "source_repo_url": "https://github.com/orca-so/whirlpools",
+        # The official source repository is separate from this versioned IDL
+        # mirror; provenance records both URLs and the fetched hash.
+        "idl_repos": (
+            ("https://github.com/0xfnzero/solana-program-idls", ("orca_whirlpool.json",)),
+            ("https://github.com/orca-so/whirlpools", (
+                "ts-sdk/whirlpool/src/idl/whirlpool.json",
+                "target/idl/whirlpool.json",
+            )),
+        ),
+    },
 }
 
 

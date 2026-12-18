@@ -8,6 +8,9 @@ from __future__ import annotations
 from typing import Any
 
 FINANCIAL_HINTS = {
+    "token_contract": "token_contract",
+    "stablecoin": "token_contract",
+    "meme": "token_contract",
     "stake": "stake_pool",
     "lst": "stake_pool",
     "lending": "lending_cdp",

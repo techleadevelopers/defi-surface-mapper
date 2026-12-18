@@ -177,6 +177,19 @@ limitada de `logsSubscribe`; todos produzem o mesmo candidato `{kind, id, source
 slot, tx}` e passam pelo mesmo dedupe/provenance.
 
 - `token_only` fica em `inventory` e nunca é enviado a `verify`;
+
+O foco principal também inclui contratos de `token_contract`, `stablecoin` e
+`meme`. Eles são diferentes de um mint SPL simples: o runtime lê o IDL e o
+snapshot do repositório, preserva todas as instruções e inventaria superfícies
+de mint/burn, authorities, freeze/pause/blacklist, fees/taxes, upgrades,
+oráculos/preço, colateral e flash liquidity quando presentes. O inventário
+gera hipóteses de pesquisa sobre supply, privilégios, contabilidade, valuation
+e atomicidade; não afirma uma vulnerabilidade sem execução e evidência.
+
+AMM, lending/CDP, stake pool, launchpad e bridge continuam como arquiteturas
+especializadas auxiliares. A confirmação de qualquer hipótese segue os mesmos
+gates: pesquisa da sequência, fork local, assinatura local, estado observado,
+validação independente e modelo econômico fail-closed.
 - `financial`/arquiteturas financeiras atingem `verify` somente quando o score
   ultrapassa `phase1.risk_queue.threshold`;
 - `unknown` permanece em `inventory` até haver evidência suficiente;

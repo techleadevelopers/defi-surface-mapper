@@ -26,9 +26,11 @@ _STAGES = {
         "withdraw": ("withdraw", "withdraw_obligation_collateral", "redeem"),
     },
     "amm": {
-        "add": ("add_liquidity", "add_liquidity_v2", "deposit"),
+        "add": ("add_liquidity", "add_liquidity_v2", "increase_liquidity",
+                "increase_liquidity_v2", "open_position", "initialize_pool", "deposit"),
         "swap": ("swap", "swap_base_in", "swap_base_out", "exact_input"),
-        "remove": ("remove_liquidity", "withdraw", "burn_lp"),
+        "remove": ("remove_liquidity", "decrease_liquidity", "decrease_liquidity_v2",
+                   "close_position", "withdraw", "burn_lp"),
     },
 }
 

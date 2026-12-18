@@ -89,6 +89,28 @@ def generate_hypotheses(record: dict[str, Any]) -> list[Hypothesis]:
     rs = raw_surface if isinstance(raw_surface, dict) else {}
     architecture = str(record.get("architecture") or "").lower()
 
+    if architecture in {"token", "token_contract", "stablecoin", "meme"}:
+        analysis = record.get("contract_analysis") or {}
+        surfaces = analysis.get("surfaces") if isinstance(analysis, dict) else {}
+        if surfaces.get("minting") or surfaces.get("burning"):
+            hs.append(_make("token supply can change outside the intended authorization path",
+                            "supply_changes_require_authorized_signer == True", record))
+        if surfaces.get("authority") or surfaces.get("upgrades"):
+            hs.append(_make("privileged token controls can bypass documented governance",
+                            "privileged_controls_are_constrained == True", record))
+        if surfaces.get("fees"):
+            hs.append(_make("fee or tax accounting can diverge from recipient and user balances",
+                            "fee_accounting_is_consistent == True", record))
+        if surfaces.get("freeze_pause"):
+            hs.append(_make("freeze/pause controls can selectively block or seize balances",
+                            "balance_controls_are_policy_consistent == True", record))
+        if surfaces.get("flash_liquidity") or surfaces.get("oracle_pricing") or surfaces.get("collateral"):
+            hs.append(_make("temporary liquidity or stale valuation can bypass token risk controls",
+                            "valuation_and_atomicity_controls_hold == True", record,
+                            "local fork: replay the researched token/flash/oracle sequence",
+                            "if observed balances and invariant remain consistent, refuted"))
+        return hs
+
     template = _architecture_template(record)
     if template:
         hs.append(_make(template[0], template[1], record,

@@ -26,6 +26,7 @@ from .phase1.source_intel import (attach_source_intel, enrich_unresolved_candida
                                   is_valid_solana_address, resolve_rpc_program_cascade)
 from .phase1.protocol_artifacts import enrich_protocol_artifacts
 from .phase1.architecture import classify_architecture
+from .phase1.token_analysis import analyze_token_contract
 from .phase1.risk_surface import extract_risk_surface
 from .phase1.graph import build_dependency_graph
 from .phase1.temporal import snapshot, diff_snapshots, state_freshness
@@ -863,6 +864,7 @@ def cmd_recon(args, cfg, env):
             "repo_url": c.get("repo_url") or cascade.get("repo_url"),
             "idl": c.get("idl") or cascade.get("idl") or {},
             "source_snapshot": c.get("source_snapshot") or {},
+            "contract_analysis": c.get("contract_analysis") or {},
             "search_evidence": c.get("search_evidence") or cascade.get("search_evidence", []),
             "evidence_basis": c.get("evidence_basis", {}),
             "evidence_origins": c.get("evidence_origins", {}),
@@ -890,6 +892,11 @@ def cmd_recon(args, cfg, env):
              if isinstance(item, dict) and (item.get("program_id") or item.get("id"))] +
             [item for item in (rec.get("program_ids") or []) if isinstance(item, str) and item]))
         rec["simulation_script"] = rec.get("simulation_script")
+        rec["contract_analysis"] = analyze_token_contract(rec.get("idl"), rec.get("source_snapshot"))
+        if (c.get("architecture") in (None, "", "unknown") and
+                set(rec["contract_analysis"].get("surfaces", {})) &
+                {"minting", "burning", "authority", "freeze_pause", "fees", "upgrades"}):
+            rec["architecture"] = "token_contract"
         rs = extract_risk_surface(rec)
         rec["risk_surface"] = rs.__dict__
         rec["dependency_graph"] = build_dependency_graph(rec)
@@ -1072,7 +1079,8 @@ def cmd_verify(args, cfg, env):
                 target = f"{target}_{hashlib.sha256(json.dumps(hash_input, sort_keys=True, default=str).encode()).hexdigest()[:10]}"
             used_targets.add(target)
             safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", target).strip("._") or "target"
-            out = f"findings_{safe_id}.jsonl"
+            out = args.out if getattr(args, "out", None) and len(selected) == 1 \
+                else f"findings_{safe_id}.jsonl"
             n = _persist_records(env, "findings", out, [finding])
             findings.append(_finding_json(finding))
             if not json_mode:
@@ -1112,15 +1120,16 @@ def cmd_autonomous(args, cfg, env):
     case = {"id": program_id, "kind": "program", "source": "cli:autonomous",
             "program_ids": [program_id], "programs": [{"program_id": program_id}],
             "architecture": architecture, "repo_url": args.repo_url,
-            "protocol": args.protocol or None, "idl_url": args.source_url or None,
-            "risk_surface": json.loads(args.risk_surface) if args.risk_surface else {},
+            "protocol": args.protocol, "idl_url": args.source_url,
+            "risk_surface": json.loads(args.risk_surface) if args.risk_surface else None,
             "resolution": "unresolved"}
     if args.case:
         with open(args.case, "r", encoding="utf-8") as handle:
             supplied = json.load(handle)
         if not isinstance(supplied, dict):
             raise ValueError("case must be a JSON object")
-        case = {**supplied, **case}
+        case = {**supplied, **{key: value for key, value in case.items()
+                              if value is not None and value != {}}}
     # Keep all existing enrichment, IDL loading, planning, state resolution and
     # fail-closed verification gates. The command is only an input adapter.
     with tempfile.TemporaryDirectory(prefix="defi-recon-autonomous-") as directory:
@@ -1171,7 +1180,7 @@ def main(argv=None):
     v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--from-recon", dest="from_recon"); v.add_argument("--max-candidate", type=int, default=0); v.add_argument("--manual-overrides", default="manual_overrides.jsonl"); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true"); v.add_argument("--no-dry-run", action="store_true", dest="no_dry_run"); v.add_argument("--surfpool", action="store_true"); v.add_argument("--json", action="store_true")
     au = sub.add_parser("autonomous", help="inject a minimal target into the complete recon/verify flow")
     au.add_argument("--program-id", required=True)
-    au.add_argument("--architecture", choices=("amm", "lending_cdp", "stake_pool", "bridge", "launchpad"), required=True)
+    au.add_argument("--architecture", choices=("token", "token_contract", "stablecoin", "meme", "amm", "lending_cdp", "stake_pool", "bridge", "launchpad"), required=True)
     au.add_argument("--repo-url", required=True)
     au.add_argument("--protocol")
     au.add_argument("--source-url")
@@ -1187,7 +1196,7 @@ def main(argv=None):
     oa.add_argument("--program-id", action="append", default=[])
     oa.add_argument("--mint", action="append", default=[])
     oa.add_argument("--pool")
-    oa.add_argument("--architecture", choices=("amm", "lending_cdp", "stake_pool", "bridge", "launchpad"))
+    oa.add_argument("--architecture", choices=("token", "token_contract", "stablecoin", "meme", "amm", "lending_cdp", "stake_pool", "bridge", "launchpad"))
     oa.add_argument("--repo")
     oa.add_argument("--risk-surface")
     oa.add_argument("--out", default="manual_overrides.jsonl")
@@ -1197,7 +1206,7 @@ def main(argv=None):
     rsub = orp.add_subparsers(dest="research_cmd", required=True)
     ora = rsub.add_parser("add")
     ora.add_argument("--protocol", required=True)
-    ora.add_argument("--architecture", choices=("amm", "lending_cdp", "stake_pool", "bridge", "launchpad"), required=True)
+    ora.add_argument("--architecture", choices=("token", "token_contract", "stablecoin", "meme", "amm", "lending_cdp", "stake_pool", "bridge", "launchpad"), required=True)
     ora.add_argument("--idl")
     ora.add_argument("--source")
     ora.add_argument("--invariant")
