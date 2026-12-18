@@ -77,6 +77,23 @@ mensagens humanas no stdout. O contrato inclui `id`, `protocol`, `program_ids`,
 discover, recon e verify permanecem compatíveis. dry-run evita fork e escritas.
 A migração de storage é explícita e não altera o JSONL de origem.
 
+### Contrato de `evidence_basis`
+
+No `ReconRecord`, `evidence_basis` e `evidence_origins` são mapas:
+
+~~~json
+{"direct": ["idl_catalog"], "inferred": ["structured_enrichment"]}
+~~~
+
+Uma origem só é utilizável quando o status é `ok`, `verified` ou `resolved` e o
+item contém payload útil da fonte. Status de falha, resposta vazia e hipóteses
+nunca são evidência utilizável. Em `FindingRecord`, `evidence_basis` é
+intencionalmente escalar: `direct` se houver origem direct utilizável, senão
+`inferred` quando houver apenas contexto inferido, ou `null` quando não houver
+base. `finalize_finding` faz essa conversão de modo determinístico; uma lista
+direct previamente declarada no recon não recria evidência sem uma observação
+utilizável correspondente.
+
 ### Modos explícitos de descoberta
 
 O modo padrão `all` mantém o fluxo compatível e combina incidentes, eventos e
@@ -256,6 +273,116 @@ pip install psycopg2-binary  # somente PostgreSQL
 $env:DEFI_RECON_STORAGE = "postgres"
 $env:DATABASE_URL = "postgresql://user:pass@host/db"
 ~~~
+
+## Fork local: bootstrap e smoke test
+
+O fork é exclusivamente local. O código atual executa `solana-test-validator`
+ou Surfpool, clona os valores de `fork_accounts` e executa um script de caso;
+nunca envia uma transação para a mainnet. A instalação abaixo é adequada para
+um runtime Linux/Colab.
+
+### Instalação no Colab
+
+Opção oficial via instalador Agave (o pacote inclui
+`solana-test-validator`):
+
+~~~bash
+!sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+!export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"; \
+  solana-test-validator --version
+~~~
+
+Instalação explícita do tarball oficial, com versão fixada pelo operador:
+
+~~~bash
+AGAVE_VERSION=v4.5.1
+wget -q "https://github.com/anza-xyz/agave/releases/download/${AGAVE_VERSION}/solana-release-x86_64-unknown-linux-gnu.tar.bz2"
+tar jxf "solana-release-x86_64-unknown-linux-gnu.tar.bz2"
+export PATH="$PWD/solana-release/bin:$PATH"
+solana-test-validator --version
+~~~
+
+Alternativa Surfpool:
+
+~~~bash
+!curl --proto '=https' --tlsv1.2 -sSfL https://run.surfpool.run/ | bash
+!export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; surfpool --version
+~~~
+
+No processo, configure `SURFPOOL_BIN` para o caminho retornado por `command -v
+surfpool` e `SURFPOOL_ENABLED=true`. Sem Surfpool, use
+`SOLANA_TEST_VALIDATOR_BIN=solana-test-validator`. Se nenhum binário estiver
+disponível, o resultado correto é `simulation_not_verified`; o pipeline não
+fabrica uma simulação.
+
+### Execução sem dry-run
+
+O comando de execução real suportado hoje é o modo `--case` sem `--dry-run`:
+
+~~~bash
+export SOLANA_TEST_VALIDATOR_BIN="$(command -v solana-test-validator)"
+export SURFPOOL_ENABLED=false
+python -m defi_recon.cli verify --case cases/lending_cdp.json --out findings_lending.jsonl --json
+~~~
+
+O caso deve conter `fork_accounts` com contas clonáveis e um
+`simulation_script`/`simulation_result_path`. O comando interno é equivalente
+a:
+
+~~~text
+solana-test-validator --reset --url mainnet-beta \
+  --clone <program> --clone <pool> --clone <mint> --clone <vault> --clone <oracle>
+~~~
+
+As contas específicas são as presentes no caso; não são inventadas pelo
+validator. `FORK_URL` controla a origem passada ao `--url` do validator e tem
+default `mainnet-beta`. `--no-dry-run` habilita a execução local no fluxo
+`verify --from-recon`; sem ele, esse fluxo permanece dry-run. Para um único
+caso, `verify --case ...` sem `--dry-run` também executa o fork.
+
+Os templates existentes são selecionados automaticamente por arquitetura quando
+o caso não fornece `simulation_script`. Eles são pontos de partida seguros e
+retornam `inconclusive` até que a sequência específica do protocolo seja
+implementada pelo operador:
+
+| Arquitetura | Sequência que o script deve reproduzir |
+|---|---|
+| `lending_cdp` | manipulação de oracle/LTV e comparação da valuation com o invariant |
+| `bridge` | replay local de attestation/estado da bridge |
+| `launchpad` | replay local de pool/estado/liquidez |
+
+### Critério e leitura do finding
+
+`simulation_verified` só é verdadeiro quando o resultado tem `status: verified`,
+fork `local`/`surfpool`, `reproduction: true` e `invariant_violated: true`.
+O executor preserva `net_usd` quando o script o informa; a avaliação econômica
+continua recalculando o líquido a partir de PnL e custos. Falhas preservam
+`cloned_accounts`, `validator_command`, `simulation_script` e `result_path`.
+Observe no JSON:
+
+~~~text
+verification_gates.simulation_verified
+simulation.reproduction
+simulation.invariant_violated
+economic_impact.net_usd
+state: candidate | verified_invariant | economic_impact_confirmed
+verification_gates.blocking_reasons
+~~~
+
+O estado econômico só avança com invariant verificado, reprodução, custos
+válidos, `net_usd > 0` e sem condições artificiais. Validator ausente,
+timeout, script ausente, resultado inválido ou `inconclusive` mantêm
+`simulation_not_verified` e não confirmam o finding.
+
+Smoke test local, sem mainnet:
+
+~~~bash
+python -m pytest tests/test_fork_smoke.py -q
+~~~
+
+Esse teste usa um processo mockado para validar o contrato `verified` e também
+o fallback fail-closed quando o validator não está instalado; não é uma
+verificação on-chain.
 
 Consulte .env.example e config.yaml: SOLANA_RPC_URL/_1…_7, INCIDENT_PROVIDER_*,
 INCIDENT_CACHE_TTL, DEFI_RECON_STORAGE, DEFI_RECON_SQLITE_PATH, DATABASE_URL,

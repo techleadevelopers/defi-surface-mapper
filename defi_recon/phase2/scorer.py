@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..evidence import evidence_source, is_usable_evidence
 from ..models import FindingRecord, SimulationResult
 from ..phase1.source_intel import build_documented_vulnerabilities
 from .economic import assess_economic_impact
@@ -32,19 +33,10 @@ def _record_evidence_provenance(record: dict[str, Any]) -> tuple[str | None, lis
     inferred_only: set[str] = set()
     successful_origins: set[str] = set()
 
-    def useful_payload(item: dict[str, Any]) -> bool:
-        for key in ("program_id", "id", "repo_url", "repository", "repo", "external_url",
-                    "commit_hash", "pda", "mint", "verified", "idl", "payload", "data"):
-            value = item.get(key)
-            if value is True or value not in (None, "", [], {}):
-                return True
-        return False
-
     def add_observation(item: dict[str, Any]) -> None:
-        status = str(item.get("status") or item.get("evidence_status") or "ok").strip().lower()
-        if status not in {"ok", "verified", "resolved"}:
+        if not is_usable_evidence(item):
             return
-        origin = _canonical_evidence_origin(item.get("source") or item.get("provider") or item.get("method"))
+        origin = _canonical_evidence_origin(evidence_source(item))
         if not origin:
             return
         if origin == "github" and item.get("official_candidate") is False:
@@ -52,8 +44,6 @@ def _record_evidence_provenance(record: dict[str, Any]) -> tuple[str | None, lis
             # independent direct proof; payload is not required for that label.
             origins.add(origin)
             inferred_only.add(origin)
-            return
-        if not useful_payload(item):
             return
         successful_origins.add(origin)
         if origin != "manual_override":

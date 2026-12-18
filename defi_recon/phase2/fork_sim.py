@@ -13,6 +13,7 @@ import sys
 from typing import Any
 
 from ..models import SimulationResult
+from .simulation_templates import template_for_architecture
 
 
 def _strict_bool(value: Any) -> bool:
@@ -38,6 +39,14 @@ def build_clone_args(accounts: list[str]) -> list[str]:
     return args
 
 
+def simulation_script_for_case(case: dict[str, Any]) -> str | None:
+    """Return an explicit script or the safe template for its architecture."""
+    script = case.get("simulation_script")
+    if script:
+        return str(script)
+    return template_for_architecture(str(case.get("architecture") or ""))
+
+
 def _stop_validator(proc: Any) -> None:
     try:
         terminate = getattr(proc, "terminate", None)
@@ -60,14 +69,16 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         return SimulationResult(fork="dry_run", status="dry_run")
 
     accounts = case.get("fork_accounts") or []
-    script = case.get("simulation_script")
+    script = simulation_script_for_case(case)
     result_path = case.get("simulation_result_path") or "simulation_result.json"
     surfpool = env.get("SURFPOOL_BIN") if _enabled(env.get("SURFPOOL_ENABLED")) else ""
     validator_fallback = env.get("SOLANA_TEST_VALIDATOR_BIN") or "solana-test-validator"
     use_surfpool = bool(surfpool and shutil.which(surfpool))
     validator_bin = surfpool if use_surfpool else validator_fallback
     fork_name = "surfpool" if use_surfpool else "local"
-    cmd = [validator_bin, "--reset", "--url", "mainnet-beta"] + build_clone_args(accounts)
+    fork_url = (env.get("FORK_URL") or cfg.get("phase2", {}).get("fork", {}).get("url")
+                or "mainnet-beta")
+    cmd = [validator_bin, "--reset", "--url", str(fork_url)] + build_clone_args(accounts)
     if not validator_available(cfg, env):
         return SimulationResult(fork="unavailable", status="unavailable",
                                 cloned_accounts=accounts, validator_command=cmd,
@@ -149,6 +160,7 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         rate_delta_pct=sim.get("rate_delta_pct"),
         flash_loan_size_sol=sim.get("flash_loan_size_sol"),
         pnl_usd=sim.get("pnl_usd"),
+        net_usd=sim.get("net_usd"),
         pool_impact_pct=sim.get("pool_impact_pct"),
         fees_costs_usd=sim.get("fees_costs_usd"),
         reproduction=reproduction,

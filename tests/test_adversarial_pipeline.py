@@ -138,12 +138,13 @@ def test_precision_structured_hypothesis_and_independent_source_passes_gates():
     candidate = {
         "architecture": "lending_cdp", "resolution": "resolved",
         "resolution_source": "solscan", "programs": [{
-            "program_id": "P", "source_evidence": [{"source": "github", "status": "ok"}],
+            "program_id": "P", "source_evidence": [{"source": "github", "status": "ok",
+                                                       "repo_url": "https://github.com/official/repo"}],
         }], "mints": [{"mint": "M"}], "fork_accounts": ["P"],
         "risk_surface": {"oracle": "oracle", "reproduction_method": "local fork",
                          "refutation_criterion": "invariant holds"},
         "hypothesis_invariant": "collateral_valuation_consistent == True",
-        "evidence": [{"source": "rpc", "status": "ok"}],
+            "evidence": [{"source": "rpc", "status": "ok", "program_id": "P"}],
         "search_evidence": [{"source": "solscan", "status": "ok", "program_id": "P"}],
     }
     result = score_precision(candidate, {})
