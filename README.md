@@ -847,6 +847,30 @@ ou `p3_liquidity_missing`). Com todos eles, o executor constrói os payloads
 Anchor, assina e envia somente no validator local, mantendo os gates de estado,
 evidência, validação independente e `net_usd > 0`.
 
+#### Runtime local Hylo e mÃºltiplos exploits
+
+O adapter aceita o envelope `{"exploits": [...]}`. Cada item Ã© validado contra
+o IDL e executado separadamente; para mais de um item, `fork_reset` Ã©
+obrigatÃ³rio. O runtime nÃ£o inventa layout, saldo ou conta: um decoder Anchor
+genÃ©rico sÃ³ Ã© criado quando o IDL contiver `accounts[].type.fields`.
+
+Configure explicitamente os recursos locais (os comandos devem retornar cÃ³digo
+0):
+
+```powershell
+$env:FORK_RPC_URL = "http://127.0.0.1:8899"
+$env:HYLO_ACCOUNTS_JSON = '{"hylo":{"address":"...","owner":"..."},"exo_pair":{"address":"...","owner":"..."}}'
+$env:HYLO_LIQUIDITY_COMMAND = "python scripts/hylo_liquidity_local.py"
+$env:HYLO_FORK_RESET_COMMAND = "python scripts/hylo_reset_local.py"
+python -m defi_recon.cli autonomous --program-id HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn --architecture token_contract --repo-url https://github.com/hylo-so/sdk --protocol hylo --no-dry-run
+```
+
+`FORK_URL=mainnet-beta` Ã© apenas a origem read-only dos `--clone` do
+`solana-test-validator`; transaÃ§Ãµes usam sempre `FORK_RPC_URL` local. O
+comando de liquidez deve provisionar saldo legÃ­timo e o reset deve restaurar o
+estado inicial entre candidatos. Sem IDL/layout, binding verificado, contas,
+liquidez ou reset, o finding permanece C com o bloqueio registrado.
+
 ### Binding IDL, bytecode e slot
 
 ### Gerador P3 via OpenRouter
