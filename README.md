@@ -374,6 +374,22 @@ válidos, `net_usd > 0` e sem condições artificiais. Validator ausente,
 timeout, script ausente, resultado inválido ou `inconclusive` mantêm
 `simulation_not_verified` e não confirmam o finding.
 
+### Estados de verificação
+
+`candidate` é o estado inicial. `verified_invariant` significa que a
+invariante foi verificada, mas não prova impacto econômico. O estado
+`economic_impact_confirmed` é o estado emitido pelo fluxo principal e exige,
+simultaneamente, evidência técnica da invariante, `reproduction: true`,
+`net_usd > 0` e `artificial_conditions: false`. Portanto, PnL bruto positivo,
+hipótese ou score não podem promovê-lo.
+
+`confirmed` permanece aceito somente como estado legado para compatibilidade
+com JSONL/consumidores antigos. Ele é deprecated, não é emitido pelo scorer e
+qualquer transição explícita para ele exige os mesmos requisitos técnicos e
+econômicos completos. As transições de confirmação partem de
+`verified_invariant`; falha, timeout ou evidência incompleta permanecem em
+`candidate`/`inconclusive` e nunca são convertidos em `confirmed`.
+
 Smoke test local, sem mainnet:
 
 ~~~bash
@@ -456,6 +472,34 @@ próxima fonte.
 
 `SOLANA_IDLS_URL` is optional. When empty, the catalog records
 `status: not_configured`, makes no request, and the cascade continues.
+
+#### Enrichment fallback configuration
+
+The effective enrichment order has one precedence rule: the comma-separated
+`ENRICHMENT_FALLBACK_ORDER` environment variable overrides
+`phase1.enrichment.fallback_order` in `config.yaml`, which overrides the
+built-in order only when neither is configured. Supported names are
+`github_repo_search`, `github_code_search`, `solscan_verification`, `otter_pda`,
+`idl_catalog`, `solscan_idl`, `metaplex`, `protocol_program_ids`, and
+`manual_override`. An unknown name fails closed with `invalid_fallback_order`
+and no enrichment source is called.
+
+There are two intentionally distinct execution paths:
+
+* `resolve_rpc_program_cascade` is the read-only runtime path used for known
+  program IDs. It follows the effective order, but skips GitHub, protocol-map,
+  and manual entries; it attempts the independent on-chain/catalog sources and
+  preserves each failure before continuing.
+* `attach_source_intel` is the batch recon path. It invokes the runtime cascade
+  per program and then merges source/deployment intelligence; unresolved
+  candidates may also use the GitHub identity path and the configured protocol
+  or manual enrichment. These paths share the same validated order but do not
+  make GitHub requests from the RPC runtime path.
+
+There is no default IDL catalog URL. An empty `SOLANA_IDLS_URL` is
+`not_configured`, not an error, and causes no HTTP request. To enable it, point
+the variable at a catalog JSON whose entries identify a program ID and contain
+the corresponding IDL/payload expected by the catalog lookup.
 To enable it, point the variable to an accessible `catalog.json`. The accepted
 format is a top-level list or an object containing `items`, for example:
 

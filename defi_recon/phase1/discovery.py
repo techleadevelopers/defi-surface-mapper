@@ -409,8 +409,11 @@ def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None
             found = discover_from_incidents(incidents, env, resolve_onchain=source != "github")
             if source == "github":
                 from .source_intel import enrich_unresolved_candidate
-                found = [enrich_unresolved_candidate(item, env, github_only=True,
-                                                      config=config) for item in found]
+                # GitHub-only discovery does not execute the runtime cascade;
+                # keep the legacy callable shape for integrations that wrap
+                # this enrichment hook.
+                found = [enrich_unresolved_candidate(item, env, github_only=True)
+                         for item in found]
             incident_resolved += sum(1 for item in found
                                      if item.get("id") and item.get("resolution") != "unresolved")
             all_cands += found

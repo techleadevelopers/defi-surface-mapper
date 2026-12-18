@@ -1,5 +1,6 @@
 phase1:
   enrichment:
+    # ENRICHMENT_FALLBACK_ORDER overrides this list; unknown names fail closed.
     fallback_order:
       - github_repo_search
       - github_code_search

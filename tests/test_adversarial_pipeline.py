@@ -863,6 +863,34 @@ def test_state_machine_rejects_unproven_or_invalid_transitions():
                             {"inconclusive_reason": "validator_timeout"}) == "inconclusive"
 
 
+def test_confirmed_is_legacy_only_and_requires_full_economic_proof():
+    import pytest
+    from defi_recon.phase2.state import DEPRECATED_STATES
+
+    assert "confirmed" in DEPRECATED_STATES
+    proof = {"invariant_verified": True, "economic_impact_confirmed": True,
+             "reproduction": True, "net_usd": 1.0,
+             "artificial_conditions": False}
+    assert transition_state("verified_invariant", "confirmed", proof) == "confirmed"
+    for field, value in (("reproduction", False), ("net_usd", 0),
+                         ("artificial_conditions", True)):
+        invalid = dict(proof)
+        invalid[field] = value
+        with pytest.raises(ValueError):
+            transition_state("verified_invariant", "confirmed", invalid)
+
+
+def test_finalize_finding_never_emits_legacy_confirmed_state():
+    finding = finalize_finding(
+        {"id": "legacy-state", "risk_surface": {}},
+        [{"text": "h", "invariant": "x == True",
+          "reproduction_method": "local", "refutation_criterion": "x is false"}],
+        [], _verified_simulation(), False, {"phase2": {"severity": {}}},
+    )
+    assert finding.state == "economic_impact_confirmed"
+    assert finding.state != "confirmed"
+
+
 def test_state_and_verification_gates_survive_serialization():
     finding = finalize_finding(
         {"id": "target", "risk_surface": {}}, [], [],
