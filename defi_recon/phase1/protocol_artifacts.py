@@ -14,7 +14,18 @@ CATALOG: dict[str, dict[str, Any]] = {
     "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD": {
         "protocol": "kamino", "architecture": "lending_cdp",
         "repo_url": "https://github.com/Kamino-Finance/klend",
-        "idl_paths": ("klend.json", "idl/klend.json", "target/idl/klend.json"),
+        # The Rust program and the generated IDL are published separately.
+        # Keep repo_url/source_repo_url pointed at the program source, while
+        # looking for the IDL in the SDK first and the interface crate second.
+        "source_repo_url": "https://github.com/Kamino-Finance/klend",
+        "idl_repos": (
+            ("https://github.com/Kamino-Finance/klend-sdk", ("src/idl/klend.json",)),
+            ("https://github.com/Kamino-Finance/klend", (
+                "libs/klend-interface/idl/klend.json",
+                "libs/klend-interface/src/idl/klend.json",
+                "libs/klend-interface/src/idl.json",
+            )),
+        ),
     },
     "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P": {
         "protocol": "pumpfun", "architecture": "launchpad",
@@ -91,6 +102,20 @@ def _fetch_idl(repo_url: str, paths: tuple[str, ...], env: dict[str, str]) -> tu
     return None, None, evidence
 
 
+def _fetch_idl_from_repositories(
+    repositories: tuple[tuple[str, tuple[str, ...]], ...],
+    env: dict[str, str],
+) -> tuple[dict[str, Any] | None, str | None, str | None, list[dict[str, Any]]]:
+    """Try ordered IDL repositories and retain provenance of the winner."""
+    evidence: list[dict[str, Any]] = []
+    for repo_url, paths in repositories:
+        idl, url, attempts = _fetch_idl(repo_url, paths, env)
+        evidence.extend(attempts)
+        if idl:
+            return idl, url, repo_url, evidence
+    return None, None, None, evidence
+
+
 def _fetch_source_snapshot(repo_url: str, env: dict[str, str]) -> dict[str, Any]:
     parts = _repo_parts(repo_url)
     if not parts:
@@ -129,13 +154,25 @@ def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) ->
     result.setdefault("protocol", entry["protocol"])
     result.setdefault("architecture", entry["architecture"])
     result.setdefault("repo_url", entry["repo_url"])
+    source_repo_url = str(entry.get("source_repo_url") or result["repo_url"])
+    result.setdefault("source_repo_url", source_repo_url)
     if isinstance(result.get("idl"), dict) and result["idl"].get("instructions"):
+        result.setdefault("source_snapshot", _fetch_source_snapshot(source_repo_url, env))
         return result
-    idl, url, evidence = _fetch_idl(result["repo_url"], entry["idl_paths"], env)
+    repositories = entry.get("idl_repos")
+    if repositories:
+        idl, url, idl_repo_url, evidence = _fetch_idl_from_repositories(repositories, env)
+    else:
+        idl, url, evidence = _fetch_idl(result["repo_url"], entry["idl_paths"], env)
+        idl_repo_url = result["repo_url"] if idl else None
     result["search_evidence"] = list(result.get("search_evidence") or []) + evidence
     if idl:
         result["idl"] = idl
         result["idl_url"] = url
+        result["idl_repo_url"] = idl_repo_url
         result["artifact_source"] = "official_github_idl"
-        result["source_snapshot"] = _fetch_source_snapshot(result["repo_url"], env)
+    # Source evidence is independent from IDL availability. This preserves a
+    # useful source snapshot while still leaving the planner fail-closed when
+    # no usable IDL was found.
+    result["source_snapshot"] = _fetch_source_snapshot(source_repo_url, env)
     return result
