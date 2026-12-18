@@ -42,6 +42,19 @@ def severity_from_pnl(pnl_usd: float | None, pool_impact_pct: float | None, cfg:
 def _hypothesis_quality(hypothesis: Any) -> dict[str, Any]:
     if isinstance(hypothesis, dict):
         return hypothesis
+    if hasattr(hypothesis, "to_dict"):
+        value = hypothesis.to_dict()
+        if isinstance(value, dict):
+            return value
+    structured = {
+        key: getattr(hypothesis, key)
+        for key in ("text", "invariant", "preconditions", "counter_evidence",
+                    "expected_outcome", "reproduction_method",
+                    "refutation_criterion", "quality")
+        if hasattr(hypothesis, key)
+    }
+    if structured:
+        return structured
     return {"text": str(hypothesis)}
 
 

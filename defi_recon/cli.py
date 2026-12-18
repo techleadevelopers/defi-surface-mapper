@@ -189,9 +189,19 @@ def _apply_manual_overrides(candidates: list[dict], path: str | None) -> list[di
             candidate["architecture"] = match["architecture"]
         current_surface = candidate.get("risk_surface") or {}
         override_surface = match.get("risk_surface") or {}
-        candidate["risk_surface"] = {**current_surface,
-                                      **{key: value for key, value in override_surface.items()
-                                         if value is not None and value != ""}}
+        merged_surface = dict(current_surface)
+        protected_evidence = {
+            "reproduction_method", "refutation_criterion",
+            "collateral_valuation_consistent", "liquidity_accounting_consistent",
+            "cache_window",
+        }
+        for key, value in override_surface.items():
+            if value is None or value == "":
+                continue
+            if key in protected_evidence and merged_surface.get(key) not in (None, ""):
+                continue
+            merged_surface[key] = value
+        candidate["risk_surface"] = merged_surface
         if match.get("fork_accounts"):
             candidate["fork_accounts"] = list(dict.fromkeys(
                 (candidate.get("fork_accounts") or []) + match["fork_accounts"]))

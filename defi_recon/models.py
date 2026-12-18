@@ -85,6 +85,8 @@ class RiskSurface:
     risk_correlation: list[dict[str, Any]] = field(default_factory=list)
     temporal_anomalies: list[dict[str, Any]] = field(default_factory=list)
     state_freshness: dict[str, Any] = field(default_factory=dict)
+    reproduction_method: Optional[str] = None
+    refutation_criterion: Optional[str] = None
 
 
 @dataclass
