@@ -779,7 +779,7 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     # an earlier recon-time score cannot be reused for that gate.
     rec["simulation"] = dict(sim.__dict__)
     rec.update(score_precision(rec, cfg))
-    caps = check_caps(rec)
+    caps = check_caps(rec, sim)
     finding = finalize_finding(rec, hs, ev, sim, caps, cfg)
     finding.verification = verify_finding(rec, finding.evidence, env)
     finding.incident_providers = rec.get("incident_providers", [])

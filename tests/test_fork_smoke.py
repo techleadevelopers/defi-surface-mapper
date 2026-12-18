@@ -211,6 +211,11 @@ def test_protocol_reference_sequence_verifies_and_advances_economic_state(tmp_pa
     assert simulation.reproduction is True
     assert simulation.invariant_violated is True
     assert simulation.net_usd == 10.0
+    assert simulation.artificial_conditions is False
+    assert simulation.caps_bypassed is True
+    assert simulation.command
+    assert simulation.script_hash == simulation.simulation_script_sha256
+    assert simulation.script_version == "1.0.0"
     assert simulation.cloned_accounts == case["fork_accounts"]
     assert simulation.simulation_script.endswith("scripts\\pumpfun_launchpad.py") or \
         simulation.simulation_script.endswith("scripts/pumpfun_launchpad.py")
@@ -223,6 +228,56 @@ def test_protocol_reference_sequence_verifies_and_advances_economic_state(tmp_pa
     assert finding.verification_gates["simulation_verified"] is True
     assert finding.state == "economic_impact_confirmed"
     assert finding.economic_impact["net_usd"] == 10.0
+    assert finding.simulation.command == simulation.command
+    assert finding.simulation.script_hash == simulation.script_hash
+    assert finding.simulation.script_version == simulation.script_version
+    assert finding.simulation.artificial_conditions is False
+
+
+def test_verified_simulation_is_economic_even_when_evidence_gate_fails():
+    from defi_recon.phase2.cap_check import check_caps
+    from defi_recon.phase2 import fork_sim
+
+    case = {
+        "id": "pumpfun-evidence-separated",
+        "protocol": "pumpfun",
+        "architecture": "launchpad",
+        "program_ids": ["11111111111111111111111111111111"],
+        "risk_surface": {"pool_reserves": ["POOL"]},
+        "gates_passed": False,
+        "precision_gates": [{"name": "evidence_quality", "passed": False}],
+    }
+    simulation = fork_sim.SimulationResult(
+        fork="local", status="verified", reproduction=True,
+        invariant_violated=True, pnl_usd=12.0, fees_costs_usd=2.0,
+        artificial_conditions=False, caps_bypassed=True,
+        command=["python", "pumpfun_launchpad.py"], script_hash="hash", script_version="1.0.0",
+    )
+    hypotheses = generate_hypotheses(case)
+    finding = finalize_finding(case, hypotheses, [], simulation, check_caps(case, simulation),
+                               {"phase2": {"severity": {}}})
+    assert finding.state == "economic_impact_confirmed"
+    assert finding.verification_gates["evidence_confidence"] is False
+    assert finding.verification_gates["technical_exploitability"] is True
+    assert finding.verification_gates["economic_viability"] is True
+    assert "caps_not_proven_bypassed" not in finding.verification_gates["blocking_reasons"]
+
+
+def test_caps_not_bypassed_remain_a_blocking_reason():
+    from defi_recon.phase2.cap_check import check_caps
+    from defi_recon.phase2 import fork_sim
+
+    case = {"id": "caps-block", "architecture": "launchpad",
+            "risk_surface": {"pool_reserves": ["POOL"]}}
+    simulation = fork_sim.SimulationResult(
+        fork="local", status="verified", reproduction=True,
+        invariant_violated=True, pnl_usd=12.0, fees_costs_usd=2.0,
+        artificial_conditions=False, caps_bypassed=False,
+    )
+    finding = finalize_finding(case, generate_hypotheses(case), [], simulation,
+                               check_caps(case, simulation), {"phase2": {"severity": {}}})
+    assert finding.state == "candidate"
+    assert "caps_not_proven_bypassed" in finding.verification_gates["blocking_reasons"]
 
 
 def test_protocol_without_reference_sequence_falls_back_inconclusive(tmp_path, monkeypatch):

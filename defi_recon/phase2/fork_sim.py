@@ -260,6 +260,10 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         "simulation_script": str(script) if script else None,
         "simulation_script_sha256": script_sha256,
         "simulation_script_version": script_version,
+        "script_hash": script_sha256,
+        "script_version": script_version,
+        "command": ([sys.executable, str(script)] if script and str(script).lower().endswith(".py")
+                     else [str(script)] if script else []),
         "result_path": result_path,
     }
     if path_error:
@@ -357,6 +361,7 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         reproduction=reproduction,
         invariant_violated=invariant_violated,
         artificial_conditions=sim.get("artificial_conditions"),
+        caps_bypassed=sim.get("caps_bypassed"),
         error=result_error,
         cloned_accounts=accounts,
         validator_command=cmd,

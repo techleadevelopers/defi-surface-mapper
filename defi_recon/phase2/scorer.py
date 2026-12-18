@@ -181,15 +181,29 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         blocking_reasons.append("contradictory_evidence")
     if primary.get("counter_evidence"):
         blocking_reasons.append("counter_evidence_present")
+    precision_gates = record.get("gates") or record.get("precision_gates") or []
+    failed_precision_names = {
+        gate.get("name") for gate in precision_gates
+        if isinstance(gate, dict) and gate.get("passed") is False
+    }
+    evidence_quality_failed = "evidence_quality" in failed_precision_names
+    non_evidence_precision_failure = bool(failed_precision_names - {"evidence_quality"})
     if not precision_passed:
         blocking_reasons.append("precision_gates_failed")
-        precision_gates = record.get("gates") or record.get("precision_gates") or []
         for gate in precision_gates:
             if isinstance(gate, dict) and gate.get("passed") is False:
                 reason = f"precision_gate:{gate.get('name', 'unknown')}"
                 if reason not in blocking_reasons:
                     blocking_reasons.append(reason)
-    verification_complete = not blocking_reasons
+    # Evidence confidence is deliberately independent from technical
+    # exploitability and economic viability. A local verified reproduction can
+    # prove the latter even when provider/source evidence is insufficient.
+    technical_blocking_reasons = list(blocking_reasons)
+    if evidence_quality_failed and not non_evidence_precision_failure:
+        technical_blocking_reasons = [reason for reason in technical_blocking_reasons
+                                      if reason not in {"precision_gates_failed",
+                                                        "precision_gate:evidence_quality"}]
+    verification_complete = not technical_blocking_reasons
     initial_state = "verified_invariant" if verification_complete else "candidate"
     documented_score = min(100, documented_score + len(contradictions) *
                            cfg.get("phase2", {}).get("documented_vulnerabilities", {})
@@ -200,7 +214,6 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
                       "verification_complete": verification_complete}
     economic = assess_economic_impact(economic_input, record)
     evidence_basis, evidence_origins = _record_evidence_provenance(record)
-    precision_gates = record.get("gates") or record.get("precision_gates") or []
     evidence_gate = next((gate for gate in precision_gates
                           if isinstance(gate, dict) and gate.get("name") == "evidence_quality"), None)
     if evidence_gate is not None and evidence_gate.get("passed") is False:
@@ -230,6 +243,8 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
              "artificial_conditions": economic["artificial_conditions"]},
         )
     exploitable = economic["state"] == "economic_impact_confirmed"
+    technical_exploitability = not technical_blocking_reasons
+    economic_viability = economic["state"] == "economic_impact_confirmed"
     sev = severity_from_pnl(sim.pnl_usd, sim.pool_impact_pct, cfg) if exploitable else "info"
     severity_rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
     for doc in documented:
@@ -266,7 +281,11 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         refutation_criterion=refutation,
         hypothesis_quality=quality if invariant_ready else 0.0,
         economic_impact=economic,
-        verification_gates={"passed": verification_complete, "blocking_reasons": blocking_reasons,
+        verification_gates={"passed": technical_exploitability and economic_viability,
+                            "evidence_confidence": not evidence_quality_failed,
+                            "technical_exploitability": technical_exploitability,
+                            "economic_viability": economic_viability,
+                            "blocking_reasons": blocking_reasons,
                             "precision_present": precision_present,
                             "precision_gate_failures": [reason for reason in blocking_reasons
                                                          if reason.startswith("precision_gate:")],
