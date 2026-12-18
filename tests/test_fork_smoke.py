@@ -79,6 +79,8 @@ def test_local_fork_smoke_verified_result_advances_state(tmp_path, monkeypatch):
     assert simulation.invariant_violated is True
     assert simulation.cloned_accounts == ["POOL", "ORACLE"]
     assert simulation.simulation_script == str(script)
+    assert simulation.observed["slot_reference"] == 10
+    assert simulation.net_usd == 10
 
     finding = finalize_finding(
         {
@@ -447,6 +449,84 @@ def test_executor_observation_is_idempotent_without_duplicate_evidence():
     second = _observed_diff(before, after)
     assert first == second
     assert len(first[1]) == 1
+    evidence = first[1][0]
+    assert set(("account", "slot", "before", "after", "diff", "criterion")) <= set(evidence)
+    assert evidence["criterion"] == "executor_state_diff"
+
+
+def test_script_supplied_evidence_is_not_independent_proof():
+    from defi_recon.phase2.fork_sim import _independent_validation
+
+    result = _independent_validation(
+        {"invariant_violated": True},
+        {"slot": 2, "invariant_violated": True},
+        {},
+        [{"type": "textual_claim", "account": "POOL"}],
+    )
+    assert result["passed"] is False
+    assert result["status"] == "missing"
+    assert result["provenance"]["evidence_status"] == "missing_or_invalid"
+
+
+def test_result_size_limit_is_fail_closed(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    result_path = tmp_path / "oversized-result.json"
+    script = tmp_path / "sequence.py"
+    script.write_text("pass\n", encoding="utf-8")
+    result_path.write_bytes(b"{" + b" \"padding\": \"" + b"x" * (fork_sim.MAX_SIMULATION_RESULT_BYTES + 1) + b"\"}")
+
+    class Process:
+        returncode = 0
+        def wait(self, timeout):
+            return None
+
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(fork_sim.subprocess, "run",
+                        lambda *a, **k: type("Result", (), {"returncode": 0})())
+    result = fork_sim.run_simulation(
+        {"fork_accounts": ["POOL"], "simulation_script": str(script),
+         "simulation_result_path": str(result_path)},
+        {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
+    assert result.status == "inconclusive"
+    assert result.error == "simulation_result_too_large"
+
+
+def test_observation_rpc_rejects_nonlocal_endpoint():
+    from defi_recon.phase2.fork_sim import _fork_rpc_url
+
+    assert _fork_rpc_url({}, {"FORK_RPC_URL": "https://api.mainnet-beta.solana.com"}) == \
+        "http://127.0.0.1:8899"
+
+
+def test_fork_snapshot_is_incomplete_when_any_required_account_is_absent(monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    def rpc(_url, method, params):
+        if method == "getSlot":
+            return 42
+        account = params[0]
+        if method == "getAccountInfo":
+            return {"value": {} if account == "POOL" else None}
+        if method == "getBalance":
+            return {"value": 100}
+        return None
+
+    monkeypatch.setattr(fork_sim, "_rpc_call", rpc)
+    assert fork_sim._read_fork_state("http://127.0.0.1:8899", ["POOL", "MISSING"]) == {}
+
+
+def test_executor_economic_assessment_ignores_declared_net_and_rejects_bad_units():
+    from defi_recon.phase2.fork_sim import _executor_economic_assessment
+
+    observed = {"pnl_usd": 100, "fees_costs_usd": 10,
+                "slippage_usd": 5, "capital_usd": 20, "net_usd": 999999}
+    result = _executor_economic_assessment(observed)
+    assert result["net_usd"] == 65
+    invalid = _executor_economic_assessment({**observed, "units": "SOL"})
+    assert invalid["net_usd"] is None
+    assert invalid["units_valid"] is False
 
 
 def test_contradictory_observation_blocks_promotion():

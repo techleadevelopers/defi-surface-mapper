@@ -665,7 +665,9 @@ as facts. After the local validator starts, it queries only the local RPC
 after the sequence. The observed payload records slot, account state before and
 after, account type/owner, balances, relevant data digest, provenance, and the
 executor-computed diff. Each actual change produces `simulation_evidence`
-containing account, slot, and diff.
+containing account, slot, complete before/after snapshots, a computed diff, and
+the executor criterion (`executor_state_diff`). Textual evidence or evidence
+written by the script is retained only as an untrusted declaration.
 
 If the local RPC, accounts, or state diff is unavailable,
 `observed_state`/`simulation_evidence` remain empty and promotion is blocked.
@@ -673,7 +675,14 @@ The executor validates declared `caps_bypassed` and `invariant_violated` against
 executor observations and records per-field results in
 `independent_validation` with `valid`, `invalid`, or `missing` status and RPC
 provenance; this remains a separate gate. Any `independent_validation` object
-written by the script is ignored.
+written by the script is ignored. Operator code runs as a child process with a
+sanitized environment, timeout and memory/CPU limits where supported, and no
+inherited API credentials. Result paths reject traversal, symlinks, and
+out-of-directory writes; the JSON result is schema- and size-validated. The
+executor records the script SHA-256 and declared version and gives the child
+only the local fork RPC address. Hard OS network/filesystem isolation is
+platform-dependent; deployments requiring it should run this worker in a
+container or VM with network egress disabled and a read-only source mount.
 
 Economic confirmation requires executor-observed `pnl_usd`, `fees_costs_usd`,
 `slippage_usd`, and `capital_usd`. The calculation is
