@@ -89,6 +89,12 @@ def _base58_decode(value: str) -> bytes:
 
 
 OTTER_VERIFY_PROGRAM_ID = "verifycLy8mB96wd9wqq3WDXQwM4oU6r42Th37Db9fC"
+SOLANA_BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+
+def is_valid_solana_address(value: Any) -> bool:
+    """Validate the textual Solana address contract before any lookup."""
+    return bool(SOLANA_BASE58_RE.fullmatch(str(value or "").strip()))
 
 
 def _ed25519_on_curve(public_key: bytes) -> bool:
@@ -251,6 +257,10 @@ def resolve_rpc_program_cascade(program_id: str, env: dict[str, str], mint: str 
     GitHub entries are intentionally skipped here: RPC/runtime discovery never
     opens GitHub search, but continues with Solscan/Otter/IDL/Metaplex.
     """
+    if not is_valid_solana_address(program_id):
+        return {"resolution_source": "none", "resolution_reason": "invalid_program_id",
+                "search_evidence": [{"source": "program_id_validation",
+                                     "status": "invalid_program_id"}]}
     evidence: list[dict[str, Any]] = []
     rpc_url = env.get("SOLANA_RPC_URL", "")
     direct_steps = {"solscan_verification", "otter_pda", "idl_catalog", "solscan_idl", "metaplex"}
@@ -1252,6 +1262,12 @@ def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] |
                 mappings[name.strip().lower()] = value.strip()
         identity = mappings.get(str(result.get("protocol", "")).lower())
         method = "protocol_map" if identity else method
+    if identity and not is_valid_solana_address(identity):
+        result["resolution"] = "unresolved"
+        result["resolution_reason"] = "invalid_program_id"
+        result["search_evidence"] = [{"source": "program_id_validation",
+                                       "status": "invalid_program_id"}]
+        return result
     if identity and env:
         # Once a program id is known, query independent on-chain/source
         # registries even if GitHub was rate-limited or returned candidates.

@@ -13,7 +13,8 @@ _EVIDENCE_ORIGINS = {"github", "github_oficial", "github_official", "solscan", "
                      "otter_pda", "otter_verify_pda", "solscan_verification",
                      "solscan_idl", "manual_override", "rpc"}
 _EVIDENCE_FAILURES = {"", "none", "empty", "unavailable", "error", "failed",
-                      "inconclusive", "github_token_missing", "github_search_inconclusive"}
+                      "inconclusive", "unsupported", "not_configured", "timeout",
+                      "http_401", "http_404", "github_token_missing", "github_search_inconclusive"}
 
 
 def _canonical_evidence_origin(value: Any) -> str | None:
@@ -29,6 +30,38 @@ def _record_evidence_provenance(record: dict[str, Any]) -> tuple[str | None, lis
     """Return finding-level provenance; hypotheses are never evidence origins."""
     origins: set[str] = set()
     inferred_only: set[str] = set()
+    successful_origins: set[str] = set()
+
+    def useful_payload(item: dict[str, Any]) -> bool:
+        for key in ("program_id", "id", "repo_url", "repository", "repo", "external_url",
+                    "commit_hash", "pda", "mint", "verified", "idl", "payload", "data"):
+            value = item.get(key)
+            if value is True or value not in (None, "", [], {}):
+                return True
+        return False
+
+    def add_observation(item: dict[str, Any]) -> None:
+        status = str(item.get("status") or item.get("evidence_status") or "ok").strip().lower()
+        if status not in {"ok", "verified", "resolved"}:
+            return
+        origin = _canonical_evidence_origin(item.get("source") or item.get("provider") or item.get("method"))
+        if not origin:
+            return
+        if origin == "github" and item.get("official_candidate") is False:
+            # A known third-party result is traceable inferred context, never
+            # independent direct proof; payload is not required for that label.
+            origins.add(origin)
+            inferred_only.add(origin)
+            return
+        if not useful_payload(item):
+            return
+        successful_origins.add(origin)
+        if origin != "manual_override":
+            origins.add(origin)
+        if item.get("official_candidate") is True:
+            origins.discard("github")
+            origins.add("github_oficial")
+            successful_origins.add("github_oficial")
     basis_payload = record.get("evidence_origins") or {}
     if isinstance(basis_payload, dict):
         direct_values = basis_payload.get("direct") or []
@@ -40,51 +73,31 @@ def _record_evidence_provenance(record: dict[str, Any]) -> tuple[str | None, lis
         values = basis_payload
     else:
         values = []
-    for value in values:
-        origin = _canonical_evidence_origin(value)
-        if origin:
-            origins.add(origin)
-
-    resolution = _canonical_evidence_origin(record.get("resolution_source"))
-    if resolution:
-        origins.add(resolution)
+    declared_origins = {_canonical_evidence_origin(value) for value in values}
+    declared_origins.discard(None)
     if str(record.get("resolution_source") or "").lower() == "manual_override":
         origins.add("manual_override")
 
-    for item in record.get("search_evidence") or []:
+    all_evidence = list(record.get("evidence") or []) + list(record.get("search_evidence") or [])
+    for item in all_evidence:
         if not isinstance(item, dict):
             continue
-        status = str(item.get("status") or "ok").strip().lower()
-        if status in _EVIDENCE_FAILURES:
-            continue
-        origin = _canonical_evidence_origin(item.get("source") or item.get("provider") or item.get("method"))
-        if origin == "github" and item.get("official_candidate") is False:
-            origins.add(origin)
-            inferred_only.add(origin)
-            continue
-        if origin and origin != "manual_override":
-            origins.add(origin)
-        if item.get("official_candidate") is True:
-            origins.discard("github")
-            origins.add("github_oficial")
+        add_observation(item)
     for program in record.get("programs") or []:
         if not isinstance(program, dict):
             continue
         for item in (program.get("source_evidence") or []) + (program.get("deployment_evidence") or []):
             if not isinstance(item, dict):
                 continue
-            status = str(item.get("status") or item.get("evidence_status") or "ok").strip().lower()
-            if status in _EVIDENCE_FAILURES:
-                continue
-            origin = _canonical_evidence_origin(item.get("source") or item.get("provider") or item.get("method"))
-            if origin == "github" and item.get("official_candidate") is False:
-                origins.add(origin)
-                inferred_only.add(origin)
-                continue
-            if origin and origin != "manual_override":
-                origins.add(origin)
+            add_observation(item)
 
     direct = origins - {"manual_override"} - inferred_only
+    direct &= successful_origins
+    declared_direct = {origin for origin in declared_origins if origin in successful_origins}
+    direct |= declared_direct
+    resolution = _canonical_evidence_origin(record.get("resolution_source"))
+    if resolution in successful_origins and resolution != "manual_override":
+        direct.add(resolution)
     inferred_marker = False
     if isinstance(record.get("evidence_basis"), dict):
         inferred_marker = bool(record["evidence_basis"].get("inferred"))
@@ -197,6 +210,23 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
                       "verification_complete": verification_complete}
     economic = assess_economic_impact(economic_input, record)
     evidence_basis, evidence_origins = _record_evidence_provenance(record)
+    precision_gates = record.get("gates") or record.get("precision_gates") or []
+    evidence_gate = next((gate for gate in precision_gates
+                          if isinstance(gate, dict) and gate.get("name") == "evidence_quality"), None)
+    if evidence_gate is not None and evidence_gate.get("passed") is False:
+        # A finding must not retain a direct label when its evidence gate failed.
+        evidence_origins = [origin for origin in evidence_origins
+                            if origin == "manual_override"]
+        evidence_basis = "inferred" if evidence_origins or record.get("risk_surface") else None
+    elif evidence_gate is not None and evidence_gate.get("passed") is True and not evidence_origins:
+        # Conversely, a passing evidence gate without an independent observation
+        # is inconsistent and is failed closed at finding construction time.
+        evidence_basis = "inferred" if record.get("risk_surface") else None
+        if "precision_gates_failed" not in blocking_reasons:
+            blocking_reasons.append("precision_gates_failed")
+        if "precision_gate:evidence_quality" not in blocking_reasons:
+            blocking_reasons.append("precision_gate:evidence_quality")
+        verification_complete = False
     if economic["state"] == "economic_impact_confirmed":
         verified_state = transition_state(
             "candidate", "verified_invariant",
