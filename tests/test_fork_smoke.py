@@ -22,14 +22,22 @@ def test_local_fork_smoke_verified_result_advances_state(tmp_path, monkeypatch):
     script = tmp_path / "run_case.py"
     script.write_text(
         "import json; json.dump({"
-        "'status': 'verified', 'reproduction': True, 'invariant_violated': True, "
-        "'artificial_conditions': False, 'pnl_usd': 12, 'fees_costs_usd': 2"
-        "}, open(r'" + str(result_path).replace("\\", "\\\\") + "', 'w'))",
+            "'status': 'verified', 'reproduction': True, 'invariant_violated': True, "
+            "'artificial_conditions': False, 'pnl_usd': 12, 'fees_costs_usd': 2, "
+            "'observed': {'cap_after': 0, 'state_diff': {'invariant': 'violated'}}, "
+            "'evidence': [{'type': 'state_diff', 'account': 'POOL'}], "
+            "'independent_validation': {'passed': True}, "
+            "'economic': {'pnl_usd': 12, 'fees_costs_usd': 2, 'net_usd': 10}"
+            "}, open(r'" + str(result_path).replace("\\", "\\\\") + "', 'w'))",
         encoding="utf-8",
     )
     result_path.write_text(json.dumps({
         "status": "verified", "reproduction": True, "invariant_violated": True,
         "artificial_conditions": False, "pnl_usd": 12, "fees_costs_usd": 2,
+        "observed": {"cap_after": 0, "state_diff": {"invariant": "violated"}},
+        "evidence": [{"type": "state_diff", "account": "POOL"}],
+        "independent_validation": {"passed": True},
+        "economic": {"pnl_usd": 12, "fees_costs_usd": 2, "net_usd": 10},
     }), encoding="utf-8")
 
     class Process:
@@ -201,6 +209,7 @@ def test_protocol_reference_sequence_verifies_and_advances_economic_state(tmp_pa
         "architecture": "launchpad",
         "fork_accounts": ["PUMP_PROGRAM", "LAUNCH_POOL"],
         "risk_surface": {"pool_reserves": ["LAUNCH_POOL"]},
+        "simulation_result_dir": str(tmp_path),
         "simulation_result_path": str(result_path),
     }
     simulation = run_simulation(
@@ -223,18 +232,24 @@ def test_protocol_reference_sequence_verifies_and_advances_economic_state(tmp_pa
 
     hypotheses = generate_hypotheses(case)
     assert hypotheses and hypotheses[0].invariant == "launch_state_consistent == True"
-    finding = finalize_finding(case, hypotheses, [], simulation, False,
+    from defi_recon.phase2.cap_check import check_caps
+    finding = finalize_finding(case, hypotheses, [], simulation, check_caps(case, simulation),
                                {"phase2": {"severity": {}}})
     assert finding.verification_gates["simulation_verified"] is True
-    assert finding.state == "economic_impact_confirmed"
+    assert finding.state == "candidate"
+    assert finding.data_source == "synthetic_fixture"
+    assert "caps_not_proven_bypassed" in finding.verification_gates["blocking_reasons"]
     assert finding.economic_impact["net_usd"] == 10.0
     assert finding.simulation.command == simulation.command
     assert finding.simulation.script_hash == simulation.script_hash
     assert finding.simulation.script_version == simulation.script_version
     assert finding.simulation.artificial_conditions is False
+    assert simulation.reference_only is True
+    assert finding.reference_only is True
+    assert finding.economic_impact["reference_only"] is True
 
 
-def test_verified_simulation_is_economic_even_when_evidence_gate_fails():
+def test_declared_caps_without_observable_evidence_do_not_promote():
     from defi_recon.phase2.cap_check import check_caps
     from defi_recon.phase2 import fork_sim
 
@@ -256,11 +271,8 @@ def test_verified_simulation_is_economic_even_when_evidence_gate_fails():
     hypotheses = generate_hypotheses(case)
     finding = finalize_finding(case, hypotheses, [], simulation, check_caps(case, simulation),
                                {"phase2": {"severity": {}}})
-    assert finding.state == "economic_impact_confirmed"
-    assert finding.verification_gates["evidence_confidence"] is False
-    assert finding.verification_gates["technical_exploitability"] is True
-    assert finding.verification_gates["economic_viability"] is True
-    assert "caps_not_proven_bypassed" not in finding.verification_gates["blocking_reasons"]
+    assert finding.state == "candidate"
+    assert "caps_not_proven_bypassed" in finding.verification_gates["blocking_reasons"]
 
 
 def test_caps_not_bypassed_remain_a_blocking_reason():
@@ -278,6 +290,81 @@ def test_caps_not_bypassed_remain_a_blocking_reason():
                                check_caps(case, simulation), {"phase2": {"severity": {}}})
     assert finding.state == "candidate"
     assert "caps_not_proven_bypassed" in finding.verification_gates["blocking_reasons"]
+
+
+def test_lending_economic_confirmation_requires_complete_cost_model():
+    from defi_recon.phase2.cap_check import check_caps
+    from defi_recon.phase2 import fork_sim
+
+    case = {"id": "lending-costs", "architecture": "lending_cdp",
+            "risk_surface": {"oracle": "ORACLE", "pool_reserves": ["POOL"]}}
+    simulation = fork_sim.SimulationResult(
+        fork="local", status="verified", reproduction=True, invariant_violated=True,
+        artificial_conditions=False, data_source="operator_script", caps_bypassed=True,
+        pnl_usd=12.0, fees_costs_usd=2.0,
+        observed={"cap_after": 0, "state_diff": {"invariant": "violated"}},
+        evidence=[{"type": "state_diff", "account": "POOL"}],
+        independent_validation={"passed": True},
+        economic={"pnl_usd": 12.0, "fees_costs_usd": 2.0, "net_usd": 10.0},
+    )
+    finding = finalize_finding(case, generate_hypotheses(case), [], simulation,
+                               check_caps(case, simulation), {"phase2": {"severity": {}}})
+    assert finding.state == "verified_invariant"
+    assert finding.economic_impact["economic_complete"] is False
+
+
+def test_contradictory_observation_blocks_promotion():
+    from defi_recon.phase2.cap_check import check_caps
+    from defi_recon.phase2 import fork_sim
+
+    case = {"id": "lending-contradiction", "architecture": "lending_cdp",
+            "risk_surface": {"oracle": "ORACLE", "pool_reserves": ["POOL"]}}
+    simulation = fork_sim.SimulationResult(
+        fork="local", status="verified", reproduction=True, invariant_violated=True,
+        artificial_conditions=False, data_source="operator_script", caps_bypassed=True,
+        pnl_usd=12.0, fees_costs_usd=2.0,
+        observed={"cap_after": 0, "state_diff": {"invariant": "violated"},
+                  "contradictions": [{"field": "cap"}]},
+        evidence=[{"type": "contradiction", "account": "POOL"}],
+        independent_validation={"passed": False},
+        economic={"pnl_usd": 12.0, "fees_costs_usd": 2.0, "net_usd": 10.0,
+                  "capital_usd": 100.0, "slippage_usd": 1.0},
+    )
+    finding = finalize_finding(case, generate_hypotheses(case), [], simulation,
+                               check_caps(case, simulation), {"phase2": {"severity": {}}})
+    assert finding.state == "candidate"
+    assert "contradictory_simulation_observation" in finding.verification_gates["blocking_reasons"]
+
+
+def test_synthetic_lending_fixture_is_not_economic_confirmation():
+    from defi_recon.phase2.cap_check import check_caps
+    from defi_recon.phase2 import fork_sim
+
+    case = {"id": "synthetic-lending", "architecture": "lending_cdp",
+            "risk_surface": {"oracle": "ORACLE", "pool_reserves": ["POOL"]}}
+    simulation = fork_sim.SimulationResult(
+        fork="local", status="verified", reproduction=True, invariant_violated=True,
+        artificial_conditions=False, data_source="synthetic_fixture", caps_bypassed=True,
+        pnl_usd=12.0, fees_costs_usd=2.0,
+        observed={"cap_after": 0, "state_diff": {"invariant": "violated"}},
+        evidence=[{"type": "state_diff", "account": "POOL"}],
+        independent_validation={"passed": True},
+        economic={"pnl_usd": 12.0, "fees_costs_usd": 2.0, "net_usd": 10.0,
+                  "capital_usd": 100.0, "slippage_usd": 1.0},
+    )
+    finding = finalize_finding(case, generate_hypotheses(case), [], simulation,
+                               check_caps(case, simulation), {"phase2": {"severity": {}}})
+    assert finding.state == "verified_invariant"
+    assert finding.data_source == "synthetic_fixture"
+    assert finding.economic_impact["data_source"] == "synthetic_fixture"
+
+
+def test_real_data_source_is_rejected_by_local_executor():
+    from defi_recon.phase2.fork_sim import run_simulation
+
+    result = run_simulation({"data_source": "real", "fork_accounts": ["POOL"]}, {}, {}, False)
+    assert result.status == "inconclusive"
+    assert result.error == "real_data_source_not_allowed_in_local_fork"
 
 
 def test_protocol_without_reference_sequence_falls_back_inconclusive(tmp_path, monkeypatch):

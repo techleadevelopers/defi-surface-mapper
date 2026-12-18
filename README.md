@@ -177,6 +177,16 @@ descoberta orientada por incidentes, habilite `incidents` em
 explicitamente citados viram candidatos `source: incident` com reference, data e
 provenance preservados. A opção seed-based `launchpad` continua independente.
 
+`verify_ready` é exatamente a contagem de `queue: verify`. Recon e verify
+deduplicam candidatos pelo id estável (ou por program/mint/pool quando não há
+id), e uma segunda execução reutiliza o mesmo arquivo de finding em vez de
+criar sufixos ou findings duplicados.
+
+Um override manual aplicado durante recon/verify é uma decisão operacional
+explícita: ele resolve o candidato e o coloca em `queue: verify`. Sem esse
+override, registros em `queue: research` não são processados por
+`verify --from-recon`.
+
 ## Arquitetura e funções
 
 ### Entrada
@@ -436,6 +446,18 @@ do script ou em `simulation_result_dir` explicitamente configurado. Componentes
 ser aceito: `status`, `reproduction` e `invariant_violated` têm tipos/valores
 controlados, e valores econômicos devem ser numéricos finitos ou `null`.
 
+O resultado mantém campos separados: `declared` contém afirmações do script;
+`observed` contém estado/diffs observados no fork; `evidence` referencia contas,
+transações ou diffs; `economic` contém PnL, fees, slippage, capital e `net_usd`;
+`independent_validation` registra validação adicional. `caps_bypassed: true`
+sozinho nunca libera o gate: é necessário estado observável, evidência e
+validação independente. `simulation.data_source` distingue
+`synthetic_fixture`, `operator_script` e `real`; execuções locais não são
+classificadas automaticamente como exploração real.
+`simulation.reference_only` e o mesmo campo no finding identificam sequências
+de referência que não devem ser apresentadas como exploração real; fixtures
+locais usam `synthetic_fixture` e não promovem impacto econômico confirmado.
+
 O finding preserva `simulation_script_sha256` e `simulation_script_version`
 (declarada como `SIMULATION_SCRIPT_VERSION` ou `__version__`), inclusive nas
 falhas após o script ser localizado.
@@ -450,6 +472,12 @@ substituí-lo por uma sequência específica e evidência apropriada.
 Os templates embutidos por arquitetura apenas gravam o erro
 `operator_<architecture>_sequence_required` e permanecem inconclusivos até o
 operador fornecer a sequência específica.
+
+Há fixtures sintéticas determinísticas em
+`scripts/fixtures/lending_cdp/` para limite respeitado, limite violado,
+evidência insuficiente, estado inconsistente e resultados econômicos negativo
+ou positivo. Elas são contratos locais de validação, não reproduções de Kamino
+ou Marginfi e não promovem `economic_impact_confirmed`.
 
 ### Estados de verificação
 

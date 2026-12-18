@@ -55,6 +55,15 @@ JSONL / SQLite / PostgreSQL (storage.py)
 
 O elo explícito entre fases é `cmd_verify --from-recon`: carrega os JSONL indicados, aplica overrides, seleciona `queue == "verify"`, executa `_verify_case` e grava findings ([`cli.py:731`](defi_recon/cli.py#L731)). O argumento `--input` do recon aceita múltiplos arquivos e listas separadas por vírgula ([`cli.py:536`](defi_recon/cli.py#L536)).
 
+`verify_ready` é a contagem de registros com `queue == "verify"`; resolução
+isolada não autoriza processamento. Recon e verify deduplicam ids/candidatos
+repetidos e persistem findings no mesmo caminho determinístico em execuções
+repetidas. `override add` mescla por id, program ou mint e remove duplicatas
+existentes durante a mesclagem.
+Um override manual aplicado durante recon/verify resolve o candidato e força
+explicitamente sua entrada na fila `verify`; sem override, `queue == "research"`
+é ignorado por `verify --from-recon`.
+
 ## 3. Módulos e contratos
 
 ### 3.1 CLI e modelos
@@ -191,6 +200,18 @@ Templates estruturados são condicionais: `lending_cdp` usa consistência de val
 `transition_state` permite os estados `candidate`, `verified_invariant`, `economic_impact_confirmed`, `confirmed`, `rejected` e `inconclusive`, mas exige evidência específica: invariant verificado para `verified_invariant`; evidência técnica e econômica para confirmação; evidência de rejeição ou motivo explícito para os estados correspondentes ([`state.py:27`](defi_recon/phase2/state.py#L27)).
 
 `assess_economic_impact` calcula `net = pnl - fees`, rejeita valores não finitos e só retorna `economic_impact_confirmed` com invariant técnico, reprodução, net positivo e `artificial_conditions is False` ([`economic.py:16`](defi_recon/phase2/economic.py#L16)). `severity_from_pnl` usa impacto do pool e PnL, com os limiares do YAML; vulnerabilidades documentadas podem elevar severidade, mas documentação não substitui simulação.
+
+`SimulationResult` separa `declared`, `observed`, `evidence`, `economic` e
+`independent_validation`. A declaração `caps_bypassed=true` não é suficiente:
+o cap só deixa de bloquear quando há estado observável, evidência e validação
+independente. `data_source` é `synthetic_fixture`, `operator_script` ou `real`;
+os scripts locais de referência não são exploração on-chain. Para
+`lending_cdp`, o modelo econômico também exige capital, slippage e custos
+completos. Contradições, validação independente ausente ou dados incompletos
+mantêm o finding não confirmado.
+`reference_only` é propagado do JSON produzido pelo script para
+`SimulationResult`, `FindingRecord` e `economic_impact`; identifica fixtures ou
+sequências de referência e não é evidência de exploração real.
 
 Os gates são independentes: `evidence_confidence` representa a qualidade/proveniência das fontes; `technical_exploitability` representa a reprodução local do invariant, incluindo caps; e `economic_viability` representa o impacto líquido validado. Portanto, uma simulação local verificada pode avançar para `verified_invariant` e `economic_impact_confirmed` mesmo com `evidence_quality` reprovada, enquanto ausência de simulação verificada ou caps não bypassados mantém o finding como candidato.
 

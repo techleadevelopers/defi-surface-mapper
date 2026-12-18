@@ -48,6 +48,22 @@ def _script_metadata(script: str | None) -> tuple[str | None, str | None]:
     return digest, match.group(1).decode("utf-8", "replace") if match else "unknown"
 
 
+def _data_source_for_case(case: dict[str, Any], script: str | None) -> str:
+    """Classify provenance without treating a local script as real-chain data."""
+    explicit = case.get("data_source")
+    if explicit in {"synthetic_fixture", "operator_script", "real"}:
+        return explicit
+    if script:
+        script_path = Path(script).resolve()
+        repo_scripts = Path(__file__).resolve().parents[2] / "scripts"
+        template_root = Path(__file__).resolve().parent / "simulation_templates"
+        if _path_is_within(script_path, repo_scripts) or _path_is_within(script_path, template_root):
+            return "synthetic_fixture"
+    if case.get("simulation_script"):
+        return "operator_script"
+    return "operator_script"
+
+
 def _script_timeout(cfg: dict, env: dict) -> float:
     raw = env.get("FORK_SCRIPT_TIMEOUT_S") or cfg.get("phase2", {}).get("fork", {}).get("script_timeout_s")
     try:
@@ -138,6 +154,8 @@ def _valid_number(value: Any) -> bool:
 def _validate_result_schema(value: Any) -> tuple[bool, str | None]:
     if not isinstance(value, dict):
         return False, "simulation_result_not_object"
+    if "reference_only" in value and not isinstance(value["reference_only"], bool):
+        return False, "simulation_result_schema_invalid"
     if not isinstance(value.get("status"), str) or value["status"] not in {"verified", "inconclusive"}:
         return False, "simulation_result_schema_invalid"
     for key in ("reproduction", "invariant_violated"):
@@ -148,6 +166,14 @@ def _validate_result_schema(value: Any) -> tuple[bool, str | None]:
             return False, "simulation_result_schema_invalid"
     if "artificial_conditions" in value and value["artificial_conditions"] is not None \
             and not isinstance(value["artificial_conditions"], bool):
+        return False, "simulation_result_schema_invalid"
+    for key in ("declared", "observed", "economic", "independent_validation"):
+        if key in value and not isinstance(value[key], dict):
+            return False, "simulation_result_schema_invalid"
+    if "evidence" in value and not isinstance(value["evidence"], (list, dict)):
+        return False, "simulation_result_schema_invalid"
+    if "data_source" in value and value["data_source"] not in {
+            "synthetic_fixture", "operator_script", "real"}:
         return False, "simulation_result_schema_invalid"
     return True, None
 
@@ -237,12 +263,17 @@ def _stop_validator(proc: Any) -> None:
 def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) -> SimulationResult:
     if dry_run:
         return SimulationResult(fork="dry_run", status="dry_run")
+    if case.get("data_source") == "real":
+        return SimulationResult(fork="inconclusive", status="inconclusive",
+                                error="real_data_source_not_allowed_in_local_fork",
+                                data_source="real")
 
     accounts = list(dict.fromkeys(
         [item for item in (case.get("fork_accounts") or []) if isinstance(item, str) and item] +
         _case_program_ids(case)))
     script = simulation_script_for_case(case)
     script_sha256, script_version = _script_metadata(script)
+    data_source = _data_source_for_case(case, script)
     raw_result_path = case.get("simulation_result_path") or "simulation_result.json"
     result_path_obj, path_error = _validate_result_path(raw_result_path, script, case)
     result_path = str(result_path_obj or raw_result_path)
@@ -265,6 +296,7 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         "command": ([sys.executable, str(script)] if script and str(script).lower().endswith(".py")
                      else [str(script)] if script else []),
         "result_path": result_path,
+        "data_source": data_source,
     }
     if path_error:
         return SimulationResult(fork=fork_name, status="inconclusive", error=path_error,
@@ -348,6 +380,15 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
     if status == "verified" and not (reproduction and invariant_violated):
         status = "inconclusive"
         result_error = result_error or "simulation_result_incomplete"
+    declared = sim.get("declared") if isinstance(sim.get("declared"), dict) else {}
+    observed = sim.get("observed") if isinstance(sim.get("observed"), dict) else {}
+    contradictions = list(observed.get("contradictions") or []) if isinstance(observed, dict) else []
+    for key in ("caps_bypassed", "reproduction", "invariant_violated"):
+        if key in declared and key in sim and declared.get(key) != sim.get(key):
+            contradictions.append({"field": key, "declared": declared.get(key),
+                                   "reported": sim.get(key)})
+    if contradictions:
+        observed["contradictions"] = contradictions
     result = SimulationResult(
         fork=fork_name,
         status=status,
@@ -361,11 +402,28 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         reproduction=reproduction,
         invariant_violated=invariant_violated,
         artificial_conditions=sim.get("artificial_conditions"),
-        caps_bypassed=sim.get("caps_bypassed"),
+        caps_bypassed=sim.get("caps_bypassed", declared.get("caps_bypassed")),
+        reference_only=bool(sim.get("reference_only", False)),
         error=result_error,
         cloned_accounts=accounts,
         validator_command=cmd,
         **metadata,
+        declared=declared or {
+            "caps_bypassed": sim.get("caps_bypassed"),
+            "reproduction": reproduction,
+            "invariant_violated": invariant_violated,
+            "net_usd": sim.get("net_usd"),
+        },
+        observed=observed,
+        evidence=(sim.get("evidence") if isinstance(sim.get("evidence"), list)
+                  else ([sim.get("evidence")] if isinstance(sim.get("evidence"), dict) else [])),
+        economic=sim.get("economic") if isinstance(sim.get("economic"), dict) else {
+            "pnl_usd": sim.get("pnl_usd"),
+            "fees_costs_usd": sim.get("fees_costs_usd"),
+            "net_usd": sim.get("net_usd"),
+        },
+        independent_validation=(sim.get("independent_validation")
+                                if isinstance(sim.get("independent_validation"), dict) else {}),
         economic_validation=sim.get("economic_validation") or {},
     )
     _stop_validator(proc)

@@ -158,6 +158,54 @@ def test_override_architecture_and_program_ids_reach_recon_and_reference_script(
     assert result.simulation_script_version == "1.0.0"
 
 
+def test_recon_and_verify_deduplicate_repeated_candidate(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "recon.jsonl"
+    row = {"id": "same-candidate", "protocol": "synthetic", "queue": "verify",
+           "architecture": "unknown", "programs": [], "mints": [], "pools": [],
+           "risk_surface": {}, "fork_accounts": []}
+    source.write_text(json.dumps(row) + "\n" + json.dumps(row) + "\n", encoding="utf-8")
+    calls = []
+
+    class Finding:
+        state = "candidate"
+        simulation = type("Simulation", (), {})()
+        verification_gates = {"blocking_reasons": ["simulation_not_verified"]}
+        economic_impact = {}
+        def to_dict(self):
+            return {"protocol_id": "same-candidate", "hypothesis": "n/a",
+                    "state": self.state, "verification_gates": self.verification_gates,
+                    "economic_impact": self.economic_impact}
+
+    monkeypatch.setattr(cli, "_verify_case", lambda case, cfg, env, dry_run: (case, Finding()))
+    monkeypatch.setattr(cli, "_persist_records",
+                        lambda env, collection, out, records:
+                        (calls.append((collection, out, len(records))), len(records))[1])
+    args = SimpleNamespace(from_recon=str(source), manual_overrides=str(tmp_path / "none"),
+                           max_candidate=0, case=None, out=None, dry_run=True, surfpool=False,
+                           json=True)
+    cli.cmd_verify(args, {}, {})
+    cli.cmd_verify(args, {}, {})
+    assert calls == [("findings", "findings_same-candidate.jsonl", 1),
+                     ("findings", "findings_same-candidate.jsonl", 1)]
+
+
+def test_verify_from_recon_ignores_research_queue(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "recon.jsonl"
+    source.write_text(json.dumps({"id": "research-only", "protocol": "kamino",
+                                  "queue": "research", "resolution": "resolved"}) + "\n",
+                         encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(cli, "_verify_case", lambda *args, **kwargs: calls.append(True))
+    args = SimpleNamespace(from_recon=str(source), manual_overrides=str(tmp_path / "none"),
+                           max_candidate=0, case=None, out=None, dry_run=True, surfpool=False,
+                           json=True)
+    cli.cmd_verify(args, {}, {})
+    output = json.loads(capsys.readouterr().out)
+    assert output == {"findings": [], "total": 0}
+    assert calls == []
+
+
 def test_fork_without_architecture_fails_closed_before_execution(monkeypatch):
     from defi_recon.phase2.fork_sim import run_simulation
 
