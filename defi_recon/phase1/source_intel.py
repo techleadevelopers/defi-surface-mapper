@@ -697,7 +697,7 @@ def build_documented_vulnerabilities(record: dict[str, Any]) -> list[dict[str, A
             matched.append(f"cache_window:{risk_surface['cache_window']}" )
         if "price" in lower_title and len(risk_surface.get("price_sources") or []) > 1:
             matched.append(f"price_sources:{len(risk_surface['price_sources'])}")
-        matched = [value for value in matched if value in active]
+        matched = list(dict.fromkeys(value for value in matched if value in active))
         remediated = bool(item.get("remediated", False))
         exploited = bool(item.get("exploited_in_incident", False))
         evidence_status = _reference_status(item.get("reference") or item.get("url"), item.get("date"))

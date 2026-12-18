@@ -59,6 +59,17 @@ def test_hylo_stablecoin_plan_and_hypothesis_are_idl_driven():
     assert hypotheses[0].quality == 1.0
 
 
+def test_hylo_token_contract_uses_stablecoin_price_hypothesis_first():
+    case = {
+        "protocol": "hylo", "architecture": "token_contract",
+        "risk_surface": {"cache_window": "epoch", "price_sources": ["live", "stored"]},
+        "contract_analysis": {"surfaces": {}},
+    }
+    hypotheses = generate_hypotheses(case)
+    assert hypotheses[0].text == "stablecoin mint/redeem paths can mix live and epoch-stored prices"
+    assert hypotheses[0].quality == 1.0
+
+
 def test_ready_plan_requires_registered_adapter_and_then_executes(monkeypatch):
     case = {"protocol": "mockpump", "architecture": "launchpad",
             "idl": _idl("create", "buy", "migrate", "sell")}

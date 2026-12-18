@@ -90,7 +90,9 @@ def generate_hypotheses(record: dict[str, Any]) -> list[Hypothesis]:
     architecture = str(record.get("architecture") or "").lower()
 
     if architecture in {"token", "token_contract", "stablecoin", "meme"}:
-        if architecture == "stablecoin" and str(rs.get("cache_window") or "").lower() == "epoch" \
+        hylo_stablecoin = str(record.get("protocol") or "").lower() == "hylo"
+        if (architecture == "stablecoin" or hylo_stablecoin) \
+                and str(rs.get("cache_window") or "").lower() == "epoch" \
                 and len(rs.get("price_sources") or []) >= 2:
             hs.append(_make(
                 "stablecoin mint/redeem paths can mix live and epoch-stored prices",
