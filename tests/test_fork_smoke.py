@@ -9,6 +9,7 @@ import json
 import hashlib
 import os
 import runpy
+from pathlib import Path
 from types import SimpleNamespace
 
 from defi_recon import cli
@@ -266,6 +267,44 @@ def test_operator_sequence_requires_observed_evidence_and_validation():
     assert finding.state == "candidate"
     assert "observed_state_missing" in finding.verification_gates["blocking_reasons"]
     assert "simulation_evidence_missing" in finding.verification_gates["blocking_reasons"]
+
+
+def test_kamino_marginfi_lending_template_is_inconclusive_fail_closed(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+    from defi_recon.phase2.scorer import finalize_finding
+
+    template = Path(__file__).parents[1] / "defi_recon" / "phase2" / "simulation_templates" / "lending_cdp.py"
+    monkeypatch.chdir(tmp_path)
+    for protocol in ("kamino", "marginfi"):
+        runpy.run_path(str(template), run_name="__main__")
+        result = json.loads((tmp_path / "simulation_result.json").read_text(encoding="utf-8"))
+        assert result == {
+            "status": "inconclusive",
+            "reproduction": False,
+            "invariant_violated": False,
+            "artificial_conditions": None,
+            "pnl_usd": None,
+            "fees_costs_usd": None,
+            "error": "real_protocol_sequence_required",
+        }
+        simulation = fork_sim.SimulationResult(
+            status=result["status"], error=result["error"],
+            data_source="synthetic_fixture", reference_only=True,
+            reproduction=result["reproduction"],
+            invariant_violated=result["invariant_violated"],
+            artificial_conditions=result["artificial_conditions"],
+        )
+        case = {"id": protocol, "protocol": protocol, "architecture": "lending_cdp"}
+        finding = finalize_finding(case, generate_hypotheses(case), [], simulation, None,
+                                   {"phase2": {"severity": {}}})
+        reasons = finding.verification_gates["blocking_reasons"]
+        assert finding.state == "candidate"
+        assert simulation.status == "inconclusive"
+        assert "simulation_not_verified" in reasons
+        assert "observed_state_missing" in reasons
+        assert "simulation_evidence_missing" in reasons
+        assert "independent_validation_missing" in reasons
+        assert "caps_not_proven_bypassed" not in reasons
 
 
 def test_declared_caps_without_observable_evidence_do_not_promote():
