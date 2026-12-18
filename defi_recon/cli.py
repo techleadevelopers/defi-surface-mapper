@@ -23,6 +23,7 @@ from .phase1.discovery import run_discovery
 from .phase1.entity_resolver import build_entity, resolve_relationships, resolve_pool_account
 from .phase1.source_intel import (attach_source_intel, enrich_unresolved_candidate,
                                   is_valid_solana_address, resolve_rpc_program_cascade)
+from .phase1.protocol_artifacts import enrich_protocol_artifacts
 from .phase1.architecture import classify_architecture
 from .phase1.risk_surface import extract_risk_surface
 from .phase1.graph import build_dependency_graph
@@ -30,6 +31,7 @@ from .phase1.temporal import snapshot, diff_snapshots, state_freshness
 from .phase1.queue import apply_queue
 from .phase1.precision import score_precision
 from .phase2.hypothesis import generate_hypotheses
+from .phase2.autonomous_sequence import build_sequence_plan
 from .phase2.static_analysis import analyze_static
 from .phase2.fork_sim import run_simulation
 from .phase2.cap_check import check_caps
@@ -782,6 +784,7 @@ def cmd_recon(args, cfg, env):
         if (c.get("resolution") == "unresolved" and not invalid_program_id and
                 not is_pool_provider and not runtime_rpc):
             c = enrich_unresolved_candidate(c, source_env, config=cfg)
+        c = enrich_protocol_artifacts(c, source_env)
         mints = [c["id"]] if c.get("kind") == "mint" else [
             item.get("mint") or item.get("id") for item in c.get("mints", [])
             if isinstance(item, dict) and (item.get("mint") or item.get("id"))]
@@ -856,6 +859,8 @@ def cmd_recon(args, cfg, env):
             "resolution_evidence": bool(c.get("resolution_evidence", False)),
             "resolution_reason": c.get("resolution_reason"),
             "repo_url": c.get("repo_url") or cascade.get("repo_url"),
+            "idl": c.get("idl") or cascade.get("idl") or {},
+            "source_snapshot": c.get("source_snapshot") or {},
             "search_evidence": c.get("search_evidence") or cascade.get("search_evidence", []),
             "evidence_basis": c.get("evidence_basis", {}),
             "evidence_origins": c.get("evidence_origins", {}),
@@ -1003,6 +1008,7 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
         for i in range(1, 8) if env.get(f"SOLANA_RPC_URL_{i}", "")
     ]
     hs = generate_hypotheses(rec)
+    rec["autonomous_sequence_plan"] = build_sequence_plan(rec, hs).to_dict()
     ev = analyze_static(rec, hs)
     sim = run_simulation(rec, cfg, env, dry_run=dry_run)
     sim.fallback_used = rec.get("_fallback_used")

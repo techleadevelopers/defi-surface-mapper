@@ -87,6 +87,9 @@ O frontend é uma UI fina sobre o mesmo runtime do CLI. Ele exige `Program ID`,
 aceita protocolo, arquitetura, repositório e fonte oficial como contexto opcional,
 e executa `recon` seguido de `verify --from-recon`. Campos opcionais vazios não
 inventam dados: o runtime tenta classificar/enriquecer e mantém o fallback B → A → C.
+O adaptador HTTP não reimplementa recon/verify: ele cria um input temporário e
+invoca `python -m defi_recon.cli recon` e `python -m defi_recon.cli verify` como
+subprocessos, retornando os mesmos JSONs usados no terminal.
 
 ~~~powershell
 python -m defi_recon.cli serve

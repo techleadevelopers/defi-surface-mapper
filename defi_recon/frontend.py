@@ -75,6 +75,7 @@ def analyze(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             "protocol": protocol,
             "architecture": architecture or "unknown",
             "repo_url": repo_url,
+            "idl_url": source_url,
             "search_evidence": ([{"source": "operator_source_url", "url": source_url}]
                                  if source_url else []),
             "resolution": "unresolved",
@@ -82,6 +83,17 @@ def analyze(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         input_path = work / "input.jsonl"
         input_path.write_text(json.dumps(candidate, ensure_ascii=False) + "\n", encoding="utf-8")
         overrides = work / "manual_overrides.jsonl"
+        # A form submission is an explicit operator override: it supplies the
+        # identity, protocol, and architecture that the normal discovery queue
+        # would otherwise leave in inventory.  Keep this temporary and let the
+        # existing CLI apply/route it; the API must not invent a finding or a
+        # real protocol sequence.
+        overrides.write_text(json.dumps({
+            "id": program_id,
+            "protocol": protocol,
+            "program_ids": [program_id],
+            "architecture": architecture,
+        }, ensure_ascii=False) + "\n", encoding="utf-8")
         recon_path = work / "recon.jsonl"
         recon = _run_cli(["recon", "--input", str(input_path),
                           "--manual-overrides", str(overrides),

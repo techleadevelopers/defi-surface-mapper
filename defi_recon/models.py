@@ -128,6 +128,8 @@ class ReconRecord:
     resolution_evidence: bool = False
     resolution_reason: Optional[str] = None
     repo_url: Optional[str] = None
+    idl: dict[str, Any] = field(default_factory=dict)
+    source_snapshot: dict[str, Any] = field(default_factory=dict)
     search_evidence: list[dict[str, Any]] = field(default_factory=list)
     discovery_source_mode: Optional[str] = None
     low_confidence: bool = False
@@ -199,6 +201,7 @@ class SimulationResult:
     verification_level: str = "recon_only"
     verification_level_reason: str = "not_verified"
     fallback_used: Optional[str] = None
+    autonomous_sequence_plan: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
