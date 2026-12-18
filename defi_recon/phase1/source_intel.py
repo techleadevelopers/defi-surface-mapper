@@ -1384,7 +1384,9 @@ def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dic
         prog["program_data"] = deployment.get("program_data", prog.get("program_data"))
         prog["upgrade_authority"] = deployment.get("upgrade_authority", prog.get("upgrade_authority"))
         prog["deployment_evidence"].append(deployment)
-        drift = run_idl_drift_verifier(prog.get("program_id", ""), record.get("idl"), deployment, env)
+        drift = run_idl_drift_verifier(
+            prog.get("program_id", ""), record.get("idl"), deployment, env,
+            prog.get("source_bytecode_hash"))
         prog["idl_compatibility"] = bind_idl_to_deployment(
             prog.get("program_id", ""), record.get("idl"), deployment,
             prog.get("source_bytecode_hash"), drift)

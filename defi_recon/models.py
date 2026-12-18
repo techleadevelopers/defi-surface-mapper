@@ -212,6 +212,9 @@ class SimulationResult:
     autonomous_sequence_plan: dict[str, Any] = field(default_factory=dict)
     exploit_results: list[dict[str, Any]] = field(default_factory=list)
     p3_executables: list[dict[str, Any]] = field(default_factory=list)
+    p3_executable: dict[str, Any] = field(default_factory=dict)
+    ai_generation: dict[str, Any] = field(default_factory=dict)
+    hylo_runtime: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -252,6 +255,8 @@ class FindingRecord:
     p3_executable: dict[str, Any] = field(default_factory=dict)
     p3_executables: list[dict[str, Any]] = field(default_factory=list)
     exploit_results: list[dict[str, Any]] = field(default_factory=list)
+    ai_generation: dict[str, Any] = field(default_factory=dict)
+    hylo_runtime: dict[str, Any] = field(default_factory=dict)
     evidence: list[dict[str, Any]] = field(default_factory=list)
     simulation: SimulationResult = field(default_factory=SimulationResult)
     data_source: Optional[str] = None

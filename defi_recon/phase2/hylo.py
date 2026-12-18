@@ -354,6 +354,8 @@ class HyloExecution:
     p3_executable: dict[str, Any] = field(default_factory=dict)
     exploit_results: list[dict[str, Any]] = field(default_factory=list)
     p3_executables: list[dict[str, Any]] = field(default_factory=list)
+    ai_generation: dict[str, Any] = field(default_factory=dict)
+    hylo_runtime: dict[str, Any] = field(default_factory=dict)
 
 
 class HyloForkExecutor:
@@ -506,10 +508,13 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
     if not rpc_url:
         return {"status": "inconclusive", "error": "local_rpc_missing"}
     if case.get("_hylo_runtime_error"):
-        return {"status": "inconclusive", "error": case["_hylo_runtime_error"]}
+        return {"status": "inconclusive", "error": case["_hylo_runtime_error"],
+                "ai_generation": {"status": "not_called", "reason": case["_hylo_runtime_error"]}}
     if case.get("hylo_runtime_preflight"):
         return {"status": "inconclusive", "error": "hylo_runtime_prerequisites_missing",
-                "blocking": list(case["hylo_runtime_preflight"])}
+                "blocking": list(case["hylo_runtime_preflight"]),
+                "ai_generation": {"status": "not_called", "reason": "runtime_prerequisites_missing"},
+                "hylo_runtime": {"blocking": list(case["hylo_runtime_preflight"])} }
     spec = case.get("hylo_state") if isinstance(case.get("hylo_state"), dict) else case
     idl_binding = case.get("idl_compatibility")
     if not isinstance(idl_binding, dict):
@@ -539,7 +544,8 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
         )
         if generated.get("status") != "ready":
             return {"status": "inconclusive", "error": generated.get("error") or "p3_generation_failed",
-                    "p3_generator": generated}
+                    "p3_generator": generated,
+                    "ai_generation": {"status": generated.get("status"), "error": generated.get("error")}}
         executables = generated["exploits"]
     if not isinstance(executables, list):
         executables = [executable]
@@ -558,6 +564,11 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
                                 independent_validator=case.get("independent_validator"),
                                 economic_calculator=case.get("economic_calculator"))
     result = executor.execute_many(case, resolution, executables)
+    result.ai_generation = {"status": "ready", "count": len(executables), "source": "openrouter"} \
+        if not isinstance(case.get("p3_executable"), dict) and not isinstance(case.get("p3_executables"), list) \
+        else {"status": "supplied", "count": len(executables), "source": "case"}
+    result.hylo_runtime = {"rpc": "local", "accounts": len(resolution.accounts),
+                           "fork_isolated": len(executables) <= 1 or callable(case.get("fork_reset"))}
     return result.__dict__
 
 

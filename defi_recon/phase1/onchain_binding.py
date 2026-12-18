@@ -90,18 +90,96 @@ def bind_idl_to_deployment(program_id: str, idl: dict[str, Any] | None,
             "reasons": list(dict.fromkeys(reasons)), "verifier": drift_result or "rpc_programdata"}
 
 
+def _sha256(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(
+        char in "0123456789abcdefABCDEF" for char in value
+    )
+
+
+def _embedded_idl_checks(program_id: str, idl: dict[str, Any] | None) -> tuple[bool, list[str], dict[str, Any]]:
+    """Validate the IDL facts that can be checked without a native tool.
+
+    An ELF does not normally contain Anchor instruction names or IDL type
+    definitions.  This function therefore never claims semantic compatibility
+    from an ELF hash alone; it only validates the IDL's internal consistency.
+    """
+    reasons: list[str] = []
+    details: dict[str, Any] = {"instruction_count": 0, "account_count": 0}
+    if not isinstance(idl, dict):
+        return False, ["idl_missing_or_empty"], details
+    if idl.get("address") and idl.get("address") != program_id:
+        reasons.append("idl_program_address_mismatch")
+    instructions = idl.get("instructions")
+    if not isinstance(instructions, list) or not instructions:
+        reasons.append("idl_missing_or_empty")
+        instructions = []
+    names: list[str] = []
+    for item in instructions:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+            reasons.append("idl_instruction_invalid")
+            continue
+        names.append(item["name"].strip())
+        for key in ("args", "accounts"):
+            if key in item and not isinstance(item[key], list):
+                reasons.append(f"idl_{key}_invalid")
+    if len(names) != len(set(names)):
+        reasons.append("idl_instruction_duplicate")
+    details["instruction_count"] = len(instructions)
+    details["instruction_names_hash"] = hashlib.sha256(
+        json.dumps(names, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest() if names else None
+    accounts = idl.get("accounts")
+    if isinstance(accounts, list):
+        details["account_count"] = len(accounts)
+    return not reasons, list(dict.fromkeys(reasons)), details
+
+
+def run_embedded_drift_verifier(program_id: str, idl: dict[str, Any] | None,
+                                deployment: dict[str, Any] | None,
+                                source_bytecode_hash: str | None = None) -> dict[str, Any]:
+    """Conservative Python fallback for IDL/deployment binding.
+
+    The on-chain ELF hash proves the bytes observed at the slot, not that an
+    arbitrary IDL describes those bytes.  The embedded verifier can promote
+    only when a trusted reproducible-build hash is supplied and matches the
+    observed ELF.  Otherwise it returns ``unverified`` and the planner stays C.
+    """
+    deployment = deployment or {}
+    bytecode_hash = deployment.get("bytecode_hash")
+    if not isinstance(idl, dict) or not _sha256(bytecode_hash):
+        return {"status": "unavailable", "verifier": "embedded",
+                "reason": "idl_or_elf_hash_missing", "compatible": None}
+    valid, reasons, details = _embedded_idl_checks(program_id, idl)
+    if not valid:
+        return {"status": "incompatible", "verifier": "embedded",
+                "compatible": False, "reasons": reasons, **details}
+    trusted_hash = source_bytecode_hash or deployment.get("source_bytecode_hash")
+    if not _sha256(trusted_hash):
+        return {"status": "unverified", "verifier": "embedded",
+                "compatible": None,
+                "reason": "reproducible_build_hash_missing", **details}
+    if trusted_hash.lower() != bytecode_hash.lower():
+        return {"status": "incompatible", "verifier": "embedded",
+                "compatible": False, "reason": "reproducible_build_hash_mismatch",
+                **details}
+    return {"status": "ok", "verifier": "embedded", "compatible": True,
+            "source": "python_embedded_reproducible_build", **details}
+
+
 def run_idl_drift_verifier(program_id: str, idl: dict[str, Any] | None,
                            deployment: dict[str, Any] | None,
-                           env: dict[str, str]) -> dict[str, Any]:
-    """Run an explicitly configured local idl-drift/idl-verify tool.
+                           env: dict[str, str],
+                           source_bytecode_hash: str | None = None) -> dict[str, Any]:
+    """Run the configured verifier, or the embedded Python verifier by default.
 
-    No tool is guessed or downloaded.  The verifier must emit JSON containing
-    ``compatible: true`` to affect the binding; all other outcomes are
-    preserved as unverified evidence.
+    No external tool is guessed or downloaded.  When configured, the external
+    verifier must emit JSON containing ``compatible: true`` to affect the
+    binding.  Without one, the embedded verifier applies the same fail-closed
+    policy and requires a trusted reproducible-build hash.
     """
     binary = env.get("IDL_VERIFY_BIN") or env.get("IDL_DRIFT_BIN")
     if not binary:
-        return {"status": "unavailable", "reason": "drift_verifier_not_configured"}
+        return run_embedded_drift_verifier(program_id, idl, deployment, source_bytecode_hash)
     if not isinstance(idl, dict) or not (deployment or {}).get("bytecode_hash"):
         return {"status": "unavailable", "reason": "idl_or_elf_hash_missing", "binary": binary}
     temp_path = None
