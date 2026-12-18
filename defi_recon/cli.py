@@ -32,7 +32,6 @@ from .phase1.precision import score_precision
 from .phase2.hypothesis import generate_hypotheses
 from .phase2.static_analysis import analyze_static
 from .phase2.fork_sim import run_simulation
-from .phase2.simulation_templates import template_for_architecture
 from .phase2.cap_check import check_caps
 from .phase2.scorer import finalize_finding
 from .phase2.verification import verify_finding
@@ -108,8 +107,10 @@ def _sanitize_invalid_program_ids(candidate: dict[str, Any]) -> tuple[dict[str, 
 def _override_entity_status(record: dict[str, Any]) -> dict[str, Any]:
     """Return the stable, frontend-facing entity contract."""
     status = dict(record)
-    status["program_ids"] = [p.get("program_id") or p.get("id") for p in record.get("programs", [])
-                             if isinstance(p, dict) and (p.get("program_id") or p.get("id"))]
+    status["program_ids"] = list(dict.fromkeys(
+        [item for item in record.get("program_ids", []) if isinstance(item, str) and item] +
+        [p.get("program_id") or p.get("id") for p in record.get("programs", [])
+         if isinstance(p, dict) and (p.get("program_id") or p.get("id"))]))
     status["mints"] = [m.get("mint") or m.get("id") for m in record.get("mints", [])
                        if isinstance(m, dict) and (m.get("mint") or m.get("id"))]
     origins = record.get("evidence_origins")
@@ -163,6 +164,10 @@ def _merge_override(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
             names = {"programs": ("program_id", "id"), "mints": ("mint", "id"),
                      "pools": ("account", "id")}[key]
             merged[key] = _union_entities(merged.get(key, []), value, names)
+        elif key == "program_ids":
+            merged[key] = list(dict.fromkeys(
+                [item for item in (merged.get(key) or []) if isinstance(item, str) and item] +
+                [item for item in (value or []) if isinstance(item, str) and item]))
         elif value not in (None, "", [], {}):
             merged[key] = value
     merged["evidence_origins"] = {
@@ -204,6 +209,7 @@ def cmd_override(args, cfg, env):
     programs = [{"program_id": _validate_solana_address(item, "program-id")} for item in (args.program_id or [])]
     mints = [{"mint": _validate_solana_address(item, "mint")} for item in (args.mint or [])]
     payload: dict[str, Any] = {"protocol": _clean_protocol(args.protocol), "programs": programs,
+                               "program_ids": [item["program_id"] for item in programs],
                                "mints": mints, "resolution": "resolved",
                                "resolution_source": "manual_override",
                                "evidence_basis": {"direct": [], "inferred": ["manual_override"]},
@@ -237,6 +243,9 @@ def cmd_override(args, cfg, env):
             payload["fork_accounts"] = [pool, owner, *parsed["mints"], *parsed["vaults"]]
     if not payload["programs"] and not payload["mints"] and not payload.get("pools"):
         raise ValueError("provide at least one --program-id, --mint, or resolvable --pool")
+    payload["program_ids"] = list(dict.fromkeys(
+        [item.get("program_id") or item.get("id") for item in payload.get("programs", [])
+         if isinstance(item, dict) and (item.get("program_id") or item.get("id"))]))
     payload["id"] = args.id or _override_id(payload)
     match_index = next((i for i, item in enumerate(records) if item.get("id") == payload["id"] or
                          set(_entity_values(item, "programs", "program_id")) & set(_entity_values(payload, "programs", "program_id")) or
@@ -412,8 +421,16 @@ def _apply_manual_overrides(candidates: list[dict], path: str | None, quiet: boo
                 re.fullmatch(r"[a-z0-9_]+", str(candidate.get("id", "")))):
             candidate["id"] = match.get("id") or _candidate_unique_id(candidate, match.get("protocol"))
         candidate["programs"] = _union_entities(candidate.get("programs", []), match.get("programs", []), ("program_id", "id"))
+        override_program_ids = [item for item in (match.get("program_ids") or [])
+                                if isinstance(item, str) and item]
+        if not candidate.get("programs") and override_program_ids:
+            candidate["programs"] = [{"program_id": item} for item in override_program_ids]
+        candidate["program_ids"] = list(dict.fromkeys(
+            [item.get("program_id") or item.get("id") for item in candidate.get("programs", [])
+             if isinstance(item, dict) and (item.get("program_id") or item.get("id"))] +
+            override_program_ids))
         candidate["mints"] = _union_entities(candidate.get("mints", []), match.get("mints", []), ("mint", "id"))
-        if match.get("architecture") and candidate.get("architecture", "unknown") == "unknown":
+        if match.get("architecture"):
             candidate["architecture"] = match["architecture"]
         current_surface = candidate.get("risk_surface") or {}
         override_surface = match.get("risk_surface") or {}
@@ -495,6 +512,8 @@ def _normalize_case(case: dict) -> dict:
 def _known_fork_accounts(candidate: dict, entity: dict) -> list[str]:
     """Collect explicitly identified accounts; never synthesize addresses."""
     values = list(candidate.get("fork_accounts") or [])
+    values.extend(item for item in (candidate.get("program_ids") or [])
+                  if isinstance(item, str) and item)
     for collection, keys in ((entity.get("programs", []), ("program_id", "id")),
                              (entity.get("mints", []), ("mint", "id")),
                              (entity.get("pools", []), ("account", "id", "address"))):
@@ -659,6 +678,10 @@ def cmd_recon(args, cfg, env):
             "candidate_kind": c.get("kind"),
             "discovered_slot": c.get("slot"),
             "architecture": c.get("architecture", "unknown"),
+            "program_ids": list(dict.fromkeys(
+                [item.get("program_id") or item.get("id") for item in (c.get("programs") or [])
+                 if isinstance(item, dict) and (item.get("program_id") or item.get("id"))] +
+                [item for item in (c.get("program_ids") or []) if isinstance(item, str) and item])),
             "risk_surface": c.get("risk_surface", {}),
             "fork_accounts": _known_fork_accounts(c, ent),
             "protocol": c.get("protocol"),
@@ -678,13 +701,21 @@ def cmd_recon(args, cfg, env):
             "discovery_diagnostics": c.get("discovery_diagnostics", []),
             "fork_accounts": _known_fork_accounts(c, ent),
             "fork_accounts_reason": None,
-            "simulation_script": c.get("simulation_script") or
-            template_for_architecture(c.get("architecture", "unknown")),
+            # Leave automatic protocol/architecture script resolution to fork_sim;
+            # storing an architecture-only template here would hide a more
+            # specific scripts/<protocol>_<architecture>.py reference.
+            "simulation_script": c.get("simulation_script"),
         }
         if not runtime_rpc and not (is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved"):
             rec = attach_source_intel(rec, source_env, cfg)
-        rec["architecture"] = classify_architecture(rec)
-        rec["simulation_script"] = rec.get("simulation_script") or template_for_architecture(rec["architecture"])
+        classified_architecture = classify_architecture(rec)
+        rec["architecture"] = c.get("architecture") if c.get("architecture") not in (None, "", "unknown") \
+            else classified_architecture
+        rec["program_ids"] = list(dict.fromkeys(
+            [item.get("program_id") or item.get("id") for item in (rec.get("programs") or [])
+             if isinstance(item, dict) and (item.get("program_id") or item.get("id"))] +
+            [item for item in (rec.get("program_ids") or []) if isinstance(item, str) and item]))
+        rec["simulation_script"] = rec.get("simulation_script")
         rs = extract_risk_surface(rec)
         rec["risk_surface"] = rs.__dict__
         rec["dependency_graph"] = build_dependency_graph(rec)

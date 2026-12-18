@@ -79,7 +79,7 @@ O elo explícito entre fases é `cmd_verify --from-recon`: carrega os JSONL indi
 | `ProgramInfo` | program_id, label, verified_source, repo, source/deployment evidence, upgrade authority, bytecode hash e flags de disponibilidade/verificação. |
 | `PoolInfo` | account, type, lamports, owner_program. |
 | `RiskSurface` | price sources, cache/rate/caps/cooldown, pausable/loss absorber, accounting/oracle/staleness, cross-program/temporal fields, `attestation_consistent`, `bridge_state_consistent`, `launch_state_consistent`, `pool_reserves`, reprodução e refutação. |
-| `ReconRecord` | identidade, mints/programs/pools, arquitetura, risk surface, incidentes/auditorias, score/queue, provenance, resolução, `search_evidence`, fork/simulation, precision, evidência, gates/confidence/scheduler. |
+| `ReconRecord` | identidade, mints/programs/program_ids/pools, arquitetura, risk surface, incidentes/auditorias, score/queue, provenance, resolução, `search_evidence`, fork/simulation, precision, evidência, gates/confidence/scheduler. |
 | `SimulationResult` | fork, contas clonadas, comando/script/resultado, status, reprodução, invariant violation, PnL, fees, impacto, artificial conditions e validação econômica. |
 | `Hypothesis` | texto, invariant, preconditions, counter-evidence, expected outcome, reproduction/refutation e quality. |
 | `FindingRecord` | hipótese/evidência/simulação, severidade, exploitable, referências/remediação, verification, contradições, estado, campos estruturados da hipótese, economic impact, verification gates e provenance. |
@@ -163,6 +163,8 @@ Regra central: apenas status de sucesso (`ok`, `verified`, `resolved`) com paylo
 5. preservam falhas em `search_evidence`, mas não as promovem a `direct`.
 
 `scorer._record_evidence_provenance` recompõe a proveniência do finding a partir de evidência atual, `search_evidence`, source/deployment evidence e declarações válidas ([`scorer.py:29`](defi_recon/phase2/scorer.py#L29)). `finalize_finding` ainda impõe consistência: se `evidence_quality` falha, remove origens direct e mantém no máximo base inferida; se há gate aprovado sem origem correspondente, marca a verificação como incompleta ([`scorer.py:159`](defi_recon/phase2/scorer.py#L159)).
+
+Overrides manuais persistem `program_ids` como lista base58 e `architecture` quando fornecidos. O merge os propaga para `ReconRecord` e `FindingRecord`; a origem manual continua `inferred` e não promove evidência para `direct`. Esses program IDs também entram em `fork_accounts` quando o candidato não os tinha explicitamente.
 
 `resolution_source` identifica a fonte que resolveu a identidade; `resolution_evidence` é um indicador separado de que há evidência de resolução. `search_evidence` preserva tentativas, status, token index e retry/backoff. `documented_vulnerabilities` é construído a partir de auditorias/incidentes e contém `matched_risk_surface`, status de evidência e contradição; menções não verificadas ficam em `unverified_mentions` ([`verification.py:211`](defi_recon/phase2/verification.py#L211)). Nenhum desses campos, isoladamente, prova exploração.
 

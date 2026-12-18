@@ -80,6 +80,10 @@ def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
             discovery_source=rec.get("discovery_source", "manual"),
             mints=rec.get("mints", []),
             programs=rec.get("programs", []),
+            program_ids=list(dict.fromkeys(
+                [item.get("program_id") or item.get("id") for item in rec.get("programs", [])
+                 if isinstance(item, dict) and (item.get("program_id") or item.get("id"))] +
+                [item for item in (rec.get("program_ids") or []) if isinstance(item, str) and item])),
             pools=rec.get("pools", []),
             architecture=rec.get("architecture", "unknown"),
             risk_surface=RiskSurface(**rec.get("risk_surface", {})) if isinstance(rec.get("risk_surface"), dict) else RiskSurface(),
