@@ -420,6 +420,160 @@ def test_configured_fallback_order_is_respected_and_all_fail_is_explicit(monkeyp
     assert result["search_evidence"]
 
 
+def test_empty_idl_catalog_is_not_configured_without_request(monkeypatch):
+    from defi_recon.phase1 import source_intel
+
+    def fail_request(*args, **kwargs):
+        raise AssertionError("an absent IDL catalog must not make a request")
+
+    monkeypatch.setattr(source_intel.requests, "get", fail_request)
+    result = source_intel._lookup_idl_catalog("missing-idl", {})
+    assert result["reason"] == "not_configured"
+    assert result["search_evidence"] == [{"source": "idl_catalog", "status": "not_configured"}]
+
+    by_program = source_intel._lookup_idl_by_program("11111111111111111111111111111111", {})
+    assert by_program["search_evidence"][0]["status"] == "not_configured"
+
+
+def test_idl_catalog_http_404_and_timeout_are_nonblocking(monkeypatch):
+    from defi_recon.phase1 import source_intel
+
+    class NotFound:
+        status_code = 404
+
+        def raise_for_status(self):
+            raise RuntimeError("404")
+
+    monkeypatch.setattr(source_intel.requests, "get", lambda *args, **kwargs: NotFound())
+    result = source_intel._lookup_idl_catalog(
+        "missing-idl", {"SOLANA_IDLS_URL": "https://idl.test/404"})
+    assert result["search_evidence"][0]["status"] == "http_404"
+
+    class ReadTimeout(Exception):
+        pass
+
+    def timeout(*args, **kwargs):
+        raise ReadTimeout("slow")
+
+    monkeypatch.setattr(source_intel.requests, "get", timeout)
+    result = source_intel._lookup_idl_catalog(
+        "slow-idl", {"SOLANA_IDLS_URL": "https://idl.test/slow"})
+    assert result["search_evidence"][0]["status"] == "timeout"
+
+
+def test_idl_catalog_http_failures_continue_to_later_cascade_source(monkeypatch):
+    from defi_recon.phase1 import source_intel
+
+    program_id = "11111111111111111111111111111111"
+
+    def request(url, *args, **kwargs):
+        if "idl" in url:
+            return None, {"status": "http_404", "http_status": 404}
+        return {"verified": True}, {"status": "ok"}
+
+    monkeypatch.setattr(source_intel, "_onchain_cascade_request", request)
+    result = source_intel.resolve_rpc_program_cascade(program_id, {
+        "SOLANA_IDLS_URL": "https://idl.test/catalog.json",
+        "ENRICHMENT_FALLBACK_ORDER": "idl_catalog,solscan_verification",
+        "SOLSCAN_VERIFICATION_URL": "https://solscan.test/{program_id}",
+    })
+    assert result["resolution_source"] == "solscan_verification"
+    assert any(item.get("status") == "http_404" for item in result["search_evidence"])
+
+
+def test_idl_catalog_valid_payload_is_direct_and_deterministic(monkeypatch):
+    from defi_recon.phase1 import source_intel
+
+    program_id = "11111111111111111111111111111111"
+
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"items": [{"name": "Catalog Protocol", "protocol": "catalog protocol",
+                                "program_id": program_id, "idl": {"instructions": []}}]}
+
+    monkeypatch.setattr(source_intel.requests, "get", lambda *args, **kwargs: Response())
+    env = {"SOLANA_IDLS_URL": "https://idl.test/catalog.json", "GITHUB_CODE_SEARCH_MAX": "0"}
+    first = source_intel.resolve_protocol_identity("Catalog Protocol", env)
+    second = source_intel.resolve_protocol_identity("Catalog Protocol", env)
+    assert first == second
+    assert first["resolution_source"] == "idl_catalog"
+    assert first["evidence_basis"]["direct"] == ["idl_catalog"]
+    assert first["evidence_origins"]["direct"] == ["idl_catalog"]
+
+
+def test_unconfigured_idl_catalog_falls_through_to_next_configured_source(monkeypatch):
+    from defi_recon.phase1 import source_intel
+
+    program_id = "11111111111111111111111111111111"
+    calls = []
+
+    def request(url, *args, **kwargs):
+        calls.append(url)
+        return {"verified": True}, {"status": "ok"}
+
+    monkeypatch.setattr(source_intel, "_onchain_cascade_request", request)
+    result = source_intel.resolve_rpc_program_cascade(program_id, {
+        "ENRICHMENT_FALLBACK_ORDER": "idl_catalog,solscan_verification",
+        "SOLSCAN_VERIFICATION_URL": "https://solscan.test/{program_id}",
+    })
+    assert result["resolution_source"] == "solscan_verification"
+    assert calls == [f"https://solscan.test/{program_id}"]
+    assert any(item.get("status") == "not_configured"
+               for item in result["search_evidence"])
+
+
+def test_solscan_auth_header_is_scoped_and_http_auth_errors_fall_through(monkeypatch):
+    from defi_recon.phase1 import source_intel
+
+    seen = []
+
+    class Unauthorized:
+        status_code = 401
+
+        def raise_for_status(self):
+            raise RuntimeError("Token is missing")
+
+    def get(url, **kwargs):
+        seen.append((url, kwargs.get("headers")))
+        return Unauthorized()
+
+    monkeypatch.setattr(source_intel.requests, "get", get)
+    source_intel._onchain_cascade_request(
+        "https://solscan.test/program/P/verification", headers={"token": "secret"})
+    source_intel._onchain_cascade_request("https://idl.test/catalog.json")
+    assert seen == [
+        ("https://solscan.test/program/P/verification", {"token": "secret"}),
+        ("https://idl.test/catalog.json", {}),
+    ]
+
+    result = source_intel.resolve_rpc_program_cascade("11111111111111111111111111111111", {
+        "SOLSCAN_API_KEY": "secret",
+        "SOLSCAN_VERIFICATION_URL": "https://solscan.test/{program_id}",
+        "ENRICHMENT_FALLBACK_ORDER": "solscan_verification,idl_catalog",
+    })
+    assert result["resolution_source"] == "none"
+    assert any(item.get("status") == "http_401" for item in result["search_evidence"])
+
+
+def test_unconfigured_solscan_endpoints_are_explicitly_unsupported():
+    from defi_recon.phase1 import source_intel
+
+    result = source_intel.resolve_rpc_program_cascade(
+        "11111111111111111111111111111111", {
+            "ENRICHMENT_FALLBACK_ORDER": "solscan_verification,solscan_idl,idl_catalog",
+        })
+    statuses = {(item.get("source"), item.get("status"))
+                for item in result["search_evidence"]}
+    assert ("solscan_verification", "unsupported") in statuses
+    assert ("solscan_idl", "unsupported") in statuses
+    assert ("idl_catalog", "not_configured") in statuses
+
+
 def test_github_rate_continues_to_direct_program_cascade(monkeypatch):
     from defi_recon.phase1 import source_intel
     program_id = "11111111111111111111111111111111"

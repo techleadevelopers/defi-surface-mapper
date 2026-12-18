@@ -327,6 +327,30 @@ catálogo IDL (`SOLANA_IDLS_URL`), Solscan IDL Dictionary, Metaplex,
 falhas ficam como `unavailable`, registram `search_evidence` e seguem para a
 próxima fonte.
 
+`SOLANA_IDLS_URL` is optional. When empty, the catalog records
+`status: not_configured`, makes no request, and the cascade continues.
+To enable it, point the variable to an accessible `catalog.json`. The accepted
+format is a top-level list or an object containing `items`, for example:
+
+~~~json
+{"items":[{"program_id":"<base58-program-id>","name":"Example Protocol",
+"protocol":"example protocol","slug":"example","idl":{"instructions":[]}}]}
+~~~
+
+Each entry must identify the program with `program_id` (or another identity
+field recognized by the resolver) and include a name/protocol matching the
+candidate. A configured URL returning 404, timeout, or another error is
+recorded in `search_evidence` and does not stop later sources.
+
+Solscan authentication is opt-in: set `SOLSCAN_API_KEY`; requests use the
+`token` header by default, configurable with `SOLSCAN_AUTH_HEADER`. These
+headers are sent only to the configured Solscan URLs. The official Solscan V2
+program API currently documents program list, popular platforms, and program
+analytics; it does not document generic `/program/{program_id}/verification`
+or `/program/{program_id}/idl` endpoints. Therefore the two URLs above are
+optional caller-supplied integrations, not paths invented by this project. If
+they are absent, the cascade records `unsupported` and continues.
+
 Use `--source github` separadamente para o enriquecimento batch (repo/code
 search). Candidatos RPC sem PDA, Verification ou repositório geram
 `github_manual.todo.jsonl`; o operador pode preencher o arquivo ou injetar o
