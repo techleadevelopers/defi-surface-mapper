@@ -4,6 +4,13 @@ Reconhecimento e verificação de superfícies de risco financeiro em programas 
 O sistema é read-only por padrão: consulta RPCs, fontes públicas e artefatos locais,
 sem enviar transações à mainnet. Simulações usam validator local.
 
+O fluxo autônomo possui dois modos: `ANALYSIS_READY` coleta IDL/source,
+analisa superfícies e chama o OpenRouter para gerar candidatos P3, mas não
+assina nem executa transações e permanece em C. `EXECUTION_READY` exige
+binding IDL/deploy, contas, decoder, liquidez local e `fork_reset`; somente
+esse modo chama o executor. B continua exigindo estado observado, evidência,
+validação independente, `net_usd > 0` e `artificial_conditions=false`.
+
 ## Objetivo e estado atual
 
 O pipeline transforma um universo aberto de programas em findings reproduzíveis:

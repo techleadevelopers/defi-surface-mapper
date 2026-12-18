@@ -103,7 +103,8 @@ def _local_command(env: dict[str, str], name: str, *, extra: list[str] | None = 
     args = shlex.split(command, posix=os.name != "nt") + list(extra or [])
     try:
         result = subprocess.run(args, check=False, timeout=120,
-                                env={**os.environ, **{k: str(v) for k, v in env.items() if k.startswith("HYLO_")}},
+                                env={**os.environ, **{k: str(v) for k, v in env.items()
+                                                       if k.startswith(("HYLO_", "FORK_"))}},
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return result.returncode == 0
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -123,9 +124,10 @@ def attach_hylo_runtime(case: dict[str, Any], env: dict[str, str], rpc_url: str)
         if decoder:
             result["hylo_decoder"] = decoder
     accounts = result.get("hylo_accounts") if isinstance(result.get("hylo_accounts"), dict) else {}
-    if not accounts and env.get("HYLO_ACCOUNTS_JSON"):
+    accounts_json = env.get("HYLO_ACCOUNTS_JSON") or env.get("FORK_ACCOUNTS_JSON")
+    if not accounts and accounts_json:
         try:
-            parsed = json.loads(env["HYLO_ACCOUNTS_JSON"])
+            parsed = json.loads(accounts_json)
             accounts = parsed if isinstance(parsed, dict) else {}
         except (TypeError, ValueError):
             accounts = {}
@@ -138,11 +140,15 @@ def attach_hylo_runtime(case: dict[str, Any], env: dict[str, str], rpc_url: str)
     # Legitimate liquidity and reset are operator-supplied local actions. The
     # runtime never fabricates token balances or uses a remote RPC mutation.
     if not callable(result.get("liquidity_provider")):
+        liquidity_command = "HYLO_LIQUIDITY_COMMAND" if env.get("HYLO_LIQUIDITY_COMMAND") \
+            else "FORK_LIQUIDITY_COMMAND"
         result["liquidity_provider"] = lambda keypair, url, liquidity: (
-            _local(url) and _local_command(env, "HYLO_LIQUIDITY_COMMAND"))
+            _local(url) and _local_command(env, liquidity_command))
     if not callable(result.get("fork_reset")):
+        reset_command = "HYLO_FORK_RESET_COMMAND" if env.get("HYLO_FORK_RESET_COMMAND") \
+            else "FORK_RESET_COMMAND"
         result["fork_reset"] = lambda url, index, manifest: (
-            _local(url) and _local_command(env, "HYLO_FORK_RESET_COMMAND",
+            _local(url) and _local_command(env, reset_command,
                                            extra=[str(index)]))
     return result
 
@@ -158,15 +164,21 @@ def runtime_preflight(case: dict[str, Any], env: dict[str, str], rpc_url: str) -
     if not isinstance(binding, dict) or binding.get("status") not in {"compatible", "verified"}:
         missing.append("idl_bytecode_compatibility_unverified")
     has_env_accounts = False
-    if env.get("HYLO_ACCOUNTS_JSON"):
+    accounts_json = env.get("HYLO_ACCOUNTS_JSON") or env.get("FORK_ACCOUNTS_JSON")
+    if accounts_json:
         try:
-            has_env_accounts = isinstance(json.loads(env["HYLO_ACCOUNTS_JSON"]), dict)
+            has_env_accounts = isinstance(json.loads(accounts_json), dict)
         except (TypeError, ValueError):
             has_env_accounts = False
-    if not case.get("hylo_accounts") and not case.get("accounts") and not has_env_accounts:
+    can_discover_from_idl = (isinstance(case.get("idl"), dict) and
+                             bool(case["idl"].get("accounts")) and _local(rpc_url))
+    if not case.get("hylo_accounts") and not case.get("accounts") and not has_env_accounts \
+            and not can_discover_from_idl:
         missing.append("hylo_accounts_missing")
-    if not env.get("HYLO_LIQUIDITY_COMMAND") and not callable(case.get("liquidity_provider")):
+    if not (env.get("HYLO_LIQUIDITY_COMMAND") or env.get("FORK_LIQUIDITY_COMMAND")) \
+            and not callable(case.get("liquidity_provider")):
         missing.append("legitimate_liquidity_provider_missing")
-    if not env.get("HYLO_FORK_RESET_COMMAND") and not callable(case.get("fork_reset")):
+    if not (env.get("HYLO_FORK_RESET_COMMAND") or env.get("FORK_RESET_COMMAND")) \
+            and not callable(case.get("fork_reset")):
         missing.append("fork_reset_command_missing")
     return missing

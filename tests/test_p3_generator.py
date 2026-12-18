@@ -1,5 +1,6 @@
 from defi_recon.phase2.p3_generator import (generate_executable_p3, generate_executable_p3_batch,
-                                            parse_executable_p3, parse_executable_p3_batch)
+                                            generate_security_hypotheses, parse_executable_p3,
+                                            parse_executable_p3_batch)
 
 
 PROGRAM = "11111111111111111111111111111111"
@@ -60,3 +61,19 @@ def test_batch_generator_requires_batch_schema():
         descriptive={}, contract_analysis={}, idl=IDL, risk_surface={}, accounts=ACCOUNTS,
         env={"OPENROUTER_API_KEY": "sk-or-v1-test"}, http_post=post)
     assert result["status"] == "invalid"
+
+
+def test_universal_security_analysis_is_non_executable_and_idl_bounded():
+    def post(url, key, body, env):
+        return {"choices": [{"message": {"content": (
+            '{"hypotheses":[{"id":"oracle-check","title":"price freshness",'
+            '"surface":"oracle_pricing","instruction_names":["mint"],'
+            '"preconditions":["oracle account"],"expected_observation":"stored price changes",'
+            '"refutation_criterion":"price remains fresh","confidence":"medium"}]}'
+        )}}]}
+    result = generate_security_hypotheses(
+        idl=IDL, contract_analysis={"surfaces": {"oracle_pricing": ["mint"]}},
+        risk_surface={"stale_pricing": True}, source_snapshot={},
+        env={"OPENROUTER_API_KEY": "sk-or-v1-test"}, http_post=post)
+    assert result["status"] == "ready"
+    assert result["hypotheses"][0]["execution"].startswith("not_executable")

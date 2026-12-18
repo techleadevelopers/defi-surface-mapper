@@ -526,6 +526,10 @@ def _autonomous_result_to_simulation(result: dict[str, Any], *, fork_name: str,
         p3_executables=list(result.get("p3_executables") or []),
         ai_generation=dict(result.get("ai_generation") or {}),
         hylo_runtime=dict(result.get("hylo_runtime") or {}),
+        ai_security_analysis=dict(metadata.get("ai_security_analysis") or
+                                  result.get("ai_security_analysis") or {}),
+        autonomous_mode=str(metadata.get("autonomous_mode") or
+                           (result.get("hylo_runtime") or {}).get("mode") or "EXECUTION_READY"),
         **{key: value for key, value in metadata.items()
            if key in {"simulation_script_sha256", "simulation_script_version", "script_hash",
                       "script_version", "result_path"}},
@@ -546,7 +550,8 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         [item for item in (case.get("fork_accounts") or []) if isinstance(item, str) and item] +
         _case_program_ids(case)))
     script = simulation_script_for_case(case)
-    autonomous_plan = build_sequence_plan(case)
+    autonomous_plan = build_sequence_plan(
+        case, allow_unverified_binding=bool(case.get("_analysis_only")))
     script_sha256, script_version = _script_metadata(script)
     data_source = _data_source_for_case(case, script)
     job_dir: Path | None = None
@@ -581,7 +586,27 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         "result_path": result_path,
         "data_source": data_source,
         "autonomous_sequence_plan": autonomous_plan.to_dict(),
+        "autonomous_mode": case.get("autonomous_mode") or
+                           ("ANALYSIS_READY" if case.get("_analysis_only") else "EXECUTION_READY"),
+        "ai_security_analysis": case.get("ai_security_analysis") or {},
     }
+    if case.get("_analysis_only"):
+        # Let supported adapters call the untrusted planner and produce a
+        # candidate report without starting a validator or executing a tx.
+        # This is deliberately a separate mode from local-fork verification.
+        try:
+            autonomous_result = execute_plan(
+                case, autonomous_plan, rpc_url=_fork_rpc_url(cfg, env),
+                fork_accounts=accounts, env=env)
+        except Exception:
+            autonomous_result = None
+        if autonomous_result is not None and str(case.get("protocol") or "").lower() == "hylo":
+            simulation = _autonomous_result_to_simulation(
+                autonomous_result, fork_name="analysis", accounts=accounts,
+                validator_command=[], metadata=metadata)
+            simulation.verification_level = "synthetic_simulation"
+            simulation.verification_level_reason = "analysis_only_execution_blocked"
+            return simulation
     if path_error:
         if job_dir:
             shutil.rmtree(job_dir, ignore_errors=True)
