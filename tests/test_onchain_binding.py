@@ -1,0 +1,102 @@
+import base64
+import hashlib
+import json
+
+from defi_recon.phase1 import source_intel
+from defi_recon.phase1.idl_cache import load_cached_idl, store_cached_idl
+from defi_recon.phase1.onchain_binding import (bind_idl_to_deployment,
+                                               parse_program_data,
+                                               run_idl_drift_verifier)
+from defi_recon.phase2.autonomous_sequence import build_sequence_plan
+
+
+PROGRAM_ID = "HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn"
+PROGRAM_DATA = "11111111111111111111111111111111"
+
+
+def test_program_data_hash_is_elf_hash_and_keeps_authority(monkeypatch):
+    authority = bytes(range(32))
+    elf = b"ELF-local-fork-bytecode"
+    raw_program_data = (3).to_bytes(4, "little") + (1234).to_bytes(8, "little") + b"\x01" + authority + elf
+    program_raw = (2).to_bytes(4, "little") + bytes([7]) * 32
+    responses = {
+        PROGRAM_ID: {"result": {"context": {"slot": 99}, "value": {
+            "owner": "BPFLoaderUpgradeab1e11111111111111111111111", "executable": True,
+            "data": [base64.b64encode(program_raw).decode(), "base64"]}}},
+        PROGRAM_DATA: {"result": {"context": {"slot": 99}, "value": {
+            "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+            "data": [base64.b64encode(raw_program_data).decode(), "base64"]}}},
+    }
+
+    def fake_rpc(_url, method, params):
+        assert method == "getAccountInfo"
+        address = params[0]
+        return responses[PROGRAM_ID if address == PROGRAM_ID else PROGRAM_DATA]
+
+    monkeypatch.setattr(source_intel, "_rpc", fake_rpc)
+    deployment = source_intel.inspect_program_deployment("paid-rpc", PROGRAM_ID)
+    assert deployment["program_data"] == source_intel._base58_encode(bytes([7]) * 32)
+    assert deployment["bytecode_hash"] == hashlib.sha256(elf).hexdigest()
+    assert deployment["bytecode_hash"] != hashlib.sha256(raw_program_data).hexdigest()
+    assert deployment["deployed_slot"] == 1234
+    assert deployment["upgrade_authority"] == source_intel._base58_encode(authority)
+
+
+def test_idl_binding_is_fail_closed_without_reproducible_build_hash():
+    idl = {"address": PROGRAM_ID, "instructions": [{"name": "mint"}]}
+    deployment = {"bytecode_hash": "a" * 64, "observed_slot": 10, "fork_slot": 10}
+    binding = bind_idl_to_deployment(PROGRAM_ID, idl, deployment)
+    assert binding["status"] == "unverified"
+    assert "reproducible_build_hash_missing" in binding["reasons"]
+    assert bind_idl_to_deployment(PROGRAM_ID, idl, deployment, "b" * 64)["status"] == "incompatible"
+
+
+def test_external_drift_verifier_can_prove_binding(monkeypatch):
+    class Completed:
+        returncode = 0
+        stdout = '{"compatible": true, "instruction_count": 1}'
+
+    monkeypatch.setattr("defi_recon.phase1.onchain_binding.subprocess.run",
+                        lambda *args, **kwargs: Completed())
+    idl = {"address": PROGRAM_ID, "instructions": [{"name": "mint"}]}
+    deployment = {"bytecode_hash": "a" * 64, "fork_slot": 42}
+    drift = run_idl_drift_verifier(PROGRAM_ID, idl, deployment, {"IDL_VERIFY_BIN": "idl-verify"})
+    binding = bind_idl_to_deployment(PROGRAM_ID, idl, deployment, drift_result=drift)
+    assert drift["status"] == "ok"
+    assert binding["status"] == "verified"
+
+
+def test_missing_external_drift_verifier_remains_unverified():
+    result = run_idl_drift_verifier(PROGRAM_ID, {"instructions": [{"name": "mint"}]},
+                                    {"bytecode_hash": "a" * 64}, {})
+    assert result["status"] == "unavailable"
+
+
+def test_planner_does_not_turn_unverified_idl_into_sequence():
+    case = {"protocol": "hylo", "architecture": "stablecoin",
+            "idl": {"instructions": [{"name": "mint_stablecoin_lst"}]},
+            "idl_compatibility": {"status": "unverified"}}
+    plan = build_sequence_plan(case)
+    assert plan.status == "insufficient"
+    assert plan.reason == "idl_bytecode_compatibility_unverified"
+
+
+def test_incompatible_idl_binding_blocks_planner():
+    case = {"protocol": "hylo", "architecture": "stablecoin",
+            "idl": {"address": PROGRAM_ID, "instructions": [{"name": "mint_stablecoin_exo"}]},
+            "idl_compatibility": {"status": "incompatible", "reasons": ["reproducible_build_hash_mismatch"]}}
+    plan = build_sequence_plan(case)
+    assert plan.status == "insufficient"
+    assert plan.reason == "idl_bytecode_compatibility_unverified"
+
+
+def test_idl_cache_is_versioned_by_program_and_slot(tmp_path):
+    env = {"IDL_CACHE_DIR": str(tmp_path), "IDL_CACHE_TTL": "86400"}
+    idl = {"address": PROGRAM_ID, "instructions": [{"name": "mint"}]}
+    stored = store_cached_idl(PROGRAM_ID, 77, idl, env)
+    assert stored and stored["slot"] == 77
+    loaded, evidence = load_cached_idl(PROGRAM_ID, 77, env)
+    assert loaded == idl
+    assert evidence["status"] == "hit"
+    miss, _ = load_cached_idl(PROGRAM_ID, 78, env)
+    assert miss is None

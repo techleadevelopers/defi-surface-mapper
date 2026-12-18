@@ -6,6 +6,7 @@ from typing import Any
 from ..evidence import evidence_source, is_usable_evidence
 from ..models import FindingRecord, SimulationResult, verification_level_for_simulation
 from ..phase1.source_intel import build_documented_vulnerabilities
+from ..phase1.onchain_binding import canonical_hash
 from .economic import assess_economic_impact
 from .state import transition_state
 
@@ -293,12 +294,33 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
             "account_count": len((record.get("idl") or {}).get("accounts", []))
                 if isinstance(record.get("idl"), dict) else 0,
             "source": record.get("artifact_source"),
+            "idl_hash": record.get("idl_hash") or (
+                canonical_hash(record.get("idl")) if isinstance(record.get("idl"), dict) and record.get("idl") else None),
+            "compatibility": record.get("idl_compatibility"),
         },
         repo_url=record.get("repo_url"),
         source_repo_url=record.get("source_repo_url"),
         idl_url=record.get("idl_url"),
         idl_repo_url=record.get("idl_repo_url"),
         artifact_source=record.get("artifact_source"),
+        deployment_binding={
+            "programs": [
+                {"program_id": item.get("program_id") or item.get("id"),
+                 "bytecode_hash": item.get("bytecode_hash"),
+                 "program_account_hash": item.get("program_account_hash"),
+                 "program_data": item.get("program_data"),
+                 "program_data_hash": next((e.get("program_data_hash") for e in (item.get("deployment_evidence") or [])
+                                             if isinstance(e, dict) and e.get("program_data_hash")), None),
+                 "upgrade_authority": item.get("upgrade_authority"),
+                 "observed_slot": next((e.get("observed_slot") for e in (item.get("deployment_evidence") or [])
+                                        if isinstance(e, dict) and e.get("observed_slot") is not None), None),
+                 "fork_slot": next((e.get("fork_slot") for e in (item.get("deployment_evidence") or [])
+                                    if isinstance(e, dict) and e.get("fork_slot") is not None), None),
+                 "idl_compatibility": item.get("idl_compatibility"),
+                 "deployment_evidence": item.get("deployment_evidence") or []}
+                for item in (record.get("programs") or []) if isinstance(item, dict)
+            ]
+        },
         evidence=evidence,
         simulation=sim,
         limits_bypassed=(caps_block is False),

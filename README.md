@@ -819,3 +819,38 @@ As contas clonadas, observações RPC e custos econômicos devem estar completos
 antes de qualquer promoção. Se a
 pesquisa for insuficiente, nenhum script é gerado e o registro informa:
 `pesquisa insuficiente para <protocolo>; operador fornece o script (modo A)`.
+
+### Hylo: adapter e drift
+
+`HyloStateResolver` faz discovery read-only por `getProgramAccounts` usando os
+discriminadores Anchor do IDL e valida as contas concretas por owner, bytes e
+decoder de layout fornecido. Endereços/PDA só são aceitos quando vêm do caso,
+da pesquisa P3 ou de seeds explícitas no IDL; conta ausente, owner divergente,
+decoder ausente ou layout inválido retorna C. `HyloForkExecutor` aceita a
+sequência P3 explícita, gera keypair local, exige airdrop e liquidez legítima,
+constrói payloads Anchor primitivos, assina/envia apenas em RPC local e exige
+observação antes/depois, evidência, validação independente e `net_usd > 0`.
+
+`IDL_VERIFY_BIN` ou `IDL_DRIFT_BIN` permite conectar um verificador local
+(`idl-verify`/`idl-drift`). O processo precisa devolver JSON com
+`{"compatible": true}` e o binding já precisa ter hash ELF; sem isso o status
+continua `unverified` e o planner não executa. O runtime não inventa a
+sequência Hylo de flash loan, doação, oracle ou mint: a pesquisa P3 deve fornecer
+nomes, argumentos, contas, invariante e critério de refutação.
+
+### Binding IDL, bytecode e slot
+
+O IDL vindo de GitHub ou crates é um artefato de interface, não uma prova do
+ELF deployado. Com `FORK_SLOT` configurado, o enriquecimento registra o slot,
+deriva o `ProgramData` da conta `Program`, lê o layout do Upgradeable Loader e
+calcula o SHA-256 do ELF, preservando `program_data`, `deployed_slot` e
+`upgrade_authority`. O IDL recebe um hash canônico e pode ser cacheado em
+`IDL_CACHE_DIR/<program_id>/<slot>/<idl_hash>.json`.
+
+RPC não prova sozinho que cada instrução do IDL corresponde ao bytecode. Por
+isso `idl_compatibility` só é `compatible` com hash de build reproduzível que
+coincida com o ELF; divergência é `incompatible` e ausência de prova é
+`unverified`. O planner bloqueia ambos e o finding permanece C. Fuzzing ou
+mutation de slippage, oracle, flash liquidity e reentrância continua sendo
+pesquisa P3 fornecida pelo operador; o runtime não inventa um exploit a partir
+do grafo de instruções.

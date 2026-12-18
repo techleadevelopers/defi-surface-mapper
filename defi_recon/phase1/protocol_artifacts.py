@@ -4,7 +4,11 @@ from __future__ import annotations
 import hashlib
 import io
 import tarfile
+import time
 from typing import Any
+
+from .idl_cache import cache_slot, load_cached_idl, store_cached_idl
+from .onchain_binding import canonical_hash
 
 try:
     import requests
@@ -113,10 +117,14 @@ def _get(url: str, env: dict[str, str]) -> tuple[bytes | None, str | None]:
     if token and "github.com" in url:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        response = requests.get(url, headers=headers, timeout=20)
-        if response.status_code != 200:
-            return None, f"http_{response.status_code}"
-        return response.content, None
+        for attempt in range(3):
+            response = requests.get(url, headers=headers, timeout=20)
+            if response.status_code == 200:
+                return response.content, None
+            if response.status_code not in (429, 500, 502, 503, 504) or attempt == 2:
+                return None, f"http_{response.status_code}"
+            time.sleep(min(2.0, 0.25 * (2 ** attempt)))
+        return None, "retry_exhausted"
     except Exception as exc:  # network failures are evidence, not crashes
         return None, type(exc).__name__
 
@@ -220,6 +228,20 @@ def _fetch_idl_crate(crate: str, version: str, paths: tuple[str, ...], env: dict
     return None, None, evidence or [{"source": "protocol_idl", "status": "path_not_found", "url": url}]
 
 
+def _reference_slot(env: dict[str, str]) -> int | None:
+    explicit = cache_slot(env)
+    if explicit is not None or requests is None or not env.get("SOLANA_RPC_URL"):
+        return explicit
+    try:
+        response = requests.post(env["SOLANA_RPC_URL"], json={"jsonrpc": "2.0", "id": 1,
+                                            "method": "getSlot", "params": []}, timeout=20)
+        payload = response.json()
+        value = (payload.get("result") if isinstance(payload, dict) else None)
+        return int(value) if value is not None else None
+    except Exception:
+        return None
+
+
 def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
     """Attach catalog identity and an official IDL when one is available."""
     result = dict(candidate)
@@ -244,8 +266,22 @@ def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) ->
         result["risk_surface"] = merged_surface
     if entry.get("documented_vulnerabilities"):
         result["documented_vulnerabilities"] = list(result.get("documented_vulnerabilities") or []) + entry["documented_vulnerabilities"]
+    target_program = next((value for value in program_ids if value), None)
+    reference_slot = _reference_slot(env)
+    cached_idl, cache_evidence = load_cached_idl(target_program, reference_slot, env) if target_program else (None, None)
+    if cache_evidence:
+        result.setdefault("search_evidence", []).append(cache_evidence)
     if isinstance(result.get("idl"), dict) and result["idl"].get("instructions"):
+        if target_program:
+            store_cached_idl(target_program, reference_slot, result["idl"], env)
         result.setdefault("source_snapshot", _fetch_source_snapshot(source_repo_url, env))
+        return result
+    if cached_idl:
+        result["idl"] = cached_idl
+        result["idl_hash"] = canonical_hash(cached_idl)
+        result["idl_url"] = f"cache://idl/{target_program}/{reference_slot}"
+        result["artifact_source"] = "idl_cache"
+        result["source_snapshot"] = _fetch_source_snapshot(source_repo_url, env)
         return result
     repositories = entry.get("idl_repos")
     crates = entry.get("idl_crates")
@@ -266,9 +302,14 @@ def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) ->
     result["search_evidence"] = list(result.get("search_evidence") or []) + evidence
     if idl:
         result["idl"] = idl
+        result["idl_hash"] = canonical_hash(idl)
         result["idl_url"] = url
         result["idl_repo_url"] = idl_repo_url
-        result["artifact_source"] = "official_github_idl"
+        result["artifact_source"] = "official_crate_idl" if crates else "official_github_idl"
+        if target_program:
+            stored = store_cached_idl(target_program, reference_slot, idl, env)
+            if stored:
+                result["search_evidence"].append(stored)
     # Source evidence is independent from IDL availability. This preserves a
     # useful source snapshot while still leaving the planner fail-closed when
     # no usable IDL was found.

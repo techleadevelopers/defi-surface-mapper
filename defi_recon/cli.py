@@ -418,6 +418,7 @@ def load_env() -> dict:
         "INCIDENT_DISCOVERY_TERMS", "PROTOCOL_PROGRAM_IDS",
         "GITHUB_SEARCH_CACHE_TTL", "GITHUB_CODE_SEARCH_MAX", "SURFPOOL_BIN", "SURFPOOL_ENABLED",
         "SOLANA_IDLS_URL", "SOLSCAN_VERIFICATION_URL", "SOLSCAN_IDL_URL",
+        "FORK_SLOT", "IDL_CACHE_DIR", "IDL_CACHE_TTL", "IDL_VERIFY_BIN", "IDL_DRIFT_BIN",
         "SOLSCAN_API_KEY", "SOLSCAN_AUTH_HEADER",
         "ENRICHMENT_FALLBACK_ORDER",
         "INCIDENT_DEFILLAMA_ENABLED", "INCIDENT_REKT_ENABLED", "INCIDENT_GOOGLE_NEWS_ENABLED",
@@ -867,6 +868,7 @@ def cmd_recon(args, cfg, env):
             "idl_repo_url": c.get("idl_repo_url"),
             "artifact_source": c.get("artifact_source"),
             "idl": c.get("idl") or cascade.get("idl") or {},
+            "idl_hash": c.get("idl_hash"),
             "source_snapshot": c.get("source_snapshot") or {},
             "contract_analysis": c.get("contract_analysis") or {},
             "search_evidence": c.get("search_evidence") or cascade.get("search_evidence", []),
@@ -1020,6 +1022,11 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
         {"name": f"rpc_{i}", "url": env.get(f"SOLANA_RPC_URL_{i}", ""), "read_only": True}
         for i in range(1, 8) if env.get(f"SOLANA_RPC_URL_{i}", "")
     ]
+    if not isinstance(rec.get("idl_compatibility"), dict):
+        bindings = [item.get("idl_compatibility") for item in (rec.get("programs") or [])
+                    if isinstance(item, dict) and isinstance(item.get("idl_compatibility"), dict)]
+        if bindings:
+            rec["idl_compatibility"] = bindings[0]
     hs = generate_hypotheses(rec)
     rec["autonomous_sequence_plan"] = build_sequence_plan(rec, hs).to_dict()
     ev = analyze_static(rec, hs)

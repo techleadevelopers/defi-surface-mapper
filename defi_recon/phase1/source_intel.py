@@ -11,6 +11,8 @@ from urllib.parse import quote, urlparse
 from typing import Any
 
 from ..evidence import evidence_source, is_usable_evidence
+from .onchain_binding import (bind_idl_to_deployment, parse_program_data,
+                               parse_program_data_address, run_idl_drift_verifier)
 
 try:
     import requests
@@ -384,30 +386,48 @@ def _parse_upgrade_authority(encoded: str | None) -> str | None:
 
 
 def inspect_program_deployment(rpc_url: str, program_id: str,
-                              program_data: str | None = None) -> dict[str, Any]:
+                              program_data: str | None = None,
+                              fork_slot: int | None = None) -> dict[str, Any]:
     evidence: list[dict[str, Any]] = []
     try:
         result = _rpc(rpc_url, "getAccountInfo", [program_id, {"encoding": "base64"}])
-        value = (result.get("result") or {}).get("value") or {}
+        rpc_result = result.get("result") or {}
+        value = rpc_result.get("value") or {}
+        observed_slot = (rpc_result.get("context") or {}).get("slot")
         data = value.get("data") or []
         encoded = data[0] if isinstance(data, list) and data else None
         raw = base64.b64decode(encoded) if encoded else b""
-        bytecode_hash = hashlib.sha256(raw).hexdigest() if raw else None
+        derived_program_data = parse_program_data_address(raw)
         evidence.append({"type": "program_account", "program_id": program_id,
                          "owner": value.get("owner"), "executable": value.get("executable"),
-                         "lamports": value.get("lamports"), "bytecode_hash": bytecode_hash})
-        result_data: dict[str, Any] = {"program_data": program_data,
-                                       "bytecode_hash": bytecode_hash, "evidence": evidence}
+                         "lamports": value.get("lamports"),
+                         "program_data_derived": derived_program_data})
+        program_data = program_data or derived_program_data
+        result_data: dict[str, Any] = {"status": "available" if value else "missing",
+                                       "program_data": program_data, "bytecode_hash": None,
+                                       "program_account_hash": hashlib.sha256(raw).hexdigest() if raw else None,
+                                       "observed_slot": observed_slot,
+                                       "fork_slot": fork_slot,
+                                       "evidence": evidence}
         if program_data:
             pd = _rpc(rpc_url, "getAccountInfo", [program_data, {"encoding": "base64"}])
-            pd_value = (pd.get("result") or {}).get("value") or {}
+            pd_result = pd.get("result") or {}
+            pd_value = pd_result.get("value") or {}
+            result_data["observed_slot"] = (pd_result.get("context") or {}).get("slot") or observed_slot
             pd_data = pd_value.get("data") or []
-            result_data["upgrade_authority"] = (_parse_upgrade_authority(pd_data[0])
-                                                 if isinstance(pd_data, list) and pd_data else None)
+            pd_raw = base64.b64decode(pd_data[0]) if isinstance(pd_data, list) and pd_data else b""
+            parsed = parse_program_data(pd_raw)
+            result_data.update({key: parsed.get(key) for key in
+                                ("bytecode_hash", "program_data_hash", "deployed_slot", "elf_size")})
+            result_data["upgrade_authority"] = parsed.get("upgrade_authority")
             result_data["program_data_evidence"] = {"address": program_data,
                                                      "owner": pd_value.get("owner"),
-                                                     "data_present": bool(pd_value),
-                                                     "upgrade_authority_observed": bool(result_data["upgrade_authority"])}
+                                                     "data_present": bool(pd_value), "valid_layout": parsed.get("valid"),
+                                                     "elf_size": parsed.get("elf_size"),
+                                                     "upgrade_authority_observed": bool(result_data["upgrade_authority"]),
+                                                     "program_data_hash": parsed.get("program_data_hash")}
+        else:
+            result_data["status"] = "program_data_missing"
         return result_data
     except Exception as exc:
         return {"status": "retrieval_failed", "error_type": type(exc).__name__,
@@ -1355,12 +1375,19 @@ def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dic
             prog["verified_source"] = True
         deployment = inspect_program_deployment(env.get("SOLANA_RPC_URL", ""),
                                                 prog.get("program_id", ""),
-                                                prog.get("program_data"))
+                                                prog.get("program_data"),
+                                                int(env["FORK_SLOT"]) if str(env.get("FORK_SLOT", "")).isdigit() else None)
         if deployment.get("bytecode_hash"):
             prog["bytecode_hash"] = deployment["bytecode_hash"]
+        if deployment.get("program_account_hash"):
+            prog["program_account_hash"] = deployment["program_account_hash"]
         prog["program_data"] = deployment.get("program_data", prog.get("program_data"))
         prog["upgrade_authority"] = deployment.get("upgrade_authority", prog.get("upgrade_authority"))
         prog["deployment_evidence"].append(deployment)
+        drift = run_idl_drift_verifier(prog.get("program_id", ""), record.get("idl"), deployment, env)
+        prog["idl_compatibility"] = bind_idl_to_deployment(
+            prog.get("program_id", ""), record.get("idl"), deployment,
+            prog.get("source_bytecode_hash"), drift)
         prog["verified_deployment"] = bool(
             result["status"] == "available"
             and prog.get("source_bytecode_hash")

@@ -173,6 +173,11 @@ def build_sequence_plan(case: dict[str, Any], hypothesis: Any = None) -> Sequenc
     if not instructions:
         return SequencePlan("insufficient", architecture, case.get("protocol"), source,
                             missing=["instructions"], reason="real_protocol_sequence_required")
+    binding = case.get("idl_compatibility")
+    if isinstance(binding, dict) and binding.get("status") not in {"compatible", "verified"}:
+        return SequencePlan("insufficient", architecture, case.get("protocol"), source,
+                            missing=["idl_compatibility"],
+                            reason="idl_bytecode_compatibility_unverified")
     steps: list[dict[str, Any]] = []
     missing: list[str] = []
     for stage, aliases in stages.items():
