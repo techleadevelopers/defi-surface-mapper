@@ -514,6 +514,15 @@ class HyloForkExecutor:
 
 def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | None = None,
                   env: dict[str, str] | None = None, **_: Any) -> dict[str, Any]:
+    if case.get("_ai_enabled") is False:
+        reason = str(case.get("ai_disabled_reason") or "ai_disabled")
+        return {"status": "candidate", "fallback_used": "C",
+                "verification_level": "synthetic_simulation",
+                "verification_level_reason": "real_protocol_sequence_required",
+                "error": reason, "ai_generation": {"status": "disabled",
+                "enabled": False, "error": reason, "reason": reason, "count": 0},
+                "p3_executables": [], "exploit_results": [],
+                "hylo_runtime": {"mode": "AI_DISABLED", "fork_execution": False}}
     analysis_only = bool(case.get("_analysis_only") or
                          case.get("autonomous_mode") == "ANALYSIS_READY")
     preflight_blocking = list(case.get("hylo_runtime_preflight") or [])
@@ -537,9 +546,11 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
             idl=idl, risk_surface=case.get("risk_surface") or {},
             contract_analysis=case.get("contract_analysis") or {},
             accounts=raw_accounts, env=env or {})
-        ai = {"status": generated.get("status"), "source": "openrouter",
+        ai = {"status": generated.get("status"), "source": generated.get("provider") or "ai_fallback",
               "mode": "ANALYSIS_READY", "error": generated.get("error"),
-              "count": len(generated.get("exploits") or [])}
+              "count": len(generated.get("exploits") or []),
+              **{key: generated[key] for key in ("provider", "provider_attempts")
+                 if key in generated}}
         return {"status": "candidate", "fallback_used": "C",
                 "verification_level": "synthetic_simulation",
                 "verification_level_reason": "analysis_only_execution_blocked",
@@ -577,6 +588,7 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
                 "resolution": resolution.__dict__}
     executables = case.get("p3_executables")
     executable = case.get("p3_executable")
+    generated_provider = None
     if not isinstance(executables, list) and not isinstance(executable, dict):
         # The model may propose a sequence, but it cannot bypass the resolver,
         # the parser, or the local executor. Missing API configuration is C.
@@ -592,8 +604,11 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
         if generated.get("status") != "ready":
             return {"status": "inconclusive", "error": generated.get("error") or "p3_generation_failed",
                     "p3_generator": generated,
-                    "ai_generation": {"status": generated.get("status"), "error": generated.get("error")}}
+                    "ai_generation": {"status": generated.get("status"), "error": generated.get("error"),
+                                      "provider": generated.get("provider"),
+                    "provider_attempts": generated.get("provider_attempts", [])}}
         executables = generated["exploits"]
+        generated_provider = generated.get("provider")
     if not isinstance(executables, list):
         executables = [executable]
     builder = case.get("instruction_builder")
@@ -611,7 +626,9 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
                                 independent_validator=case.get("independent_validator"),
                                 economic_calculator=case.get("economic_calculator"))
     result = executor.execute_many(case, resolution, executables)
-    result.ai_generation = {"status": "ready", "count": len(executables), "source": "openrouter"} \
+    result.ai_generation = {"status": "ready", "count": len(executables),
+                           "source": generated_provider or "ai_fallback",
+                           "provider": generated_provider} \
         if not isinstance(case.get("p3_executable"), dict) and not isinstance(case.get("p3_executables"), list) \
         else {"status": "supplied", "count": len(executables), "source": "case"}
     result.hylo_runtime = {"rpc": "local", "accounts": len(resolution.accounts),

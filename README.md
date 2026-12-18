@@ -890,6 +890,28 @@ liquidez ou reset, o finding permanece C com o bloqueio registrado.
 
 ### Gerador P3 via OpenRouter
 
+O flag `IA` controla a camada de geração. O padrão é `IA=true`. Com
+`IA=false`, o runtime executa somente catálogo, IDL, análise de contrato,
+superfícies de risco e hipóteses; não chama OpenRouter, não gera P3 e não
+executa o fork. O finding permanece `candidate`/`C`, com
+`verification_level=synthetic_simulation`, e preserva os artefatos da Fase 1.
+
+Se `IA=true` mas `OPENROUTER_API_KEY` estiver ausente, o runtime faz fallback
+automático para `IA=false` e registra `ai_disabled_no_key`. Falhas de rede,
+autenticação ou provedor registram `ai_error`. O relatório sempre exibe
+`IA=true|false` e o motivo; uma proposta da IA nunca é evidência nem promove o
+finding sem observed state, simulation evidence, validação independente e
+resultado econômico positivo no fork local.
+
+A ordem padrão de provedores é `gemini,groq,openrouter,mistral,sambanova,
+github_models,ia_false`. Ela pode ser alterada com `AI_FALLBACK_ORDER`. O
+Gemini usa `GEMINI_API_KEY` e `GEMINI_MODEL`; Groq usa `GROQ_API_KEY` e
+`GROQ_MODEL`; OpenRouter usa as variáveis já documentadas. Mistral, SambaNova
+e GitHub Models são opcionais. A primeira resposta que passa pelo parser
+estrito é selecionada; falhas de HTTP, timeout, resposta vazia ou JSON inválido
+seguem para o próximo provedor. Se todos falharem, o resultado é `IA=false`
+e C.
+
 Quando `OPENROUTER_API_KEY` está configurada, o adapter Hylo pode enviar a
 pesquisa descritiva, o IDL, o `risk_surface` e as contas resolvidas a um modelo
 OpenRouter para propor um manifesto P3. A resposta é tratada como não

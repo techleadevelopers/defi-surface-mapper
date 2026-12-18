@@ -16,6 +16,8 @@ def finding_report(finding: dict[str, Any]) -> str:
         f"Hipótese/invariante: {finding.get('hypothesis_invariant') or finding.get('hypothesis') or 'não determinada'}",
         f"Estado: {finding.get('state', 'candidate')}",
         f"Modo autonomous: {finding.get('autonomous_mode') or simulation.get('autonomous_mode') or 'EXECUTION_READY'}",
+        f"IA: {'true' if finding.get('ai_enabled', simulation.get('ai_enabled', True)) else 'false'}"
+        f" | motivo: {finding.get('ai_disabled_reason') or simulation.get('ai_disabled_reason') or '—'}",
         f"Verificação: {finding.get('verification_level', 'recon_only')} | fallback: {finding.get('fallback_used') or '—'}",
         f"Net USD: {economic.get('net_usd', simulation.get('net_usd', '—'))}",
         f"Evidência: observed={bool(simulation.get('observed_state') or simulation.get('observed'))}, "

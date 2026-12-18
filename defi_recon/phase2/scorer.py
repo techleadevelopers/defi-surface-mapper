@@ -328,6 +328,8 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         ai_generation=dict(getattr(sim, "ai_generation", {}) or {}),
         hylo_runtime=dict(getattr(sim, "hylo_runtime", {}) or {}),
         ai_security_analysis=dict(getattr(sim, "ai_security_analysis", {}) or {}),
+        ai_enabled=bool(getattr(sim, "ai_enabled", True)),
+        ai_disabled_reason=getattr(sim, "ai_disabled_reason", None),
         autonomous_mode=getattr(sim, "autonomous_mode", "EXECUTION_READY"),
         evidence=evidence,
         simulation=sim,

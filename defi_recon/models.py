@@ -216,6 +216,8 @@ class SimulationResult:
     ai_generation: dict[str, Any] = field(default_factory=dict)
     hylo_runtime: dict[str, Any] = field(default_factory=dict)
     ai_security_analysis: dict[str, Any] = field(default_factory=dict)
+    ai_enabled: bool = True
+    ai_disabled_reason: Optional[str] = None
     autonomous_mode: str = "EXECUTION_READY"
 
 
@@ -260,6 +262,8 @@ class FindingRecord:
     ai_generation: dict[str, Any] = field(default_factory=dict)
     hylo_runtime: dict[str, Any] = field(default_factory=dict)
     ai_security_analysis: dict[str, Any] = field(default_factory=dict)
+    ai_enabled: bool = True
+    ai_disabled_reason: Optional[str] = None
     autonomous_mode: str = "EXECUTION_READY"
     evidence: list[dict[str, Any]] = field(default_factory=list)
     simulation: SimulationResult = field(default_factory=SimulationResult)
