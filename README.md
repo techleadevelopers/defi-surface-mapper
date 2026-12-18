@@ -831,10 +831,18 @@ sequência P3 explícita, gera keypair local, exige airdrop e liquidez legítima
 constrói payloads Anchor primitivos, assina/envia apenas em RPC local e exige
 observação antes/depois, evidência, validação independente e `net_usd > 0`.
 
-`IDL_VERIFY_BIN` ou `IDL_DRIFT_BIN` permite conectar um verificador local
-(`idl-verify`/`idl-drift`). O processo precisa devolver JSON com
-`{"compatible": true}` e o binding já precisa ter hash ELF; sem isso o status
-continua `unverified` e o planner não executa. O runtime não inventa a
+O binding usa por padrão um verificador de drift embutido em Python. Ele valida
+o endereço e a estrutura do IDL e só promove para `verified` quando existe um
+hash de build reproduzível confiável que coincide com o hash ELF observado no
+deploy. Um ELF sozinho não contém os nomes/tipos semânticos do IDL; portanto,
+sem essa prova o resultado continua `unverified` e o planner não executa.
+
+`IDL_VERIFY_BIN` ou `IDL_DRIFT_BIN` é um override opcional para conectar um
+verificador externo (`idl-verify`/`idl-drift`). O processo externo precisa
+receber `--program-id`, `--idl`, `--bytecode-hash` e, quando disponível,
+`--slot`, além de devolver JSON com `{"compatible": true}`. O usuário final
+não instala Rust nem configura esses binários; essa é uma configuração do
+backend. O runtime não inventa a
 sequência Hylo de flash loan, doação, oracle ou mint: a pesquisa P3 deve fornecer
 nomes, argumentos, contas, invariante e critério de refutação.
 

@@ -6,6 +6,7 @@ from defi_recon.phase1 import source_intel
 from defi_recon.phase1.idl_cache import load_cached_idl, store_cached_idl
 from defi_recon.phase1.onchain_binding import (bind_idl_to_deployment,
                                                parse_program_data,
+                                               run_embedded_drift_verifier,
                                                run_idl_drift_verifier)
 from defi_recon.phase2.autonomous_sequence import build_sequence_plan
 
@@ -66,9 +67,35 @@ def test_external_drift_verifier_can_prove_binding(monkeypatch):
     assert binding["status"] == "verified"
 
 
-def test_missing_external_drift_verifier_remains_unverified():
+def test_missing_external_drift_verifier_uses_embedded_and_remains_unverified():
     result = run_idl_drift_verifier(PROGRAM_ID, {"instructions": [{"name": "mint"}]},
                                     {"bytecode_hash": "a" * 64}, {})
+    assert result["verifier"] == "embedded"
+    assert result["status"] == "unverified"
+
+
+def test_embedded_verifier_promotes_reproducible_build(monkeypatch):
+    idl = {"address": PROGRAM_ID, "instructions": [{"name": "mint", "args": []}]}
+    deployment = {"bytecode_hash": "a" * 64, "source_bytecode_hash": "a" * 64, "fork_slot": 42}
+    result = run_embedded_drift_verifier(PROGRAM_ID, idl, deployment)
+    assert result["status"] == "ok"
+    assert result["compatible"] is True
+    binding = bind_idl_to_deployment(PROGRAM_ID, idl, deployment, drift_result=result)
+    assert binding["status"] == "verified"
+
+
+def test_embedded_verifier_rejects_bad_idl_address():
+    result = run_embedded_drift_verifier(
+        PROGRAM_ID, {"address": "11111111111111111111111111111111",
+                     "instructions": [{"name": "mint"}]},
+        {"bytecode_hash": "a" * 64, "source_bytecode_hash": "a" * 64})
+    assert result["status"] == "incompatible"
+    assert "idl_program_address_mismatch" in result["reasons"]
+
+
+def test_embedded_verifier_missing_hash_is_unavailable():
+    result = run_embedded_drift_verifier(PROGRAM_ID,
+                                         {"instructions": [{"name": "mint"}]}, {})
     assert result["status"] == "unavailable"
 
 

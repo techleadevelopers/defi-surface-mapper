@@ -30,6 +30,12 @@ def finding_report(finding: dict[str, Any]) -> str:
                          f"=> {item.get('verification_level', 'synthetic_simulation')} "
                          f"| net_usd={item_economic.get('net_usd', 'â€”')} "
                          f"| blocking={item.get('error') or 'â€”'}")
+    ai_generation = finding.get("ai_generation") or simulation.get("ai_generation")
+    hylo_runtime = finding.get("hylo_runtime") or simulation.get("hylo_runtime")
+    if ai_generation:
+        lines.append("IA: " + str(ai_generation))
+    if hylo_runtime:
+        lines.append("Hylo runtime: " + str(hylo_runtime))
     if reasons:
         lines.append("Bloqueios: " + ", ".join(map(str, reasons)))
     return "\n".join(lines)

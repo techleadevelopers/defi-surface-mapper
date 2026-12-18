@@ -193,8 +193,12 @@ def _fetch_source_snapshot(repo_url: str, env: dict[str, str], paths: tuple[str,
     if not parts:
         return {"status": "unavailable", "files": []}
     owner, repo = parts
-    files = paths or ("Anchor.toml", "Cargo.toml", "README.md", "src/lib.rs",
-                      f"programs/{repo}/src/lib.rs")
+    default_files = ("Anchor.toml", "Cargo.toml", "README.md", "src/lib.rs",
+                     f"programs/{repo}/src/lib.rs")
+    # Catalog-specific paths are preferred, but a renamed/moved source layout
+    # must not turn into an unexplained `unavailable` result when standard
+    # repository metadata is still fetchable.
+    files = tuple(dict.fromkeys([*(paths or ()), *default_files]))
     found = []
     for branch in ("main", "master"):
         for path in files:

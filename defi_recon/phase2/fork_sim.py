@@ -487,6 +487,51 @@ def _stop_validator(proc: Any) -> None:
             pass
 
 
+def _autonomous_result_to_simulation(result: dict[str, Any], *, fork_name: str,
+                                     accounts: list[str], validator_command: list[str],
+                                     metadata: dict[str, Any]) -> SimulationResult:
+    """Map a protocol adapter result into the evidence contract.
+
+    Adapter results are not script JSON. Keeping this boundary explicit avoids
+    silently dropping Hylo's per-exploit evidence or accepting declarations as
+    observations.
+    """
+    status = result.get("status") if result.get("status") in {"verified", "inconclusive"} else "inconclusive"
+    observed = result.get("observed_state") if isinstance(result.get("observed_state"), dict) else {}
+    evidence = result.get("simulation_evidence") if isinstance(result.get("simulation_evidence"), list) else []
+    independent = result.get("independent_validation") if isinstance(result.get("independent_validation"), dict) else {}
+    economic = result.get("economic_assessment") if isinstance(result.get("economic_assessment"), dict) else {}
+    net_usd = economic.get("net_usd") if isinstance(economic.get("net_usd"), (int, float)) else None
+    verified = (status == "verified" and bool(observed) and bool(evidence) and
+                independent.get("passed") is True and isinstance(net_usd, (int, float)) and
+                net_usd > 0 and result.get("artificial_conditions") is False)
+    if not verified and status == "verified":
+        status = "inconclusive"
+    declared = {"source": "protocol_adapter", "status": result.get("status"),
+                "exploit_count": len(result.get("exploit_results") or [])}
+    return SimulationResult(
+        fork=fork_name, status=status, reproduction=verified,
+        invariant_violated=verified, artificial_conditions=result.get("artificial_conditions"),
+        net_usd=net_usd, pnl_usd=economic.get("pnl_usd"),
+        fees_costs_usd=economic.get("fees_costs_usd"), error=result.get("error"),
+        cloned_accounts=accounts, validator_command=validator_command,
+        simulation_script="autonomous_protocol_executor", data_source="operator_script",
+        reference_only=False, declared=declared, observed=observed, evidence=evidence,
+        economic=economic, independent_validation=independent,
+        declared_result=declared, observed_state=observed, simulation_evidence=evidence,
+        economic_assessment=economic, autonomous_sequence_plan=metadata.get("autonomous_sequence_plan", {}),
+        fallback_used=result.get("fallback_used"),
+        exploit_results=list(result.get("exploit_results") or []),
+        p3_executable=dict(result.get("p3_executable") or {}),
+        p3_executables=list(result.get("p3_executables") or []),
+        ai_generation=dict(result.get("ai_generation") or {}),
+        hylo_runtime=dict(result.get("hylo_runtime") or {}),
+        **{key: value for key, value in metadata.items()
+           if key in {"simulation_script_sha256", "simulation_script_version", "script_hash",
+                      "script_version", "result_path"}},
+    )
+
+
 def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) -> SimulationResult:
     if dry_run:
         return SimulationResult(fork="dry_run", status="dry_run", verification_level="recon_only",
@@ -619,6 +664,16 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
             data_source = "operator_script"
             metadata["data_source"] = data_source
             metadata["command"] = ["autonomous_sequence", str(case.get("protocol") or "unknown")]
+            if str(case.get("protocol") or "").lower() == "hylo":
+                _stop_validator(proc)
+                simulation = _autonomous_result_to_simulation(
+                    autonomous_result, fork_name=fork_name, accounts=accounts,
+                    validator_command=cmd, metadata=metadata)
+                if job_dir:
+                    shutil.rmtree(job_dir, ignore_errors=True)
+                simulation.verification_level, simulation.verification_level_reason = \
+                    verification_level_for_simulation(simulation)
+                return simulation
             Path(result_path).write_text(json.dumps(autonomous_result, ensure_ascii=False) + "\n",
                                          encoding="utf-8")
 
