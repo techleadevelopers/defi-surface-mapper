@@ -90,6 +90,14 @@ def generate_hypotheses(record: dict[str, Any]) -> list[Hypothesis]:
     architecture = str(record.get("architecture") or "").lower()
 
     if architecture in {"token", "token_contract", "stablecoin", "meme"}:
+        if architecture == "stablecoin" and str(rs.get("cache_window") or "").lower() == "epoch" \
+                and len(rs.get("price_sources") or []) >= 2:
+            hs.append(_make(
+                "stablecoin mint/redeem paths can mix live and epoch-stored prices",
+                "price_sources_are_consistent == True and cache_window_is_fresh == True",
+                record,
+                "local fork: replay the researched donation/flash-liquidity price-gap sequence",
+                "if live and stored prices remain equivalent in observed state, refuted"))
         analysis = record.get("contract_analysis") or {}
         surfaces = analysis.get("surfaces") if isinstance(analysis, dict) else {}
         if surfaces.get("minting") or surfaces.get("burning"):

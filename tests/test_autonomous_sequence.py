@@ -3,6 +3,7 @@ from defi_recon.phase2.autonomous_sequence import (
     execute_plan,
     parse_idl,
 )
+from defi_recon.phase2.hypothesis import generate_hypotheses
 from defi_recon.phase2 import fork_sim
 
 
@@ -36,6 +37,26 @@ def test_missing_idl_is_fail_closed():
     plan = build_sequence_plan({"protocol": "mockpump", "architecture": "launchpad"})
     assert plan.status == "insufficient"
     assert plan.reason == "real_protocol_sequence_required"
+
+
+def test_hylo_stablecoin_plan_and_hypothesis_are_idl_driven():
+    case = {
+        "protocol": "hylo", "architecture": "stablecoin",
+        "risk_surface": {"cache_window": "epoch", "price_sources": ["live", "stored"]},
+        "contract_analysis": {"surfaces": {"minting": ["mint_stablecoin_lst"]}},
+        "idl": _idl("mint_stablecoin_lst", "redeem_stablecoin_lst",
+                     "initialize_protocol", "update_lst_prices", "register_lst",
+                     "pause_protocol", "update_lst_swap_fee"),
+    }
+    plan = build_sequence_plan(case)
+    assert plan.status == "ready"
+    assert {step["stage"] for step in plan.steps} >= {
+        "mint_burn", "authority_admin", "oracle_price", "collateral",
+        "freeze_pause", "fees_taxes",
+    }
+    hypotheses = generate_hypotheses(case)
+    assert hypotheses[0].text == "stablecoin mint/redeem paths can mix live and epoch-stored prices"
+    assert hypotheses[0].quality == 1.0
 
 
 def test_ready_plan_requires_registered_adapter_and_then_executes(monkeypatch):

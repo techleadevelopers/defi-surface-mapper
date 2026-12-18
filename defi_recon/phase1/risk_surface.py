@@ -143,5 +143,20 @@ def extract_risk_surface(record: dict[str, Any]) -> RiskSurface:
         out.cache_window = "epoch"
     if not out.price_sources and out.cache_window:
         out.price_sources = ["live", "cached"]
+    # Hylo's generated IDL exposes both epoch/LST price updates and separate
+    # mint/redeem paths. These are deterministic surface indicators only: the
+    # resolver still has to prove the concrete account state before any claim
+    # can be promoted.
+    if str(record.get("protocol") or "").lower() == "hylo":
+        idl = record.get("idl") if isinstance(record.get("idl"), dict) else {}
+        names = " ".join(str(item.get("name") or "") for item in idl.get("instructions", [])
+                         if isinstance(item, dict)).lower()
+        if names and any(marker in names for marker in ("mint_stablecoin", "redeem_stablecoin", "update_lst_prices")):
+            out.cache_window = out.cache_window or "epoch"
+            out.price_sources = out.price_sources or ["live", "stored"]
+            if out.stale_pricing is None:
+                out.stale_pricing = True
+            if out.collateral_valuation_consistent is None:
+                out.collateral_valuation_consistent = None
     out.risk_correlation = risk_correlation(dependency_graph, out)
     return out

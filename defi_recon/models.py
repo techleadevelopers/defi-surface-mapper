@@ -128,6 +128,10 @@ class ReconRecord:
     resolution_evidence: bool = False
     resolution_reason: Optional[str] = None
     repo_url: Optional[str] = None
+    source_repo_url: Optional[str] = None
+    idl_url: Optional[str] = None
+    idl_repo_url: Optional[str] = None
+    artifact_source: Optional[str] = None
     idl: dict[str, Any] = field(default_factory=dict)
     source_snapshot: dict[str, Any] = field(default_factory=dict)
     contract_analysis: dict[str, Any] = field(default_factory=dict)
