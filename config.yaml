@@ -23,6 +23,10 @@ phase1:
   risk_queue:
     threshold: 60
   precision:
+    # Score is prioritization only. Verification requires every independent gate;
+    # manual/enrichment fields are inferred evidence and cannot replace sources.
+    # evidence_quality_min and verifiability_min are normalized [0, 1] gates.
+    # verify_threshold is a normalized [0, 100] score threshold. Invalid values fail closed.
     verify_threshold: 60
     gates:
       evidence_quality_min: 0.5

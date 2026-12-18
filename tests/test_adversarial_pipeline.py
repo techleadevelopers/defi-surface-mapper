@@ -54,6 +54,20 @@ def test_failed_precision_gates_block_final_promotion():
     assert "precision_gates_failed" in finding.verification_gates["blocking_reasons"]
 
 
+def test_precision_blocking_reason_names_the_failed_gate():
+    finding = finalize_finding(
+        {"id": "target", "risk_surface": {}, "gates_passed": False,
+         "precision_gates": [{"name": "evidence_quality", "passed": False},
+                              {"name": "verifiability", "passed": True}]},
+        [{"text": "h", "invariant": "x == True",
+          "reproduction_method": "local_invariant_test",
+          "refutation_criterion": "x is false"}],
+        [], _verified_simulation(), False, {"phase2": {"severity": {}}},
+    )
+    assert "precision_gate:evidence_quality" in finding.verification_gates["blocking_reasons"]
+    assert "precision_gate:verifiability" not in finding.verification_gates["blocking_reasons"]
+
+
 def test_nonfinite_economic_values_never_confirm():
     result = assess_economic_impact(
         {"state": "verified_invariant", "reproduction": True,
@@ -117,6 +131,91 @@ def test_invalid_precision_configuration_fails_closed_and_is_deterministic():
     assert any(gate["name"] == "configuration" and not gate["passed"]
                for gate in first["gates"])
     assert all(value == value for value in first["precision_breakdown"].values())
+
+
+def test_precision_structured_hypothesis_and_independent_source_passes_gates():
+    candidate = {
+        "architecture": "lending_cdp", "resolution": "resolved",
+        "resolution_source": "solscan", "programs": [{
+            "program_id": "P", "source_evidence": [{"source": "github", "status": "ok"}],
+        }], "mints": [{"mint": "M"}], "fork_accounts": ["P"],
+        "risk_surface": {"oracle": "oracle", "reproduction_method": "local fork",
+                         "refutation_criterion": "invariant holds"},
+        "hypothesis_invariant": "collateral_valuation_consistent == True",
+        "evidence": [{"source": "rpc", "status": "ok"}],
+    }
+    result = score_precision(candidate, {})
+    assert result["gates_passed"] is True
+    assert result["precision_breakdown"]["evidence_quality"] >= 0.5
+    assert result["precision_breakdown"]["verifiability"] >= 0.4
+    assert result["evidence_basis"]["direct"] == ["github", "rpc", "solscan"]
+    assert "structured_enrichment" in result["evidence_basis"]["inferred"]
+
+
+def test_manual_override_is_inferred_and_cannot_pass_without_source():
+    result = score_precision({
+        "architecture": "lending_cdp", "resolution": "resolved",
+        "resolution_source": "manual_override", "programs": [{"program_id": "P"}],
+        "risk_surface": {"oracle": "oracle", "reproduction_method": "local fork",
+                         "refutation_criterion": "invariant holds"},
+        "hypothesis_invariant": "collateral_valuation_consistent == True",
+    }, {})
+    assert result["evidence_basis"]["direct"] == []
+    assert "manual_override" in result["evidence_basis"]["inferred"]
+    assert result["precision_breakdown"]["evidence_quality"] < 0.5
+    assert result["gates_passed"] is False
+
+
+def test_hypothesis_text_is_not_counted_as_direct_evidence():
+    result = score_precision({
+        "architecture": "amm", "risk_surface": {"cache_window": "epoch"},
+        "evidence": [{"source": "hypothesis", "status": "ok"}],
+    }, {})
+    assert result["evidence_basis"]["direct"] == []
+    assert result["precision_breakdown"]["evidence_quality"] < 0.5
+
+
+def test_missing_reproduction_or_simulation_keeps_verifiability_gate_closed():
+    result = score_precision({
+        "architecture": "lending_cdp", "resolution": "resolved",
+        "resolution_source": "solscan", "programs": [{"program_id": "P"}],
+        "mints": [{"mint": "M"}], "fork_accounts": ["P"],
+        "risk_surface": {"oracle": "oracle"},
+        "hypothesis_invariant": "collateral_valuation_consistent == True",
+        "evidence": [{"source": "rpc", "status": "ok"}],
+    }, {})
+    assert result["precision_breakdown"]["verifiability"] < 0.4
+    assert result["gates_passed"] is False
+    assert any(g["name"] == "verifiability" and not g["passed"] for g in result["gates"])
+
+
+def test_precision_evidence_and_verifiability_are_deterministic():
+    candidate = {
+        "architecture": "launchpad", "resolution": "resolved",
+        "resolution_source": "idl_catalog", "programs": [{"program_id": "P"}],
+        "risk_surface": {"pool_reserves": ["POOL"], "reproduction_method": "local fork",
+                         "refutation_criterion": "state remains consistent"},
+        "hypothesis_invariant": "launch_state_consistent == True",
+        "evidence": [{"source": "rpc", "status": "ok"}],
+    }
+    assert score_precision(candidate, {}) == score_precision(candidate, {})
+
+
+def test_verify_rescores_stale_precision_after_enrichment():
+    from defi_recon import cli
+    case = {
+        "id": "enriched", "architecture": "lending_cdp", "resolution": "resolved",
+        "resolution_source": "solscan", "programs": [{"program_id": "P"}],
+        "mints": [{"mint": "M"}], "fork_accounts": ["P"],
+        "risk_surface": {"oracle": "oracle", "reproduction_method": "local fork",
+                         "refutation_criterion": "invariant holds"},
+        "evidence": [{"source": "rpc", "status": "ok"}],
+        "gates_passed": False,
+        "precision_gates": [{"name": "evidence_quality", "passed": False}],
+    }
+    rec, finding = cli._verify_case(case, {}, {}, dry_run=True)
+    assert rec["gates_passed"] is True
+    assert "precision_gates_failed" not in finding.verification_gates["blocking_reasons"]
 
 
 def test_unavailable_state_freshness_cannot_become_high_confidence():

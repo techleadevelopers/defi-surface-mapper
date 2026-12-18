@@ -95,6 +95,12 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         blocking_reasons.append("counter_evidence_present")
     if not precision_passed:
         blocking_reasons.append("precision_gates_failed")
+        precision_gates = record.get("gates") or record.get("precision_gates") or []
+        for gate in precision_gates:
+            if isinstance(gate, dict) and gate.get("passed") is False:
+                reason = f"precision_gate:{gate.get('name', 'unknown')}"
+                if reason not in blocking_reasons:
+                    blocking_reasons.append(reason)
     verification_complete = not blocking_reasons
     initial_state = "verified_invariant" if verification_complete else "candidate"
     documented_score = min(100, documented_score + len(contradictions) *
@@ -148,6 +154,8 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         economic_impact=economic,
         verification_gates={"passed": verification_complete, "blocking_reasons": blocking_reasons,
                             "precision_present": precision_present,
+                            "precision_gate_failures": [reason for reason in blocking_reasons
+                                                         if reason.startswith("precision_gate:")],
                             "simulation_verified": simulation_verified,
                             "contradictions": bool(contradictions)},
     )

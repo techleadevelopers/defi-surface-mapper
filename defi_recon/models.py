@@ -133,6 +133,8 @@ class ReconRecord:
     precision_score: int = 0
     precision_breakdown: dict[str, float] = field(default_factory=dict)
     precision_gates: list[dict[str, Any]] = field(default_factory=list)
+    evidence_basis: dict[str, list[str]] = field(default_factory=dict)
+    evidence_origins: dict[str, list[str]] = field(default_factory=dict)
     gates_passed: bool = False
     confidence: str = "low"
     scheduler_priority: str = "P3"
