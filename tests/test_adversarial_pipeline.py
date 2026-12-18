@@ -222,8 +222,47 @@ def test_missing_structured_reproduction_is_not_fabricated():
     hypotheses = generate_hypotheses({"architecture": "amm", "risk_surface":
                                       {"liquidity_accounting_consistent": False}})
     assert hypotheses[0].invariant == "liquidity_accounting_consistent == True"
-    assert hypotheses[0].reproduction_method is None
-    assert hypotheses[0].refutation_criterion is None
+    assert hypotheses[0].reproduction_method is not None
+    assert hypotheses[0].refutation_criterion == "if invariant holds under simulation, refuted"
+
+
+def test_lending_template_derives_only_when_surface_is_applicable():
+    applicable = generate_hypotheses({
+        "architecture": "lending_cdp",
+        "risk_surface": {"oracle": "oracle", "caps_per_tx": False},
+    })[0]
+    assert applicable.invariant == "collateral_valuation_consistent == True"
+    assert applicable.reproduction_method.startswith("local fork:")
+    assert applicable.refutation_criterion == "if invariant holds under simulation, refuted"
+    absent = generate_hypotheses({"architecture": "lending_cdp", "risk_surface": {}})
+    assert absent == []
+    unrelated = generate_hypotheses({"architecture": "lending_cdp",
+                                     "risk_surface": {"unrelated_metadata": "x"}})
+    assert unrelated == []
+
+
+def test_bridge_and_launchpad_templates_require_applicable_surface():
+    bridge = generate_hypotheses({"architecture": "bridge", "risk_surface": {
+        "attestation_consistent": False}})[0]
+    assert bridge.invariant == "attestation_consistent == True"
+    launchpad = generate_hypotheses({"architecture": "launchpad", "risk_surface": {
+        "pool_reserves": {"base": 1, "quote": 1}}})[0]
+    assert launchpad.invariant == "launch_state_consistent == True"
+    assert generate_hypotheses({"architecture": "bridge", "risk_surface": {}}) == []
+    assert generate_hypotheses({"architecture": "launchpad", "risk_surface": {}}) == []
+
+
+def test_explicit_simulation_evidence_wins_over_derived_template():
+    hypothesis = generate_hypotheses({
+        "architecture": "lending_cdp",
+        "risk_surface": {"oracle": "oracle",
+                         "reproduction_method": "executed_snapshot_replay",
+                         "refutation_criterion": "snapshot invariant failed"},
+        "simulation": {"reproduction_method": "weaker_simulation_method",
+                        "refutation_criterion": "weaker refutation"},
+    })[0]
+    assert hypothesis.reproduction_method == "executed_snapshot_replay"
+    assert hypothesis.refutation_criterion == "snapshot invariant failed"
 
 
 def test_manual_override_preserves_existing_stronger_hypothesis_evidence(tmp_path):

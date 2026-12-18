@@ -193,7 +193,8 @@ def _apply_manual_overrides(candidates: list[dict], path: str | None) -> list[di
         protected_evidence = {
             "reproduction_method", "refutation_criterion",
             "collateral_valuation_consistent", "liquidity_accounting_consistent",
-            "cache_window",
+            "cache_window", "attestation_consistent", "bridge_state_consistent",
+            "launch_state_consistent", "pool_reserves",
         }
         for key, value in override_surface.items():
             if value is None or value == "":
