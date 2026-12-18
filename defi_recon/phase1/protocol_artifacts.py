@@ -121,7 +121,7 @@ def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) ->
         if isinstance(item, dict) and item.get("program_id"):
             program_ids.append(item["program_id"])
     entry = next((CATALOG.get(value) for value in program_ids if value in CATALOG), None)
-    if entry is None:
+    if entry is None and not program_ids:
         protocol = str(result.get("protocol") or "").lower()
         entry = next((value for value in CATALOG.values() if value["protocol"] == protocol), None)
     if not entry:
