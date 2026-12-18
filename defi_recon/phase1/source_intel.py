@@ -151,15 +151,31 @@ def _find_value(value: Any, keys: tuple[str, ...]) -> Any:
     return None
 
 
-def _onchain_cascade_request(url: str, params: dict[str, Any] | None = None) -> tuple[Any | None, dict[str, Any]]:
+def _onchain_cascade_request(url: str, params: dict[str, Any] | None = None,
+                             headers: dict[str, str] | None = None) -> tuple[Any | None, dict[str, Any]]:
     if requests is None or not url:
         return None, {"status": "unavailable", "reason": "requests_unavailable"}
     try:
-        response = requests.get(url, params=params or {}, timeout=15)
+        response = requests.get(url, params=params or {}, headers=headers or {}, timeout=15)
+        http_status = getattr(response, "status_code", None)
+        if http_status in {401, 404}:
+            return None, {"status": f"http_{http_status}", "http_status": http_status}
         response.raise_for_status()
         return response.json(), {"status": "ok"}
     except Exception as exc:
-        return None, {"status": "unavailable", "reason": type(exc).__name__}
+        error_type = type(exc).__name__
+        if "timeout" in error_type.lower():
+            return None, {"status": "timeout", "reason": error_type}
+        return None, {"status": "unavailable", "reason": error_type}
+
+
+def _solscan_headers(env: dict[str, str]) -> dict[str, str]:
+    """Build Solscan-only authentication headers; never apply them globally."""
+    key = str(env.get("SOLSCAN_API_KEY") or "").strip()
+    if not key:
+        return {}
+    header = str(env.get("SOLSCAN_AUTH_HEADER") or "token").strip()
+    return {header: key} if header else {}
 
 
 def _provenance_from_evidence(evidence: list[dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
@@ -175,7 +191,9 @@ def _provenance_from_evidence(evidence: list[dict[str, Any]]) -> dict[str, dict[
             continue
         source = str(item.get("source") or item.get("method") or "").strip().lower()
         status = str(item.get("status") or "ok").strip().lower()
-        if status in {"", "none", "empty", "unavailable", "error", "failed", "inconclusive"}:
+        if (status in {"", "none", "empty", "unavailable", "error", "failed", "inconclusive",
+                       "unsupported", "not_configured", "timeout", "http_401", "http_404"}
+                or status.startswith("http_")):
             continue
         if source in {"hypothesis", "reproduction", "refutation", "structured_enrichment"}:
             continue
@@ -258,8 +276,11 @@ def resolve_rpc_program_cascade(program_id: str, env: dict[str, str], mint: str 
         elif step == "solscan_verification":
             verification_url = env.get("SOLSCAN_VERIFICATION_URL", "")
             if not verification_url:
+                evidence.append({"source": "solscan_verification", "status": "unsupported",
+                                 "program_id": program_id})
                 continue
-            payload, status = _onchain_cascade_request(verification_url.format(program_id=program_id))
+            payload, status = _onchain_cascade_request(
+                verification_url.format(program_id=program_id), None, _solscan_headers(env))
             verified = _find_value(payload, ("verified", "isVerified")) if payload else False
             repo_url = _find_url(payload) if verified is True else None
             evidence.append({"source": "solscan_verification", "status": status["status"],
@@ -279,8 +300,11 @@ def resolve_rpc_program_cascade(program_id: str, env: dict[str, str], mint: str 
         elif step == "solscan_idl":
             solscan_idl_url = env.get("SOLSCAN_IDL_URL", "")
             if not solscan_idl_url:
+                evidence.append({"source": "solscan_idl", "status": "unsupported",
+                                 "program_id": program_id})
                 continue
-            payload, status = _onchain_cascade_request(solscan_idl_url.format(program_id=program_id))
+            payload, status = _onchain_cascade_request(
+                solscan_idl_url.format(program_id=program_id), None, _solscan_headers(env))
             evidence.append({"source": "solscan_idl", "status": status["status"], "program_id": program_id})
             if payload and (_find_value(payload, ("idl", "instructions", "accounts")) is not None):
                 result = {"resolution_source": "solscan_idl", "idl": payload, "search_evidence": evidence}
@@ -305,7 +329,8 @@ def resolve_rpc_program_cascade(program_id: str, env: dict[str, str], mint: str 
 def _lookup_idl_by_program(program_id: str, env: dict[str, str]) -> dict[str, Any]:
     url = env.get("SOLANA_IDLS_URL", "")
     if not url:
-        return {}
+        return {"search_evidence": [{"source": "idl_catalog", "status": "not_configured",
+                                      "program_id": program_id}]}
     payload, status = _onchain_cascade_request(url)
     if not payload:
         return {"search_evidence": [{"source": "idl_catalog", **status}]}
@@ -938,8 +963,13 @@ def _github_request(url: str, params: dict[str, Any], headers: dict[str, str],
 
 def _lookup_idl_catalog(protocol: str, env: dict[str, str]) -> dict[str, Any]:
     if requests is None:
-        return {"reason": "unavailable"}
-    url = env.get("SOLANA_IDLS_URL") or "https://raw.githubusercontent.com/solana-idls/catalog/main/catalog.json"
+        return {"reason": "unavailable",
+                "search_evidence": [{"source": "idl_catalog", "status": "unavailable",
+                                      "reason": "requests_unavailable"}]}
+    url = str(env.get("SOLANA_IDLS_URL") or "").strip()
+    if not url:
+        return {"reason": "not_configured",
+                "search_evidence": [{"source": "idl_catalog", "status": "not_configured"}]}
     # IDL catalog is an independent source. Do not consume GitHub token
     # budget or inherit GitHub rate-limit state while querying it.
     response, status = _onchain_cascade_request(url)
