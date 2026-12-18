@@ -315,10 +315,10 @@ def execute_real_sequence():
     )
 
 
-def main():
-    result = {{
+def _fail_closed(error="real_protocol_sequence_required"):
+    return {{
         "status": "inconclusive",
-        "error": "real_protocol_sequence_required",
+        "error": error,
         "reference_only": False,
         "data_source": "operator_script",
         "reproduction": False,
@@ -327,8 +327,21 @@ def main():
         "pnl_usd": None,
         "fees_costs_usd": None,
         "net_usd": None,
-        "message": "pesquisa registrada; execute_real_sequence requer implementação das instruções reais",
     }}
+
+
+def main():
+    try:
+        result = execute_real_sequence()
+    except NotImplementedError:
+        result = _fail_closed()
+    except Exception:
+        result = _fail_closed("real_protocol_sequence_execution_failed")
+    if not isinstance(result, dict):
+        result = _fail_closed("real_protocol_sequence_invalid_result")
+    else:
+        result.setdefault("data_source", "operator_script")
+        result.setdefault("reference_only", False)
     path = Path(os.environ.get("DEFI_RECON_SIMULATION_RESULT_PATH", "simulation_result.json"))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, ensure_ascii=False, sort_keys=True) + "\\n", encoding="utf-8")
@@ -957,8 +970,8 @@ def _select_verification_fallback(case: dict[str, Any]) -> dict[str, Any]:
         operator_script = root / "scripts" / f"{stem}.py"
     operator_path = Path(operator_script) if isinstance(operator_script, (str, Path)) else None
     explicit_operator = case.get("data_source") == "operator_script"
-    if (operator_path and operator_path.is_file() and
-            (explicit_operator or not _looks_like_synthetic_script(operator_path))):
+    if (explicit_operator and operator_path and operator_path.is_file() and
+            not _looks_like_synthetic_script(operator_path)):
         selected.update({"simulation_script": str(operator_script),
                          "data_source": "operator_script", "reference_only": False,
                          "_fallback_used": "A",
@@ -993,6 +1006,16 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     ev = analyze_static(rec, hs)
     sim = run_simulation(rec, cfg, env, dry_run=dry_run)
     sim.fallback_used = rec.get("_fallback_used")
+    if (sim.fallback_used == "B" and not dry_run and
+            sim.error in {"real_protocol_sequence_required",
+                          "real_protocol_sequence_execution_failed",
+                          "real_protocol_sequence_invalid_result"}):
+        # Complete research is not itself an executable protocol sequence.
+        # A generated runner that still fails closed belongs to C until the
+        # operator implements and proves the real sequence.
+        sim.fallback_used = "C"
+        rec["_fallback_used"] = "C"
+        rec["_fallback_reason"] = "real_protocol_sequence_required"
     if sim.fallback_used == "C" and not dry_run:
         sim.verification_level = "synthetic_simulation"
         sim.verification_level_reason = "real_protocol_sequence_required"
@@ -1136,6 +1159,9 @@ def main(argv=None):
     m.add_argument("--recon", required=True)
     m.add_argument("--findings", nargs="+", required=True)
     m.add_argument("--out")
+    web = sub.add_parser("serve", help="serve the local frontend over the existing CLI runtime")
+    web.add_argument("--host", default="127.0.0.1")
+    web.add_argument("--port", type=int, default=8787)
 
     args = ap.parse_args(argv)
     cfg = load_config(args.config) if os.path.exists(args.config) else {}
@@ -1156,6 +1182,9 @@ def main(argv=None):
         cmd_storage_import(args, env)
     elif args.cmd == "metrics":
         cmd_metrics(args)
+    elif args.cmd == "serve":
+        from .frontend import serve
+        serve(args.host, args.port)
     return 0
 
 
