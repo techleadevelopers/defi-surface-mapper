@@ -110,3 +110,14 @@ def test_hylo_executable_p3_requires_decoder_and_materialized_liquidity():
                 "sequence": [{"instruction": "mint"}]}
     result = executor.execute({"p3_research": manifest, "liquidity": {}}, resolution)
     assert result.error == "p3_decoder_missing"
+
+
+def test_hylo_batch_requires_fork_reset_and_fails_closed():
+    executor = HyloForkExecutor("http://127.0.0.1:8899")
+    manifests = [{"exploit_id": "one"}, {"exploit_id": "two"}]
+    resolution = type("Resolution", (), {"resolved": True, "accounts": {"hylo": {"address": STATE}},
+                                          "state": {}})()
+    result = executor.execute_many({}, resolution, manifests)
+    assert result.fallback_used == "C"
+    assert result.error == "fork_reset_missing"
+    assert len(result.exploit_results) == 2

@@ -1,4 +1,5 @@
-from defi_recon.phase2.p3_generator import generate_executable_p3, parse_executable_p3
+from defi_recon.phase2.p3_generator import (generate_executable_p3, generate_executable_p3_batch,
+                                            parse_executable_p3, parse_executable_p3_batch)
 
 
 PROGRAM = "11111111111111111111111111111111"
@@ -40,3 +41,22 @@ def test_parser_rejects_placeholder_account():
     parsed, error = parse_executable_p3(payload, IDL, {})
     assert parsed is None
     assert error == "p3_account_not_concrete"
+
+
+def test_batch_parser_validates_each_candidate_and_preserves_ids():
+    item = {"instructions": [{"name": "mint", "args": {"amount": 5},
+                               "accounts": [{"name": "mint", "address": PROGRAM}]}],
+            "sequence": [{"instruction": "mint"}]}
+    parsed, error = parse_executable_p3_batch({"exploits": [
+        {"id": "live-stored", **item}, {"id": "fee-path", **item}]}, IDL, ACCOUNTS)
+    assert error is None
+    assert [x["exploit_id"] for x in parsed["exploits"]] == ["live-stored", "fee-path"]
+
+
+def test_batch_generator_requires_batch_schema():
+    def post(url, key, body, env):
+        return {"choices": [{"message": {"content": '{"instructions": []}'}}]}
+    result = generate_executable_p3_batch(
+        descriptive={}, contract_analysis={}, idl=IDL, risk_surface={}, accounts=ACCOUNTS,
+        env={"OPENROUTER_API_KEY": "sk-or-v1-test"}, http_post=post)
+    assert result["status"] == "invalid"

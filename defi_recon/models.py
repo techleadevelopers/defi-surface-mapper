@@ -210,6 +210,8 @@ class SimulationResult:
     verification_level_reason: str = "not_verified"
     fallback_used: Optional[str] = None
     autonomous_sequence_plan: dict[str, Any] = field(default_factory=dict)
+    exploit_results: list[dict[str, Any]] = field(default_factory=list)
+    p3_executables: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -248,6 +250,8 @@ class FindingRecord:
     deployment_binding: dict[str, Any] = field(default_factory=dict)
     p3_research: dict[str, Any] = field(default_factory=dict)
     p3_executable: dict[str, Any] = field(default_factory=dict)
+    p3_executables: list[dict[str, Any]] = field(default_factory=list)
+    exploit_results: list[dict[str, Any]] = field(default_factory=list)
     evidence: list[dict[str, Any]] = field(default_factory=list)
     simulation: SimulationResult = field(default_factory=SimulationResult)
     data_source: Optional[str] = None

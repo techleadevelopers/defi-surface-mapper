@@ -21,6 +21,15 @@ def finding_report(finding: dict[str, Any]) -> str:
         f"simulation={bool(simulation.get('simulation_evidence') or simulation.get('evidence'))}, "
         f"independent={((simulation.get('independent_validation') or {}).get('passed') is True)}",
     ]
+    exploit_results = finding.get("exploit_results") or (simulation.get("exploit_results") if isinstance(simulation, dict) else []) or []
+    if exploit_results:
+        lines.append(f"Exploits autÃ´nomos: {len(exploit_results)}")
+        for index, item in enumerate(exploit_results, 1):
+            item_economic = item.get("economic_assessment") or {}
+            lines.append(f"  {index}. {item.get('p3_executable', {}).get('exploit_id', 'candidate')} "
+                         f"=> {item.get('verification_level', 'synthetic_simulation')} "
+                         f"| net_usd={item_economic.get('net_usd', 'â€”')} "
+                         f"| blocking={item.get('error') or 'â€”'}")
     if reasons:
         lines.append("Bloqueios: " + ", ".join(map(str, reasons)))
     return "\n".join(lines)
