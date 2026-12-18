@@ -192,6 +192,8 @@ Templates estruturados são condicionais: `lending_cdp` usa consistência de val
 
 `assess_economic_impact` calcula `net = pnl - fees`, rejeita valores não finitos e só retorna `economic_impact_confirmed` com invariant técnico, reprodução, net positivo e `artificial_conditions is False` ([`economic.py:16`](defi_recon/phase2/economic.py#L16)). `severity_from_pnl` usa impacto do pool e PnL, com os limiares do YAML; vulnerabilidades documentadas podem elevar severidade, mas documentação não substitui simulação.
 
+Os gates são independentes: `evidence_confidence` representa a qualidade/proveniência das fontes; `technical_exploitability` representa a reprodução local do invariant, incluindo caps; e `economic_viability` representa o impacto líquido validado. Portanto, uma simulação local verificada pode avançar para `verified_invariant` e `economic_impact_confirmed` mesmo com `evidence_quality` reprovada, enquanto ausência de simulação verificada ou caps não bypassados mantém o finding como candidato.
+
 ## 7. Fork local e simulação
 
 `_verify_case` reavalia precision antes e depois de `run_simulation`, gera hipóteses, análise estática, caps e finding ([`cli.py:699`](defi_recon/cli.py#L699)). `run_simulation`:

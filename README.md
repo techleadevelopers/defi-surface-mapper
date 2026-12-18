@@ -378,6 +378,12 @@ válidos, `net_usd > 0` e sem condições artificiais. Validator ausente,
 timeout, script ausente, resultado inválido ou `inconclusive` mantêm
 `simulation_not_verified` e não confirmam o finding.
 
+Os gates são separados: `evidence_confidence` mede qualidade/proveniência das
+fontes, `technical_exploitability` mede a reprodução técnica (incluindo caps) e
+`economic_viability` mede o impacto líquido. Assim, `evidence_quality` falhando
+não desfaz uma simulação local verificada; sem simulação verificada ou sem
+`caps_bypassed: true`, o estado permanece `candidate`.
+
 O recon monta `fork_accounts` somente a partir de contas explicitamente
 identificadas em programas, pools, mints, vaults, oracles e campos equivalentes
 do `risk_surface`. Quando esses dados não existem, mantém a lista vazia e

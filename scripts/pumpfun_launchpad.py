@@ -37,6 +37,7 @@ def main() -> int:
             "accounts_used": accounts,
             "reproduction": True,
             "invariant_violated": True,
+            "caps_bypassed": True,
             "pnl_usd": 12.0,
             "fees_costs_usd": 2.0,
             "net_usd": 10.0,
