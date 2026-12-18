@@ -1051,7 +1051,10 @@ def resolve_protocol_identity(protocol: str, env: dict[str, str], github_only: b
         rate_limit = int(env.get("GITHUB_REQUESTS_PER_MINUTE", "30") or 30)
     except ValueError:
         ttl, budget, rate_limit = 3600, 4, 30
-    cache_key = f"{clean_protocol}:github={github_only}"
+    # Keep incident suffixes in the cache key; the display-name cleaner may
+    # intentionally collapse them for lookup, but must not cross-contaminate
+    # deterministic results for distinct queries.
+    cache_key = f"{str(protocol).strip().lower()}:{clean_protocol}:github={github_only}"
     cached_identity = _PROTOCOL_IDENTITY_CACHE.get(cache_key)
     if cached_identity and time.monotonic() - cached_identity[0] < ttl:
         return deepcopy(cached_identity[1])
@@ -1118,6 +1121,10 @@ def resolve_protocol_identity(protocol: str, env: dict[str, str], github_only: b
         result = {**idl, "search_evidence": evidence + idl.get("search_evidence", [])}
         _merge_evidence_provenance(result, result["search_evidence"])
         return cache_identity(result)
+    # Preserve the historical GitHub-only result classification after all
+    # independent IDL fallback attempts have completed.
+    if github_inconclusive and not rate_limited and not transient:
+        return cache_identity({"reason": "github_search_inconclusive", "search_evidence": evidence})
     if github_only:
         return cache_identity({"reason": "github_rate_limited", "retry_after": rate_limited.get("retry_after"),
                                "search_evidence": evidence} if rate_limited else
