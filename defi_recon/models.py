@@ -154,6 +154,7 @@ class SimulationResult:
     rate_delta_pct: Optional[float] = None
     flash_loan_size_sol: Optional[float] = None
     pnl_usd: Optional[float] = None
+    net_usd: Optional[float] = None
     pool_impact_pct: Optional[float] = None
     fees_costs_usd: Optional[float] = None
     reproduction: bool = False

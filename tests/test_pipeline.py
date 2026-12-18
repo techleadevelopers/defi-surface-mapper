@@ -506,11 +506,12 @@ def test_precision_high_exposure_with_weak_evidence_is_not_high_confidence():
 def test_precision_strong_evidence_can_reach_high_confidence():
     result = score_precision({"architecture": "amm", "resolution": "resolved",
         "programs": [{"program_id": "PROGRAM"}], "mints": [{"mint": "MINT"}],
-        "fork_accounts": ["PROGRAM", "POOL"], "evidence": [{"source": "rpc"}],
+            "fork_accounts": ["PROGRAM", "POOL"],
+            "evidence": [{"source": "rpc", "program_id": "PROGRAM"}],
         "hypothesis_invariant": "liquidity_accounting_consistent == True",
         "reproduction_method": "local fork",
         "refutation_criterion": "invariant holds",
-        "search_evidence": [{"source": "idl_catalog"}], "risk_surface": {
+            "search_evidence": [{"source": "idl_catalog", "program_id": "PROGRAM"}], "risk_surface": {
             "price_sources": ["live", "cached"], "cache_window": "epoch",
             "caps_per_tx": False}}, {"verify_threshold": 30})
     assert result["gates_passed"] is True

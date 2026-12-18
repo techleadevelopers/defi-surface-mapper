@@ -269,8 +269,9 @@ def load_config(path: str) -> dict:
 def load_env() -> dict:
     load_dotenv()
     keys = (
-        "SOLANA_RPC_URL", "HELIUS_API_KEY", "DUNE_API_KEY", "DUNE_QUERY_ID",
-        "GITHUB_TOKEN", "GITHUB_REPO", "SOLANA_TEST_VALIDATOR_BIN", "LAUNCHPAD_PROGRAM_ID",
+        "SOLANA_RPC_URL", "HELIUS_API_KEY", "DUNE_API_KEY", "DUNE_QUERY_ID", "BITQUERY_API_KEY",
+        "GITHUB_TOKEN", "GITHUB_REPO", "GITHUB_REQUESTS_PER_MINUTE",
+        "SOLANA_TEST_VALIDATOR_BIN", "FORK_URL", "FORK_CLONE_ACCOUNTS", "LAUNCHPAD_PROGRAM_ID",
         "HELIUS_WEBHOOK_FILE", "LAUNCHPAD_PROGRAM_IDS", "INCIDENT_CACHE_TTL",
         "HELIUS_LOGS_WS_URL", "DISCOVERY_LOGS_MAX_MESSAGES", "DISCOVERY_LOGS_TIMEOUT",
         "RAYDIUM_PROGRAM_IDS", "ORCA_PROGRAM_IDS", "METEORA_PROGRAM_IDS",
@@ -281,7 +282,9 @@ def load_env() -> dict:
         "ENRICHMENT_FALLBACK_ORDER",
         "INCIDENT_DEFILLAMA_ENABLED", "INCIDENT_REKT_ENABLED", "INCIDENT_GOOGLE_NEWS_ENABLED",
         "INCIDENT_GITHUB_ENABLED", "INCIDENT_HELIUS_ENABLED",
-        "DEFI_RECON_STORAGE", "DEFI_RECON_SQLITE_PATH", "DATABASE_URL",
+        "DEFI_RECON_STORAGE", "DEFI_RECON_SQLITE_PATH", "DATABASE_URL", "DRY_RUN", "LOG_LEVEL",
+        "TEMPORAL_ENABLED", "TEMPORAL_SLOT_RANGE", "TEMPORAL_LOOKBACK_SLOTS",
+        "PRECISION_VERIFY_THRESHOLD", "PRECISION_EVIDENCE_QUALITY_MIN", "PRECISION_VERIFIABILITY_MIN",
     ) + tuple(f"SOLANA_RPC_URL_{i}" for i in range(1, 8))
     return {k: os.environ.get(k, "") for k in keys}
 
@@ -537,8 +540,6 @@ def cmd_recon(args, cfg, env):
     json_mode = getattr(args, "json", False)
     source_env = dict(env)
     enrichment_cfg = cfg.get("phase1", {}).get("enrichment", {})
-    if enrichment_cfg.get("fallback_order") and not source_env.get("ENRICHMENT_FALLBACK_ORDER"):
-        source_env["_ENRICHMENT_FALLBACK_ORDER"] = ",".join(enrichment_cfg["fallback_order"])
     sources = args.input or ["recon_candidates.jsonl"]
     if isinstance(sources, str):
         sources = [sources]
@@ -573,7 +574,7 @@ def cmd_recon(args, cfg, env):
         pool_resolution = None
         if (c.get("resolution") == "unresolved" and not invalid_program_id and
                 not is_pool_provider and not runtime_rpc):
-            c = enrich_unresolved_candidate(c, source_env)
+            c = enrich_unresolved_candidate(c, source_env, config=cfg)
         mints = [c["id"]] if c.get("kind") == "mint" else [
             item.get("mint") or item.get("id") for item in c.get("mints", [])
             if isinstance(item, dict) and (item.get("mint") or item.get("id"))]
@@ -597,7 +598,8 @@ def cmd_recon(args, cfg, env):
         cascade = {}
         if runtime_rpc and runtime_program and not (
                 pool_resolution and pool_resolution.get("status") == "resolved"):
-            cascade = resolve_rpc_program_cascade(runtime_program, source_env, mints[0] if mints else None)
+            cascade = resolve_rpc_program_cascade(runtime_program, source_env,
+                                                  mints[0] if mints else None, config=cfg)
             if cascade.get("resolution_source") not in (None, "none"):
                 c = {**c, **{key: value for key, value in cascade.items()
                              if key in {"resolution_source", "repo_url", "commit_hash", "search_evidence"}}}
@@ -741,7 +743,10 @@ def cmd_verify(args, cfg, env):
         used_targets = set()
         findings = []
         for candidate_index, candidate in enumerate(selected):
-            rec, finding = _verify_case(candidate, cfg, env, dry_run=True)
+            rec, finding = _verify_case(
+                candidate, cfg, env,
+                dry_run=not getattr(args, "no_dry_run", False),
+            )
             target = str(rec.get("id") or "unknown")
             if target == "unknown":
                 protocol_slug = _clean_protocol(rec.get("protocol"))
@@ -765,7 +770,8 @@ def cmd_verify(args, cfg, env):
         if json_mode:
             print(json.dumps({"findings": findings, "total": len(findings)}, ensure_ascii=False, sort_keys=True, default=str))
         else:
-            print(f"[verify] {len(selected)} candidatos da fila verify processados em dry-run")
+            mode = "dry-run" if not getattr(args, "no_dry_run", False) else "local fork"
+            print(f"[verify] {len(selected)} candidatos da fila verify processados em {mode}")
         if not selected and not json_mode:
             unresolved = sum(1 for candidate in candidates if candidate.get("resolution") == "unresolved")
             if unresolved:
@@ -814,7 +820,7 @@ def main(argv=None):
 
     d = sub.add_parser("discover"); d.add_argument("--mode", choices=("all", "incident", "new-mints"), default="all"); d.add_argument("--source", choices=("rpc", "github", "all"), default=None); d.add_argument("--out"); d.add_argument("--json", action="store_true")
     r = sub.add_parser("recon"); r.add_argument("--input", action="append"); r.add_argument("--max-candidate", type=int, default=0); r.add_argument("--manual-overrides", default="manual_overrides.jsonl"); r.add_argument("--out"); r.add_argument("--json", action="store_true")
-    v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--from-recon", dest="from_recon"); v.add_argument("--max-candidate", type=int, default=0); v.add_argument("--manual-overrides", default="manual_overrides.jsonl"); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true"); v.add_argument("--surfpool", action="store_true"); v.add_argument("--json", action="store_true")
+    v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--from-recon", dest="from_recon"); v.add_argument("--max-candidate", type=int, default=0); v.add_argument("--manual-overrides", default="manual_overrides.jsonl"); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true"); v.add_argument("--no-dry-run", action="store_true", dest="no_dry_run"); v.add_argument("--surfpool", action="store_true"); v.add_argument("--json", action="store_true")
     o = sub.add_parser("override")
     osub = o.add_subparsers(dest="override_cmd", required=True)
     oa = osub.add_parser("add")

@@ -10,6 +10,8 @@ from copy import deepcopy
 from urllib.parse import quote, urlparse
 from typing import Any
 
+from ..evidence import evidence_source, is_usable_evidence
+
 try:
     import requests
 except ImportError:  # pragma: no cover
@@ -193,23 +195,11 @@ def _provenance_from_evidence(evidence: list[dict[str, Any]]) -> dict[str, dict[
     direct: set[str] = set()
     inferred: set[str] = set()
 
-    def useful_payload(item: dict[str, Any]) -> bool:
-        """Require an observation, not merely a successful HTTP envelope."""
-        for key in ("program_id", "id", "repo_url", "repository", "repo", "external_url",
-                    "commit_hash", "pda", "mint", "verified", "idl", "payload", "data"):
-            value = item.get(key)
-            if value is True or (value not in (None, "", [], {})):
-                return True
-        return False
-
     for item in evidence:
         if not isinstance(item, dict):
             continue
-        source = str(item.get("source") or item.get("method") or "").strip().lower()
-        status = str(item.get("status") or "ok").strip().lower()
-        if status not in {"ok", "verified", "resolved"} or not useful_payload(item):
-            continue
-        if source in {"hypothesis", "reproduction", "refutation", "structured_enrichment"}:
+        source = evidence_source(item)
+        if not is_usable_evidence(item):
             continue
         if source == "github" and item.get("official_candidate") is not True:
             inferred.add("github")
@@ -243,15 +233,31 @@ def _merge_evidence_provenance(record: dict[str, Any], evidence: list[dict[str, 
 _DEFAULT_FALLBACK_ORDER = (
     "github_repo_search", "github_code_search", "solscan_verification", "otter_pda",
     "idl_catalog", "solscan_idl", "metaplex", "protocol_program_ids", "manual_override")
+_KNOWN_FALLBACK_SOURCES = frozenset(_DEFAULT_FALLBACK_ORDER)
 
 
-def _fallback_order(env: dict[str, Any]) -> list[str]:
-    raw = env.get("ENRICHMENT_FALLBACK_ORDER") or env.get("_ENRICHMENT_FALLBACK_ORDER")
-    values = [item.strip().lower() for item in str(raw or "").split(",") if item.strip()]
-    return list(dict.fromkeys(values or _DEFAULT_FALLBACK_ORDER))
+def _fallback_order_details(env: dict[str, Any], config: dict[str, Any] | None = None) -> tuple[list[str], list[str]]:
+    """Resolve env > YAML > default and reject unknown source names."""
+    explicit_env = env.get("ENRICHMENT_FALLBACK_ORDER")
+    raw = explicit_env or env.get("_ENRICHMENT_FALLBACK_ORDER")
+    if not raw and config:
+        raw = ((config.get("phase1", {}).get("enrichment", {})
+                .get("fallback_order")) if isinstance(config, dict) else None)
+    if isinstance(raw, (list, tuple)):
+        values = [str(item).strip().lower() for item in raw if str(item).strip()]
+    else:
+        values = [item.strip().lower() for item in str(raw or "").split(",") if item.strip()]
+    values = list(dict.fromkeys(values or _DEFAULT_FALLBACK_ORDER))
+    unknown = [item for item in values if item not in _KNOWN_FALLBACK_SOURCES]
+    return ([] if unknown else values), unknown
 
 
-def resolve_rpc_program_cascade(program_id: str, env: dict[str, str], mint: str | None = None) -> dict[str, Any]:
+def _fallback_order(env: dict[str, Any], config: dict[str, Any] | None = None) -> list[str]:
+    return _fallback_order_details(env, config)[0]
+
+
+def resolve_rpc_program_cascade(program_id: str, env: dict[str, str], mint: str | None = None,
+                               config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Resolve independent runtime sources in configured failover order.
 
     GitHub entries are intentionally skipped here: RPC/runtime discovery never
@@ -261,10 +267,16 @@ def resolve_rpc_program_cascade(program_id: str, env: dict[str, str], mint: str 
         return {"resolution_source": "none", "resolution_reason": "invalid_program_id",
                 "search_evidence": [{"source": "program_id_validation",
                                      "status": "invalid_program_id"}]}
+    fallback_order, unknown_sources = _fallback_order_details(env, config)
+    if unknown_sources:
+        return {"resolution_source": "none", "resolution_reason": "invalid_fallback_order",
+                "search_evidence": [{"source": "enrichment_config",
+                                     "status": "invalid_config",
+                                     "unknown_sources": unknown_sources}]}
     evidence: list[dict[str, Any]] = []
     rpc_url = env.get("SOLANA_RPC_URL", "")
     direct_steps = {"solscan_verification", "otter_pda", "idl_catalog", "solscan_idl", "metaplex"}
-    for step in _fallback_order(env):
+    for step in fallback_order:
         if step not in direct_steps:
             continue
         if step == "otter_pda":
@@ -1223,7 +1235,8 @@ def _resolve_protocol_identity(protocol: str, env: dict[str, str], github_only: 
 
 
 def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] | None = None,
-                                github_only: bool = False) -> dict[str, Any]:
+                                github_only: bool = False,
+                                config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Resolve an unresolved candidate without classifying missing data as a token."""
     result = dict(candidate)
     if result.get("resolution") != "unresolved":
@@ -1273,7 +1286,7 @@ def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] |
         # registries even if GitHub was rate-limited or returned candidates.
         cascade = resolve_rpc_program_cascade(str(identity), env,
                                               next((item.get("mint") for item in provenance_items
-                                                    if item.get("mint")), None))
+                                                    if item.get("mint")), None), config=config)
         cascade_evidence = cascade.get("search_evidence") or []
         merged_evidence = []
         for item in [*(result.get("search_evidence") or []), *cascade_evidence]:
@@ -1318,7 +1331,7 @@ def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] |
 def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dict | None = None) -> dict[str, Any]:
     for prog in record.get("programs", []):
         program_id = prog.get("program_id") or prog.get("id", "")
-        cascade = resolve_rpc_program_cascade(program_id, env, None) if program_id else {}
+        cascade = resolve_rpc_program_cascade(program_id, env, None, config=config) if program_id else {}
         cascade_evidence = cascade.get("search_evidence") or []
         if cascade_evidence:
             existing = prog.get("source_evidence") or []

@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from ..evidence import evidence_source, is_usable_evidence
+
 
 DEFAULT_PRECISION = {
     "verify_threshold": 60,
@@ -30,18 +32,12 @@ def _canonical_origin(value: Any) -> str | None:
 
 
 def _source_name(item: dict[str, Any]) -> str | None:
-    value = (item.get("source") or item.get("provider") or item.get("method") or
-             item.get("resolution") or item.get("name"))
-    return str(value).strip().lower() if value not in (None, "") else None
+    source = evidence_source(item)
+    return source or None
 
 
 def _usable_evidence(item: Any) -> bool:
-    if not isinstance(item, dict):
-        return False
-    status = str(item.get("status") or item.get("evidence_status") or "ok").strip().lower()
-    source = _source_name(item)
-    return (status in {"ok", "verified", "resolved"} and bool(source)
-            and source not in {"hypothesis", "reproduction", "refutation"})
+    return is_usable_evidence(item)
 
 
 def _structured_hypothesis(candidate: dict[str, Any], risk: dict[str, Any]) -> dict[str, Any]:
@@ -206,15 +202,17 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
     if isinstance(prior_origins, dict):
         prior_direct = prior_origins.get("direct") or []
         if isinstance(prior_direct, list):
+            # Prior provenance is only a declaration. It cannot recreate
+            # direct evidence without a current usable observation.
             direct_sources.update(origin for origin in (_canonical_origin(value) for value in prior_direct)
-                                  if origin and origin != "manual_override")
+                                  if origin and origin != "manual_override" and origin in direct_sources)
         prior_inferred = prior_origins.get("inferred") or []
         if isinstance(prior_inferred, list) and "manual_override" in prior_inferred:
             manual_basis = True
     elif isinstance(prior_origins, list):
         prior_canonical = {_canonical_origin(value) for value in prior_origins}
         direct_sources.update(origin for origin in prior_canonical
-                              if origin and origin != "manual_override")
+                              if origin and origin != "manual_override" and origin in direct_sources)
         if "manual_override" in prior_canonical:
             manual_basis = True
     structured_enrichment = bool(candidate.get("architecture") not in (None, "", "unknown") and
