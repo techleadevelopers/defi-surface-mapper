@@ -33,6 +33,7 @@ from .phase1.temporal import snapshot, diff_snapshots, state_freshness
 from .phase1.queue import apply_queue
 from .phase1.precision import score_precision
 from .phase2.hypothesis import generate_hypotheses
+from .phase2.p3_generator import generate_security_hypotheses
 from .phase2.autonomous_sequence import build_sequence_plan
 from .phase2.static_analysis import analyze_static
 from .phase2.fork_sim import run_simulation, _fork_rpc_url
@@ -412,7 +413,8 @@ def load_env() -> dict:
         "SOLANA_RPC_URL", "HELIUS_API_KEY", "DUNE_API_KEY", "DUNE_QUERY_ID", "BITQUERY_API_KEY",
         "GITHUB_TOKEN", "GITHUB_REPO", "GITHUB_REQUESTS_PER_MINUTE",
         "SOLANA_TEST_VALIDATOR_BIN", "FORK_URL", "FORK_CLONE_ACCOUNTS", "FORK_SCRIPT_TIMEOUT_S",
-        "FORK_RPC_URL", "HYLO_ACCOUNTS_JSON", "HYLO_LIQUIDITY_COMMAND", "HYLO_FORK_RESET_COMMAND",
+        "FORK_RPC_URL", "FORK_ACCOUNTS_JSON", "FORK_LIQUIDITY_COMMAND", "FORK_RESET_COMMAND",
+        "HYLO_ACCOUNTS_JSON", "HYLO_LIQUIDITY_COMMAND", "HYLO_FORK_RESET_COMMAND",
         "FORK_SCRIPT_MEMORY_MB", "LAUNCHPAD_PROGRAM_ID",
         "HELIUS_WEBHOOK_FILE", "LAUNCHPAD_PROGRAM_IDS", "INCIDENT_CACHE_TTL",
         "HELIUS_LOGS_WS_URL", "DISCOVERY_LOGS_MAX_MESSAGES", "DISCOVERY_LOGS_TIMEOUT",
@@ -423,6 +425,7 @@ def load_env() -> dict:
         "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "OPENROUTER_MODEL",
         "OPENROUTER_HTTP_REFERER", "OPENROUTER_TITLE", "OPENROUTER_TIMEOUT_S",
         "OPENROUTER_MAX_TOKENS", "OPENROUTER_TEMPERATURE", "OPENROUTER_MAX_EXPLOITS",
+        "OPENROUTER_MAX_HYPOTHESES",
         "FORK_SLOT", "IDL_CACHE_DIR", "IDL_CACHE_TTL", "IDL_VERIFY_BIN", "IDL_DRIFT_BIN",
         "SOLSCAN_API_KEY", "SOLSCAN_AUTH_HEADER",
         "ENRICHMENT_FALLBACK_ORDER",
@@ -1040,12 +1043,24 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
         if bindings:
             rec["idl_compatibility"] = bindings[0]
     hs = generate_hypotheses(rec)
-    rec["autonomous_sequence_plan"] = build_sequence_plan(rec, hs).to_dict()
+    rec["autonomous_sequence_plan"] = build_sequence_plan(
+        rec, hs, allow_unverified_binding=(str(rec.get("protocol") or "").lower() == "hylo")
+    ).to_dict()
     ev = analyze_static(rec, hs)
+    if not dry_run:
+        rec["ai_security_analysis"] = generate_security_hypotheses(
+            idl=rec.get("idl") if isinstance(rec.get("idl"), dict) else {},
+            contract_analysis=rec.get("contract_analysis") or {},
+            risk_surface=rec.get("risk_surface") or {},
+            source_snapshot=rec.get("source_snapshot") if isinstance(rec.get("source_snapshot"), dict) else {},
+            env=env)
     if str(rec.get("protocol") or "").lower() == "hylo" and not dry_run:
         fork_rpc = _fork_rpc_url(cfg, env)
         rec = attach_hylo_runtime(rec, env, fork_rpc)
         rec["hylo_runtime_preflight"] = runtime_preflight(rec, env, fork_rpc)
+        rec["autonomous_mode"] = ("EXECUTION_READY" if not rec["hylo_runtime_preflight"]
+                                  else "ANALYSIS_READY")
+        rec["_analysis_only"] = bool(rec["hylo_runtime_preflight"])
     sim = run_simulation(rec, cfg, env, dry_run=dry_run)
     sim.fallback_used = rec.get("_fallback_used")
     if (sim.fallback_used == "B" and not dry_run and

@@ -327,6 +327,8 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         exploit_results=list(getattr(sim, "exploit_results", []) or []),
         ai_generation=dict(getattr(sim, "ai_generation", {}) or {}),
         hylo_runtime=dict(getattr(sim, "hylo_runtime", {}) or {}),
+        ai_security_analysis=dict(getattr(sim, "ai_security_analysis", {}) or {}),
+        autonomous_mode=getattr(sim, "autonomous_mode", "EXECUTION_READY"),
         evidence=evidence,
         simulation=sim,
         limits_bypassed=(caps_block is False),

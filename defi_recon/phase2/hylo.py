@@ -310,6 +310,15 @@ class HyloStateResolver:
         missing: list[str] = []
         for role in roles:
             item = supplied.get(role)
+            discovered_candidates = []
+            for key, candidates in discovered.items():
+                if str(key).lower() == str(role).lower() and isinstance(candidates, list):
+                    discovered_candidates = candidates
+                    break
+            # Automatic discovery is safe only when the discriminator yielded
+            # exactly one candidate. Multiple pools are never guessed.
+            if not isinstance(item, (dict, str)) and len(discovered_candidates) == 1:
+                item = {"address": discovered_candidates[0]}
             if isinstance(item, str):
                 item = {"address": item}
             if not isinstance(item, dict):
@@ -505,6 +514,44 @@ class HyloForkExecutor:
 
 def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | None = None,
                   env: dict[str, str] | None = None, **_: Any) -> dict[str, Any]:
+    analysis_only = bool(case.get("_analysis_only") or
+                         case.get("autonomous_mode") == "ANALYSIS_READY")
+    preflight_blocking = list(case.get("hylo_runtime_preflight") or [])
+    if analysis_only:
+        # Analysis is allowed to run without a local validator.  Its output is
+        # research/candidate data only; no account is mutated and no result can
+        # become B from this branch.
+        spec = case.get("hylo_state") if isinstance(case.get("hylo_state"), dict) else case
+        idl = spec.get("idl") if isinstance(spec.get("idl"), dict) else case.get("idl") or {}
+        raw_accounts = {}
+        for source in (case.get("accounts"), case.get("hylo_accounts"),
+                       spec.get("accounts") if isinstance(spec, dict) else None):
+            if not isinstance(source, dict):
+                continue
+            for role, item in source.items():
+                address = item.get("address") if isinstance(item, dict) else item
+                if _concrete_pubkey(address):
+                    raw_accounts[str(role)] = address
+        generated = generate_executable_p3_batch(
+            descriptive=case.get("p3_research") if isinstance(case.get("p3_research"), dict) else {},
+            idl=idl, risk_surface=case.get("risk_surface") or {},
+            contract_analysis=case.get("contract_analysis") or {},
+            accounts=raw_accounts, env=env or {})
+        ai = {"status": generated.get("status"), "source": "openrouter",
+              "mode": "ANALYSIS_READY", "error": generated.get("error"),
+              "count": len(generated.get("exploits") or [])}
+        return {"status": "candidate", "fallback_used": "C",
+                "verification_level": "synthetic_simulation",
+                "verification_level_reason": "analysis_only_execution_blocked",
+                "error": "analysis_only_execution_blocked",
+                "blocking": list(dict.fromkeys([*preflight_blocking,
+                                                   "execution_prerequisites_missing"])),
+                "ai_generation": ai, "p3_executables": generated.get("exploits") or [],
+                "exploit_results": [{"status": "candidate", "fallback_used": "C",
+                                     "error": "not_executed_analysis_only",
+                                     "p3_executable": item}
+                                    for item in generated.get("exploits") or []],
+                "hylo_runtime": {"mode": "ANALYSIS_READY", "fork_execution": False}}
     if not rpc_url:
         return {"status": "inconclusive", "error": "local_rpc_missing"}
     if case.get("_hylo_runtime_error"):

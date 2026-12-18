@@ -270,3 +270,86 @@ def generate_executable_p3_batch(*, descriptive: dict[str, Any], idl: dict[str, 
     batch, error = parse_executable_p3_batch(content, idl, accounts, max_exploits=max_exploits)
     return {"status": "ready", "exploits": batch["exploits"]} if batch else {
         "status": "invalid", "error": error}
+
+
+def generate_security_hypotheses(*, idl: dict[str, Any],
+                                 contract_analysis: dict[str, Any],
+                                 risk_surface: dict[str, Any],
+                                 source_snapshot: dict[str, Any] | None,
+                                 env: dict[str, str],
+                                 http_post: Callable[..., Any] | None = None) -> dict[str, Any]:
+    """Generate bounded, non-executable security hypotheses for any IDL."""
+    api_key = str(env.get("OPENROUTER_API_KEY") or "").strip()
+    if not api_key or api_key.startswith("sk-or-v1-<"):
+        return {"status": "unavailable", "error": "openrouter_api_key_missing", "hypotheses": []}
+    try:
+        maximum = max(1, min(32, int(env.get("OPENROUTER_MAX_HYPOTHESES") or 16)))
+        temperature = float(env.get("OPENROUTER_TEMPERATURE") or 0.2)
+        max_tokens = int(env.get("OPENROUTER_MAX_TOKENS") or 4096)
+    except (TypeError, ValueError):
+        return {"status": "invalid", "error": "openrouter_configuration_invalid", "hypotheses": []}
+    names = [item.get("name") for item in (idl.get("instructions") or [])
+             if isinstance(item, dict) and isinstance(item.get("name"), str)]
+    body = {"model": env.get("OPENROUTER_MODEL") or "deepseek/deepseek-r1:free",
+            "temperature": temperature, "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": (
+                "Return JSON only. You are an untrusted security reviewer. "
+                "Generate hypotheses and verification checks, never exploit instructions, "
+                "accounts, signatures, transactions, or claims of a vulnerability. "
+                "Use only instruction names present in the supplied IDL."
+            )}, {"role": "user", "content": json.dumps({
+                "task": "inventory security hypotheses for this Solana program",
+                "idl": idl, "contract_analysis": contract_analysis,
+                "risk_surface": risk_surface, "source_snapshot": source_snapshot or {},
+                "allowed_instruction_names": names, "max_hypotheses": maximum,
+                "required_schema": {"hypotheses": [{"id": "stable-id", "title": "short title",
+                    "surface": "oracle_pricing", "instruction_names": ["IDL name"],
+                    "preconditions": [], "expected_observation": "state change to measure",
+                    "refutation_criterion": "what disproves it", "confidence": "low|medium|high"}]},
+            }, ensure_ascii=False)}]}
+    base = str(env.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    if env.get("OPENROUTER_HTTP_REFERER"):
+        headers["HTTP-Referer"] = env["OPENROUTER_HTTP_REFERER"]
+    if env.get("OPENROUTER_TITLE"):
+        headers["X-OpenRouter-Title"] = env["OPENROUTER_TITLE"]
+    try:
+        if http_post:
+            response = http_post(base + "/chat/completions", api_key, body, env)
+        else:
+            request = urllib.request.Request(base + "/chat/completions", data=json.dumps(body).encode(),
+                                              headers=headers, method="POST")
+            with urllib.request.urlopen(request, timeout=float(env.get("OPENROUTER_TIMEOUT_S") or 60)) as raw:
+                response = json.loads(raw.read().decode())
+        parsed = _json_object(response["choices"][0]["message"]["content"])
+    except (OSError, ValueError, urllib.error.URLError, TypeError, KeyError, IndexError):
+        return {"status": "unavailable", "error": "openrouter_request_failed", "hypotheses": []}
+    raw_items = parsed.get("hypotheses") if isinstance(parsed, dict) else None
+    if not isinstance(raw_items, list) or not raw_items or len(raw_items) > maximum:
+        return {"status": "invalid", "error": "hypothesis_schema_invalid", "hypotheses": []}
+    allowed = set(names)
+    output: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            return {"status": "invalid", "error": "hypothesis_item_invalid", "hypotheses": []}
+        identifier = str(item.get("id") or f"hypothesis_{index + 1}").strip()
+        instruction_names = item.get("instruction_names") or []
+        confidence = str(item.get("confidence") or "low").lower()
+        if not identifier or identifier in seen:
+            return {"status": "invalid", "error": "hypothesis_id_invalid", "hypotheses": []}
+        if not isinstance(instruction_names, list) or not all(name in allowed for name in instruction_names):
+            return {"status": "invalid", "error": "hypothesis_instruction_not_in_idl", "hypotheses": []}
+        if confidence not in {"low", "medium", "high"}:
+            return {"status": "invalid", "error": "hypothesis_confidence_invalid", "hypotheses": []}
+        seen.add(identifier)
+        output.append({"id": identifier, "title": str(item.get("title") or identifier),
+                       "surface": str(item.get("surface") or "unknown"),
+                       "instruction_names": instruction_names,
+                       "preconditions": item.get("preconditions") if isinstance(item.get("preconditions"), list) else [],
+                       "expected_observation": str(item.get("expected_observation") or ""),
+                       "refutation_criterion": str(item.get("refutation_criterion") or ""),
+                       "confidence": confidence, "status": "candidate",
+                       "execution": "not_executable_without_adapter_and_fork_evidence"})
+    return {"status": "ready", "source": "openrouter_untrusted_analysis",
+            "hypotheses": output, "count": len(output)}

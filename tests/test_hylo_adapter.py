@@ -1,7 +1,7 @@
 import base64
 
 from defi_recon.phase2.hylo import (HyloForkExecutor, HyloStateResolver,
-                                    build_hylo_anchor_instructions)
+                                    build_hylo_anchor_instructions, _hylo_adapter)
 
 
 PROGRAM = "HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn"
@@ -37,6 +37,22 @@ def test_hylo_resolver_decodes_and_validates_account():
                                "accounts": {"hylo": {"address": STATE, "owner": PROGRAM}}})
     assert result.resolved
     assert result.accounts["hylo"]["decoded"]["size"] == 16
+
+
+def test_hylo_resolver_uses_single_discovered_account_without_env_json():
+    from defi_recon.phase2.hylo import _anchor_discriminator
+    raw = _anchor_discriminator("Hylo") + b"\0" * 8
+
+    def discover_rpc(method, params):
+        if method == "getProgramAccounts":
+            return [{"pubkey": STATE, "account": {"data": [base64.b64encode(raw).decode(), "base64"]}}]
+        return _rpc_accounts(method, params)
+
+    resolver = HyloStateResolver("https://paid-rpc.invalid", rpc_call=discover_rpc,
+                                 decoder=lambda role, raw, layout: {"role": role})
+    result = resolver.resolve({"idl": IDL, "required_accounts": ["hylo"], "accounts": {}})
+    assert result.resolved
+    assert result.accounts["hylo"]["address"] == STATE
 
 
 def test_hylo_executor_without_liquidity_is_c():
@@ -121,3 +137,25 @@ def test_hylo_batch_requires_fork_reset_and_fails_closed():
     assert result.fallback_used == "C"
     assert result.error == "fork_reset_missing"
     assert len(result.exploit_results) == 2
+
+
+def test_hylo_analysis_ready_calls_ai_without_execution(monkeypatch):
+    calls = []
+
+    def fake_generate(**kwargs):
+        calls.append(kwargs)
+        return {"status": "ready", "exploits": [{"exploit_id": "candidate-1",
+                                                    "instructions": [], "sequence": []}]}
+
+    monkeypatch.setattr("defi_recon.phase2.hylo.generate_executable_p3_batch", fake_generate)
+    result = _hylo_adapter(
+        case={"protocol": "hylo", "_analysis_only": True,
+              "hylo_runtime_preflight": ["idl_bytecode_compatibility_unverified"],
+              "idl": IDL, "risk_surface": {"stale_pricing": True},
+              "contract_analysis": {"surfaces": {"oracle_pricing": {}}}},
+        plan={"status": "ready"}, rpc_url=None, env={"OPENROUTER_API_KEY": "test"})
+    assert calls
+    assert result["ai_generation"]["mode"] == "ANALYSIS_READY"
+    assert result["fallback_used"] == "C"
+    assert result["hylo_runtime"]["fork_execution"] is False
+    assert result["exploit_results"][0]["error"] == "not_executed_analysis_only"

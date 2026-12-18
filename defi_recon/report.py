@@ -15,6 +15,7 @@ def finding_report(finding: dict[str, Any]) -> str:
         f"Risco: {finding.get('severity', 'unknown')} | superfície: {finding.get('architecture', 'unknown')}",
         f"Hipótese/invariante: {finding.get('hypothesis_invariant') or finding.get('hypothesis') or 'não determinada'}",
         f"Estado: {finding.get('state', 'candidate')}",
+        f"Modo autonomous: {finding.get('autonomous_mode') or simulation.get('autonomous_mode') or 'EXECUTION_READY'}",
         f"Verificação: {finding.get('verification_level', 'recon_only')} | fallback: {finding.get('fallback_used') or '—'}",
         f"Net USD: {economic.get('net_usd', simulation.get('net_usd', '—'))}",
         f"Evidência: observed={bool(simulation.get('observed_state') or simulation.get('observed'))}, "
@@ -32,10 +33,13 @@ def finding_report(finding: dict[str, Any]) -> str:
                          f"| blocking={item.get('error') or 'â€”'}")
     ai_generation = finding.get("ai_generation") or simulation.get("ai_generation")
     hylo_runtime = finding.get("hylo_runtime") or simulation.get("hylo_runtime")
+    ai_security = finding.get("ai_security_analysis") or simulation.get("ai_security_analysis")
     if ai_generation:
         lines.append("IA: " + str(ai_generation))
     if hylo_runtime:
         lines.append("Hylo runtime: " + str(hylo_runtime))
+    if ai_security:
+        lines.append("IA security analysis: " + str(ai_security))
     if reasons:
         lines.append("Bloqueios: " + ", ".join(map(str, reasons)))
     return "\n".join(lines)

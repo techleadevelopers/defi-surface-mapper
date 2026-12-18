@@ -154,7 +154,8 @@ def _find_instruction(instructions: list[IDLInstruction], aliases: tuple[str, ..
     return None
 
 
-def build_sequence_plan(case: dict[str, Any], hypothesis: Any = None) -> SequencePlan:
+def build_sequence_plan(case: dict[str, Any], hypothesis: Any = None,
+                        *, allow_unverified_binding: bool = False) -> SequencePlan:
     architecture = _norm(case.get("architecture"))
     stages = _STAGES.get(architecture)
     if architecture in {"token", "token_contract", "meme"}:
@@ -174,7 +175,8 @@ def build_sequence_plan(case: dict[str, Any], hypothesis: Any = None) -> Sequenc
         return SequencePlan("insufficient", architecture, case.get("protocol"), source,
                             missing=["instructions"], reason="real_protocol_sequence_required")
     binding = case.get("idl_compatibility")
-    if isinstance(binding, dict) and binding.get("status") not in {"compatible", "verified"}:
+    if (not allow_unverified_binding and isinstance(binding, dict) and
+            binding.get("status") not in {"compatible", "verified"}):
         return SequencePlan("insufficient", architecture, case.get("protocol"), source,
                             missing=["idl_compatibility"],
                             reason="idl_bytecode_compatibility_unverified")
@@ -210,7 +212,7 @@ def adapter_for(protocol: Any) -> Callable[..., dict[str, Any]] | None:
 
 
 def execute_plan(case: dict[str, Any], plan: SequencePlan, **context: Any) -> dict[str, Any] | None:
-    if plan.status != "ready":
+    if plan.status != "ready" and not case.get("_analysis_only"):
         return None
     adapter = adapter_for(case.get("protocol"))
     if adapter is None:

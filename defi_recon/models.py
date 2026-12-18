@@ -215,6 +215,8 @@ class SimulationResult:
     p3_executable: dict[str, Any] = field(default_factory=dict)
     ai_generation: dict[str, Any] = field(default_factory=dict)
     hylo_runtime: dict[str, Any] = field(default_factory=dict)
+    ai_security_analysis: dict[str, Any] = field(default_factory=dict)
+    autonomous_mode: str = "EXECUTION_READY"
 
 
 @dataclass
@@ -257,6 +259,8 @@ class FindingRecord:
     exploit_results: list[dict[str, Any]] = field(default_factory=list)
     ai_generation: dict[str, Any] = field(default_factory=dict)
     hylo_runtime: dict[str, Any] = field(default_factory=dict)
+    ai_security_analysis: dict[str, Any] = field(default_factory=dict)
+    autonomous_mode: str = "EXECUTION_READY"
     evidence: list[dict[str, Any]] = field(default_factory=list)
     simulation: SimulationResult = field(default_factory=SimulationResult)
     data_source: Optional[str] = None
