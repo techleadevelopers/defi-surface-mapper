@@ -17,8 +17,36 @@ import yaml
 try:
     from dotenv import load_dotenv
 except ImportError:
-    def load_dotenv(*a, **k):
-        return False
+    def load_dotenv(dotenv_path=None, *args, **kwargs):
+        """Small dependency-free fallback for the CLI's `.env` contract.
+
+        The CLI must be usable in a clean worker/container where python-dotenv
+        is not installed.  Keep existing process variables authoritative, just
+        like python-dotenv's default ``override=False`` behavior.
+        """
+        path = Path(dotenv_path) if dotenv_path else Path.cwd() / ".env"
+        if not path.is_file():
+            return False
+        loaded = False
+        for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].lstrip()
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                continue
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            if key not in os.environ:
+                os.environ[key] = value
+                loaded = True
+        return loaded
 
 from .phase1.discovery import run_discovery
 from .phase1.entity_resolver import build_entity, resolve_relationships, resolve_pool_account
