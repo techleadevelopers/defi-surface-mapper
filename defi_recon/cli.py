@@ -8,6 +8,7 @@ import os
 import re
 import hashlib
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,7 @@ from .phase2.scorer import finalize_finding
 from .phase2.verification import verify_finding
 from .storage import get_storage, write_jsonl, load_jsonl
 from .metrics import calculate_metrics_from_paths
+from .report import finding_report
 from .models import ReconRecord, RiskSurface, MintInfo, ProgramInfo, PoolInfo, AuditFinding, PublicIncident
 
 
@@ -1099,7 +1101,45 @@ def cmd_verify(args, cfg, env):
         print(json.dumps(_finding_json(finding), ensure_ascii=False, sort_keys=True, default=str))
     else:
         print(f"[verify] {n} finding -> {out}")
+        print(finding_report(finding.to_dict()))
         print(json.dumps(finding.to_dict(), indent=2, ensure_ascii=False))
+
+
+def cmd_autonomous(args, cfg, env):
+    """Inject the minimal frontend/CLI target into the complete existing flow."""
+    program_id = _validate_solana_address(args.program_id, "program-id")
+    architecture = str(args.architecture).strip()
+    case = {"id": program_id, "kind": "program", "source": "cli:autonomous",
+            "program_ids": [program_id], "programs": [{"program_id": program_id}],
+            "architecture": architecture, "repo_url": args.repo_url,
+            "protocol": args.protocol or None, "idl_url": args.source_url or None,
+            "risk_surface": json.loads(args.risk_surface) if args.risk_surface else {},
+            "resolution": "unresolved"}
+    if args.case:
+        with open(args.case, "r", encoding="utf-8") as handle:
+            supplied = json.load(handle)
+        if not isinstance(supplied, dict):
+            raise ValueError("case must be a JSON object")
+        case = {**supplied, **case}
+    # Keep all existing enrichment, IDL loading, planning, state resolution and
+    # fail-closed verification gates. The command is only an input adapter.
+    with tempfile.TemporaryDirectory(prefix="defi-recon-autonomous-") as directory:
+        root = Path(directory)
+        input_path, recon_path, finding_path = root / "input.jsonl", root / "recon.jsonl", root / "findings.jsonl"
+        input_path.write_text(json.dumps(case, ensure_ascii=False) + "\n", encoding="utf-8")
+        overrides = root / "overrides.jsonl"
+        overrides.write_text(json.dumps({"id": program_id, "program_ids": [program_id],
+                                         "architecture": architecture, "protocol": args.protocol,
+                                         "repo_url": args.repo_url}, ensure_ascii=False) + "\n", encoding="utf-8")
+        cmd_recon(argparse.Namespace(input=[str(input_path)], max_candidate=0,
+                                     manual_overrides=str(overrides), out=str(recon_path), json=True), cfg, env)
+        cmd_verify(argparse.Namespace(from_recon=str(recon_path), case=None, max_candidate=0,
+                                      manual_overrides=str(overrides), out=str(finding_path),
+                                      dry_run=args.dry_run, no_dry_run=(not args.dry_run),
+                                      surfpool=args.surfpool, json=True), cfg, env)
+        findings = load_jsonl(str(finding_path))
+    output = {"input": case, "findings": findings, "fallback_policy": "B -> A -> C"}
+    print(json.dumps(output, ensure_ascii=False, sort_keys=True, indent=None))
 
 
 def cmd_storage_import(args, env):
@@ -1129,6 +1169,17 @@ def main(argv=None):
     d = sub.add_parser("discover"); d.add_argument("--mode", choices=("all", "incident", "new-mints"), default="all"); d.add_argument("--source", choices=("rpc", "github", "all"), default=None); d.add_argument("--out"); d.add_argument("--json", action="store_true")
     r = sub.add_parser("recon"); r.add_argument("--input", action="append"); r.add_argument("--max-candidate", type=int, default=0); r.add_argument("--manual-overrides", default="manual_overrides.jsonl"); r.add_argument("--out"); r.add_argument("--json", action="store_true")
     v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--from-recon", dest="from_recon"); v.add_argument("--max-candidate", type=int, default=0); v.add_argument("--manual-overrides", default="manual_overrides.jsonl"); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true"); v.add_argument("--no-dry-run", action="store_true", dest="no_dry_run"); v.add_argument("--surfpool", action="store_true"); v.add_argument("--json", action="store_true")
+    au = sub.add_parser("autonomous", help="inject a minimal target into the complete recon/verify flow")
+    au.add_argument("--program-id", required=True)
+    au.add_argument("--architecture", choices=("amm", "lending_cdp", "stake_pool", "bridge", "launchpad"), required=True)
+    au.add_argument("--repo-url", required=True)
+    au.add_argument("--protocol")
+    au.add_argument("--source-url")
+    au.add_argument("--risk-surface")
+    au.add_argument("--case")
+    au.add_argument("--dry-run", action="store_true")
+    au.add_argument("--no-dry-run", action="store_true")
+    au.add_argument("--surfpool", action="store_true")
     o = sub.add_parser("override")
     osub = o.add_subparsers(dest="override_cmd", required=True)
     oa = osub.add_parser("add")
@@ -1179,6 +1230,11 @@ def main(argv=None):
         cmd_recon(args, cfg, env)
     elif args.cmd == "verify":
         cmd_verify(args, cfg, env)
+    elif args.cmd == "autonomous":
+        try:
+            cmd_autonomous(args, cfg, env)
+        except (ValueError, json.JSONDecodeError) as exc:
+            ap.error(str(exc))
     elif args.cmd == "override":
         try:
             cmd_override(args, cfg, env)

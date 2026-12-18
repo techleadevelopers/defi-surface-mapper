@@ -24,6 +24,7 @@ function render(data) {
   document.querySelector('#badges').innerHTML = `<span class="badge ${verification}">${verification.replaceAll('_', ' ')}</span><span class="badge fallback">fallback ${fallback}</span><span class="badge state">${text(finding.state)}</span>`;
   document.querySelector('#summary').innerHTML = `<div><span>nível</span><strong>${verification}</strong></div><div><span>motivo</span><strong>${text(finding.verification_level_reason)}</strong></div><div><span>net USD</span><strong>${text((finding.economic_impact || {}).net_usd)}</strong></div>`;
   document.querySelector('#findingOutput').textContent = JSON.stringify(finding, null, 2);
+  document.querySelector('#reportOutput').textContent = data.report || 'Relatório indisponível.';
   document.querySelector('#reconOutput').textContent = JSON.stringify({ recon: data.recon, runtime: data.runtime }, null, 2);
   emptyState.hidden = true; results.hidden = false;
 }

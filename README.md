@@ -772,6 +772,26 @@ como scripts A.
 
 ### Pesquisa de protocolo e Modo B
 
+### Kamino: resolver autônomo e executor do fork
+
+`defi_recon.phase2.kamino.KaminoStateResolver` resolve o estado do Kamino
+somente por RPC: lending market, reserve, oracle (inclusive a referência lida
+da reserve), obligation PDA e ATA/collateral mint. Cada conta é conferida por
+existência, owner e decodificação; uma conta ausente, com owner inesperado ou
+não decodificável retorna `candidate`, `fallback_used=C`,
+`synthetic_simulation` e `real_protocol_sequence_required`. O resolver não
+escolhe uma sequência de exploit.
+
+`KaminoForkExecutor` é a segunda etapa e aceita apenas a sequência pesquisada
+pelo operador (ou pelo Codex quando essa pesquisa foi fornecida). Ele exige
+keypair local, airdrop local, liquidez legítima local (SOL/wSOL ou Surfpool),
+instruções Anchor derivadas do IDL, assinatura e envio ao RPC local. A promoção
+para `real_verification` exige `observed_state`, `simulation_evidence`,
+`independent_validation.passed=true`, `net_usd > 0` e
+`artificial_conditions=false`. Qualquer ausência retorna C; nenhum saldo,
+conta, instrução, observação ou sequência é fabricado, e nenhum RPC de mainnet
+é usado pelo executor.
+
 Use `override research add` para registrar IDL, source, invariante e exploit em
 `research/<protocol>_<architecture>.json`. Caminhos locais existentes e URLs
 são aceitos como referências. Com pesquisa completa, a ferramenta gera
