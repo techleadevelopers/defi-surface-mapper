@@ -656,3 +656,56 @@ search). Candidatos RPC sem PDA, Verification ou repositório geram
 `github_manual.todo.jsonl`; o operador pode preencher o arquivo ou injetar o
 programa por `PROTOCOL_PROGRAM_IDS`/`manual_overrides.jsonl` e repetir o recon.
 Assim, o GitHub nunca fica no caminho crítico do runtime.
+
+### Fork simulation observation and validation
+
+The phase-2 executor never treats `observed` or `evidence` written by a script
+as facts. After the local validator starts, it queries only the local RPC
+(`FORK_RPC_URL` or `http://127.0.0.1:8899`) for `fork_accounts`, before and
+after the sequence. The observed payload records slot, account state before and
+after, account type/owner, balances, relevant data digest, provenance, and the
+executor-computed diff. Each actual change produces `simulation_evidence`
+containing account, slot, and diff.
+
+If the local RPC, accounts, or state diff is unavailable,
+`observed_state`/`simulation_evidence` remain empty and promotion is blocked.
+The executor validates declared `caps_bypassed` and `invariant_violated` against
+executor observations and records per-field results in
+`independent_validation` with `valid`, `invalid`, or `missing` status and RPC
+provenance; this remains a separate gate. Any `independent_validation` object
+written by the script is ignored.
+
+Economic confirmation requires executor-observed `pnl_usd`, `fees_costs_usd`,
+`slippage_usd`, and `capital_usd`. The calculation is
+`net_usd = pnl_usd - fees_costs_usd - slippage_usd - capital_usd`.
+Missing costs, `reference_only`, or `data_source=synthetic_fixture` prevent
+`economic_impact_confirmed`. `FORK_URL` is not used for observation; simulation
+remains local and never sends transactions to mainnet.
+
+### Protocol reference sequences (P3)
+
+This repository does not claim a real Pump.fun, Kamino, or Marginfi exploit
+sequence. The bundled `scripts/pumpfun_launchpad.py` and lending/CDP template
+are deliberately synthetic placeholders and return
+`real_protocol_sequence_required`; they are `reference_only`/
+`synthetic_fixture` and cannot promote a finding.
+
+When the operator has completed protocol research from the protocol's IDL,
+`Anchor.toml`, source, and fork account layout, provide a script named
+`scripts/<protocol>_<architecture>.py`. The recon case must explicitly set
+`data_source=operator_script` (otherwise repository scripts are classified as
+synthetic fixtures). The script must execute the researched instructions
+against the local validator and write its declared result to
+`DEFI_RECON_SIMULATION_RESULT_PATH`; it must not claim that declarations are
+observations. The executor clones the case's `fork_accounts`, reads the local
+RPC before/after the script, computes `observed_state` and
+`simulation_evidence`, and independently checks the declared invariant/cap and
+complete economic cost model. Missing or contradictory observations leave the
+finding `candidate`.
+
+The operator must document in the script/README: the real instruction names
+and arguments, account derivation, invariant, expected cap/saldo transition,
+fork slot, and how fees, slippage, and capital are measured. If that research
+is not available, the required behavior is: `sequência real de <protocolo>
+requer pesquisa; o operador fornece o script` — no simulated instruction or
+economic result may be invented.

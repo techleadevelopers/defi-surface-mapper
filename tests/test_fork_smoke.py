@@ -28,8 +28,8 @@ def test_local_fork_smoke_verified_result_advances_state(tmp_path, monkeypatch):
             "'artificial_conditions': False, 'pnl_usd': 12, 'fees_costs_usd': 2, "
             "'observed': {'cap_after': 0, 'state_diff': {'invariant': 'violated'}}, "
             "'evidence': [{'type': 'state_diff', 'account': 'POOL'}], "
-            "'independent_validation': {'passed': True}, "
-            "'economic': {'pnl_usd': 12, 'fees_costs_usd': 2, 'net_usd': 10}"
+            "'economic': {'pnl_usd': 12, 'fees_costs_usd': 2, 'slippage_usd': 0, "
+            "'capital_usd': 0, 'net_usd': 10}"
             "}, open(r'" + str(result_path).replace("\\", "\\\\") + "', 'w'))",
         encoding="utf-8",
     )
@@ -38,8 +38,8 @@ def test_local_fork_smoke_verified_result_advances_state(tmp_path, monkeypatch):
         "artificial_conditions": False, "pnl_usd": 12, "fees_costs_usd": 2,
         "observed": {"cap_after": 0, "state_diff": {"invariant": "violated"}},
         "evidence": [{"type": "state_diff", "account": "POOL"}],
-        "independent_validation": {"passed": True},
-        "economic": {"pnl_usd": 12, "fees_costs_usd": 2, "net_usd": 10},
+        "economic": {"pnl_usd": 12, "fees_costs_usd": 2, "slippage_usd": 0,
+                     "capital_usd": 0, "net_usd": 10},
     }), encoding="utf-8")
 
     class Process:
@@ -53,6 +53,15 @@ def test_local_fork_smoke_verified_result_advances_state(tmp_path, monkeypatch):
 
     monkeypatch.setattr("defi_recon.phase2.fork_sim.shutil.which", lambda _: "validator")
     monkeypatch.setattr("defi_recon.phase2.fork_sim.subprocess.Popen", lambda *a, **k: Process())
+    rpc_reads = iter([
+        {"slot": 10, "accounts": {"POOL": {"lamports": 100}}},
+        {"slot": 11, "accounts": {"POOL": {"lamports": 90}},
+         "cap_exceeded": False, "invariant_violated": True,
+         "economic": {"pnl_usd": 12, "fees_costs_usd": 2,
+                      "slippage_usd": 0, "capital_usd": 0}},
+    ])
+    monkeypatch.setattr("defi_recon.phase2.fork_sim._read_fork_state",
+                        lambda *a, **k: next(rpc_reads))
     monkeypatch.setattr(
         "defi_recon.phase2.fork_sim.subprocess.run",
         lambda *a, **k: type("Result", (), {"returncode": 0})(),
@@ -378,6 +387,68 @@ def test_lending_economic_confirmation_requires_complete_cost_model():
     assert finding.economic_impact["economic_complete"] is False
 
 
+def test_executor_observation_and_independent_validation_can_promote():
+    from defi_recon.models import SimulationResult
+    from defi_recon.phase2.cap_check import check_caps
+
+    simulation = SimulationResult(
+        fork="local", status="verified", reproduction=True,
+        invariant_violated=True, caps_bypassed=True, pnl_usd=20,
+        fees_costs_usd=2, data_source="operator_script",
+        artificial_conditions=False,
+        observed={"cap_exceeded": True, "invariant_violated": True},
+        evidence=[{"account": "POOL", "slot": 11, "diff": {"lamports": {"before": 1, "after": 2}}}],
+        independent_validation={"passed": True, "status": "valid"},
+        economic={"pnl_usd": 20, "fees_costs_usd": 2,
+                  "slippage_usd": 1, "capital_usd": 5},
+    )
+    case = {"id": "observed-cap", "architecture": "amm",
+            "risk_surface": {"caps_per_tx": False, "cooldown": False}}
+    finding = finalize_finding(case, generate_hypotheses(case), [], simulation,
+                               check_caps(case, simulation), {"phase2": {"severity": {}}})
+    assert finding.state == "economic_impact_confirmed", (finding.economic_impact,
+                                                            finding.verification_gates)
+    assert finding.economic_impact["net_usd"] == 12
+
+
+def test_declared_cap_without_executor_observation_remains_blocked():
+    from defi_recon.models import SimulationResult
+    from defi_recon.phase2.cap_check import check_caps
+
+    simulation = SimulationResult(fork="local", status="verified", reproduction=True,
+                                  invariant_violated=True, caps_bypassed=True,
+                                  data_source="operator_script",
+                                  independent_validation={"passed": False})
+    case = {"id": "declared-cap", "architecture": "amm", "risk_surface": {}}
+    finding = finalize_finding(case, generate_hypotheses(case), [], simulation,
+                               check_caps(case, simulation), {"phase2": {"severity": {}}})
+    assert finding.state == "candidate"
+    assert "caps_not_proven_bypassed" in finding.verification_gates["blocking_reasons"]
+
+
+def test_declared_and_executor_observed_invariant_contradiction_is_invalid():
+    from defi_recon.phase2.fork_sim import _independent_validation
+
+    result = _independent_validation(
+        {"invariant_violated": True},
+        {"invariant_violated": False},
+        {},
+    )
+    assert result["passed"] is False
+    assert result["fields"]["invariant_violated"]["status"] == "invalid"
+
+
+def test_executor_observation_is_idempotent_without_duplicate_evidence():
+    from defi_recon.phase2.fork_sim import _observed_diff
+
+    before = {"slot": 10, "accounts": {"POOL": {"lamports": 100}}}
+    after = {"slot": 11, "accounts": {"POOL": {"lamports": 90}}}
+    first = _observed_diff(before, after)
+    second = _observed_diff(before, after)
+    assert first == second
+    assert len(first[1]) == 1
+
+
 def test_contradictory_observation_blocks_promotion():
     from defi_recon.phase2.cap_check import check_caps
     from defi_recon.phase2 import fork_sim
@@ -653,7 +724,10 @@ def test_positive_declared_fixture_never_verifies_real_exploit(tmp_path, monkeyp
     result = fork_sim.run_simulation(case, {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
     assert result.status == "inconclusive"
     assert result.declared_result["net_usd"] == 99
-    assert result.observed_state["state_diff"] == "violated"
+    assert result.observed_state == {}
+    assert result.declared_result["script_observed"]["state_diff"] == "violated"
+    assert result.independent_validation["status"] == "missing"
+    assert result.independent_validation["provenance"]["source"] == "executor_fork_rpc"
 
 
 def test_empty_observed_state_is_inconclusive(tmp_path, monkeypatch):
@@ -711,5 +785,5 @@ def test_declared_observed_contradiction_is_inconclusive(tmp_path, monkeypatch):
          "simulation_result_path": str(result_path)},
         {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
     assert result.status == "inconclusive"
-    assert result.error == "simulation_declared_observed_contradiction"
-    assert result.observed_state["contradictions"]
+    assert result.error == "observed_state_missing"
+    assert result.observed_state == {}

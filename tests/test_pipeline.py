@@ -781,10 +781,19 @@ def test_simulation_result_json_marks_positive_pnl_exploitable(tmp_path, monkeyp
                                                "pool_impact_pct": 15,
                                                "observed": {"cap_after": 0, "state_diff": {"invariant": "violated"}},
                                                "evidence": [{"type": "state_diff", "account": "pool"}],
-                                               "independent_validation": {"passed": True},
-                                               "economic": {"pnl_usd": 12.5, "fees_costs_usd": 1.5, "net_usd": 11.0}}),
+                                               "economic": {"pnl_usd": 12.5, "fees_costs_usd": 1.5,
+                                                            "slippage_usd": 0, "capital_usd": 0,
+                                                            "net_usd": 11.0}}),
                                encoding="utf-8")
     monkeypatch.setattr(fork_sim.subprocess, "run", run_script)
+    rpc_reads = iter([
+        {"slot": 10, "accounts": {"pool": {"lamports": 100}}},
+        {"slot": 11, "accounts": {"pool": {"lamports": 90}},
+         "invariant_violated": True,
+         "economic": {"pnl_usd": 12.5, "fees_costs_usd": 1.5,
+                      "slippage_usd": 0, "capital_usd": 0}},
+    ])
+    monkeypatch.setattr(fork_sim, "_read_fork_state", lambda *a, **k: next(rpc_reads))
     sim = run_simulation({"fork_accounts": ["pool"], "simulation_script": str(script),
                           "simulation_result_path": str(result_path)},
                          {"phase2": {}}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
@@ -812,8 +821,10 @@ def test_economic_impact_requires_reproduction_and_positive_net():
     finding = {"state": "verified_invariant", "simulation": {"pnl_usd": 100,
         "fees_costs_usd": 10, "fork": "local", "artificial_conditions": False,
         "data_source": "operator_script", "observed": {"state_diff": "invariant"},
-        "evidence": [{"type": "state_diff"}],
-        "independent_validation": {"passed": True}}, "reproduction": True}
+            "evidence": [{"type": "state_diff"}],
+            "independent_validation": {"passed": True},
+            "economic": {"pnl_usd": 100, "fees_costs_usd": 10,
+                     "slippage_usd": 0, "capital_usd": 0}}, "reproduction": True}
     result = assess_economic_impact(finding, {"protocol": "amm"})
     assert result["state"] == "economic_impact_confirmed"
     assert result["net_usd"] == 90
