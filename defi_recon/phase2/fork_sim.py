@@ -537,6 +537,15 @@ def _autonomous_result_to_simulation(result: dict[str, Any], *, fork_name: str,
 
 
 def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) -> SimulationResult:
+    if case.get("_ai_enabled") is False:
+        return SimulationResult(
+            fork="dry_run" if dry_run else "local", status="inconclusive",
+            error=str(case.get("ai_disabled_reason") or "ai_disabled"),
+            verification_level="synthetic_simulation",
+            verification_level_reason="real_protocol_sequence_required",
+            autonomous_mode="ANALYSIS_READY", ai_enabled=False,
+            ai_disabled_reason=str(case.get("ai_disabled_reason") or "ai_disabled"),
+        )
     if dry_run:
         return SimulationResult(fork="dry_run", status="dry_run", verification_level="recon_only",
                                 verification_level_reason="dry_run")

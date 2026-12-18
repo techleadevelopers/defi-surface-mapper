@@ -33,7 +33,7 @@ from .phase1.temporal import snapshot, diff_snapshots, state_freshness
 from .phase1.queue import apply_queue
 from .phase1.precision import score_precision
 from .phase2.hypothesis import generate_hypotheses
-from .phase2.p3_generator import generate_security_hypotheses
+from .phase2.p3_generator import generate_security_hypotheses, generate_executable_p3_batch
 from .phase2.autonomous_sequence import build_sequence_plan
 from .phase2.static_analysis import analyze_static
 from .phase2.fork_sim import run_simulation, _fork_rpc_url
@@ -425,7 +425,14 @@ def load_env() -> dict:
         "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "OPENROUTER_MODEL",
         "OPENROUTER_HTTP_REFERER", "OPENROUTER_TITLE", "OPENROUTER_TIMEOUT_S",
         "OPENROUTER_MAX_TOKENS", "OPENROUTER_TEMPERATURE", "OPENROUTER_MAX_EXPLOITS",
+        "OPENROUTER_JSON_MODE",
         "OPENROUTER_MAX_HYPOTHESES",
+        "AI_FALLBACK_ORDER", "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_BASE_URL",
+        "GROQ_API_KEY", "GROQ_MODEL", "GROQ_BASE_URL",
+        "MISTRAL_API_KEY", "MISTRAL_MODEL", "MISTRAL_BASE_URL",
+        "SAMBANOVA_API_KEY", "SAMBANOVA_MODEL", "SAMBANOVA_BASE_URL",
+        "GITHUB_MODELS_API_KEY", "GITHUB_MODELS_MODEL", "GITHUB_MODELS_BASE_URL",
+        "IA",
         "FORK_SLOT", "IDL_CACHE_DIR", "IDL_CACHE_TTL", "IDL_VERIFY_BIN", "IDL_DRIFT_BIN",
         "SOLSCAN_API_KEY", "SOLSCAN_AUTH_HEADER",
         "ENRICHMENT_FALLBACK_ORDER",
@@ -441,6 +448,7 @@ def load_env() -> dict:
     values["DEFI_RECON_STORAGE"] = values["DEFI_RECON_STORAGE"] or "jsonl"
     values["DEFI_RECON_SQLITE_PATH"] = values["DEFI_RECON_SQLITE_PATH"] or "defi_recon.db"
     values["DRY_RUN"] = values["DRY_RUN"] or "true"
+    values["IA"] = values["IA"] or "true"
     return values
 
 
@@ -1020,6 +1028,35 @@ def _select_verification_fallback(case: dict[str, Any]) -> dict[str, Any]:
     return selected
 
 
+def _ai_request_enabled(env: dict[str, str]) -> tuple[bool, str | None]:
+    """Resolve the operator AI switch before any provider call."""
+    if str(env.get("IA", "true")).strip().lower() in {"0", "false", "no", "off"}:
+        return False, "ai_disabled_by_config"
+    key_names = ("GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
+                 "MISTRAL_API_KEY", "SAMBANOVA_API_KEY", "GITHUB_MODELS_API_KEY")
+    if not any(str(env.get(name) or "").strip() and
+               not str(env.get(name)).strip().startswith(("<", "sk-or-v1-<"))
+               for name in key_names):
+        return False, "ai_disabled_no_key"
+    return True, None
+
+
+def _ai_provider_failed(result: dict[str, Any]) -> bool:
+    return str(result.get("error") or "") in {
+        "openrouter_api_key_missing", "openrouter_request_failed",
+        "openrouter_http_error", "openrouter_provider_error",
+        "provider_http_error", "provider_request_failed", "ai_provider_exhausted",
+    }
+
+
+def _disabled_ai_result(reason: str, *, hypotheses: bool = False) -> dict[str, Any]:
+    if hypotheses:
+        return {"status": "disabled", "enabled": False, "error": reason,
+                "reason": reason, "hypotheses": []}
+    return {"status": "disabled", "enabled": False, "error": reason,
+            "reason": reason, "count": 0}
+
+
 def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     sanitized_case, invalid_program_id = _sanitize_invalid_program_ids(case)
     sanitized_case = _select_verification_fallback(sanitized_case)
@@ -1047,13 +1084,67 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
         rec, hs, allow_unverified_binding=(str(rec.get("protocol") or "").lower() == "hylo")
     ).to_dict()
     ev = analyze_static(rec, hs)
-    if not dry_run:
+    ai_enabled, ai_reason = _ai_request_enabled(env)
+    rec["ai_enabled"] = ai_enabled
+    rec["_ai_enabled"] = ai_enabled
+    rec["ai_disabled_reason"] = ai_reason
+    # Dry-run is analysis-only, not AI-disabled.  Generate untrusted proposals
+    # and hypotheses for the report, but never start a validator or execute a
+    # transaction in this branch. Explicit IA=false/key absence skips calls.
+    if ai_enabled:
         rec["ai_security_analysis"] = generate_security_hypotheses(
             idl=rec.get("idl") if isinstance(rec.get("idl"), dict) else {},
             contract_analysis=rec.get("contract_analysis") or {},
             risk_surface=rec.get("risk_surface") or {},
             source_snapshot=rec.get("source_snapshot") if isinstance(rec.get("source_snapshot"), dict) else {},
             env=env)
+        if _ai_provider_failed(rec["ai_security_analysis"]):
+            ai_enabled, ai_reason = False, "ai_error"
+            rec["ai_enabled"] = False
+            rec["_ai_enabled"] = False
+            rec["ai_disabled_reason"] = ai_reason
+            rec["ai_security_analysis"] = _disabled_ai_result(ai_reason, hypotheses=True)
+    else:
+        rec["ai_security_analysis"] = _disabled_ai_result(ai_reason or "ai_disabled", hypotheses=True)
+    if not ai_enabled:
+        rec["ai_generation"] = _disabled_ai_result(ai_reason or "ai_disabled")
+    if dry_run and ai_enabled and str(rec.get("protocol") or "").lower() == "hylo":
+        rec["autonomous_mode"] = "ANALYSIS_READY"
+        raw_accounts: dict[str, str] = {}
+        for source in (rec.get("accounts"), rec.get("hylo_accounts"), rec.get("fork_accounts")):
+            if not isinstance(source, dict):
+                continue
+            for role, item in source.items():
+                address = item.get("address") if isinstance(item, dict) else item
+                if isinstance(address, str) and address:
+                    raw_accounts[str(role)] = address
+        generated = generate_executable_p3_batch(
+            descriptive=rec.get("p3_research") if isinstance(rec.get("p3_research"), dict) else {},
+            idl=rec.get("idl") if isinstance(rec.get("idl"), dict) else {},
+            risk_surface=rec.get("risk_surface") or {},
+            contract_analysis=rec.get("contract_analysis") or {},
+            accounts=raw_accounts, env=env)
+        if _ai_provider_failed(generated):
+            ai_enabled, ai_reason = False, "ai_error"
+            rec["ai_enabled"] = False
+            rec["_ai_enabled"] = False
+            rec["ai_disabled_reason"] = ai_reason
+            rec["ai_security_analysis"] = _disabled_ai_result(ai_reason, hypotheses=True)
+        rec["ai_generation"] = {
+            "status": "disabled" if not ai_enabled else generated.get("status"),
+            "enabled": ai_enabled, "source": generated.get("provider") or "ai_fallback",
+            "mode": "ANALYSIS_READY", "error": (ai_reason if not ai_enabled else generated.get("error")),
+            "count": len(generated.get("exploits") or []),
+            **{key: generated[key] for key in ("provider", "provider_attempts",
+                                               "finish_reason", "content_length")
+               if key in generated},
+        }
+        rec["p3_executables"] = list(generated.get("exploits") or [])
+        rec["p3_executable"] = rec["p3_executables"][0] if rec["p3_executables"] else {}
+    elif dry_run and str(rec.get("protocol") or "").lower() == "hylo":
+        rec["ai_generation"] = _disabled_ai_result(ai_reason or "ai_disabled")
+        rec["p3_executables"] = []
+        rec["p3_executable"] = {}
     if str(rec.get("protocol") or "").lower() == "hylo" and not dry_run:
         fork_rpc = _fork_rpc_url(cfg, env)
         rec = attach_hylo_runtime(rec, env, fork_rpc)
@@ -1062,6 +1153,22 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
                                   else "ANALYSIS_READY")
         rec["_analysis_only"] = bool(rec["hylo_runtime_preflight"])
     sim = run_simulation(rec, cfg, env, dry_run=dry_run)
+    # run_simulation intentionally returns immediately for dry-run. Preserve
+    # analysis artifacts in the finding instead of silently serializing None.
+    if dry_run:
+        sim.ai_generation = dict(rec.get("ai_generation") or {})
+        sim.ai_security_analysis = dict(rec.get("ai_security_analysis") or {})
+        sim.p3_executable = dict(rec.get("p3_executable") or {})
+        sim.p3_executables = list(rec.get("p3_executables") or [])
+        sim.autonomous_mode = str(rec.get("autonomous_mode") or "ANALYSIS_READY")
+        sim.autonomous_sequence_plan = dict(rec.get("autonomous_sequence_plan") or {})
+        sim.ai_enabled = bool(rec.get("ai_enabled", True))
+        sim.ai_disabled_reason = rec.get("ai_disabled_reason")
+        if not sim.ai_enabled:
+            sim.verification_level = "synthetic_simulation"
+            sim.verification_level_reason = "real_protocol_sequence_required"
+    sim.ai_enabled = bool(rec.get("ai_enabled", True))
+    sim.ai_disabled_reason = rec.get("ai_disabled_reason")
     sim.fallback_used = rec.get("_fallback_used")
     if (sim.fallback_used == "B" and not dry_run and
             sim.error in {"real_protocol_sequence_required",

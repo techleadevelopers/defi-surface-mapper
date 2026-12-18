@@ -10,6 +10,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 from typing import Any, Callable
 
 from .kamino import _b58decode
@@ -92,6 +93,178 @@ def _json_object(text: str) -> dict[str, Any] | None:
         except (TypeError, ValueError):
             return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _response_content(response: Any) -> tuple[str | None, dict[str, Any]]:
+    """Extract assistant text and safe transport diagnostics from a response."""
+    try:
+        choice = response["choices"][0]
+        message = choice.get("message") or {}
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(str(part.get("text", "")) for part in content
+                               if isinstance(part, dict))
+        diagnostics = {
+            "finish_reason": choice.get("finish_reason"),
+            "content_length": len(content) if isinstance(content, str) else 0,
+        }
+        return content if isinstance(content, str) else None, diagnostics
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return None, {"finish_reason": None, "content_length": 0}
+
+
+def _json_mode(env: dict[str, str]) -> dict[str, Any]:
+    """Request structured output unless an operator explicitly disables it."""
+    if str(env.get("OPENROUTER_JSON_MODE", "true")).lower() in {"0", "false", "no"}:
+        return {}
+    return {"response_format": {"type": "json_object"}}
+
+
+_DEFAULT_AI_FALLBACK_ORDER = (
+    "gemini", "groq", "openrouter", "mistral", "sambanova", "github_models", "ia_false"
+)
+
+
+def _ai_fallback_order(env: dict[str, str]) -> list[str]:
+    raw = str(env.get("AI_FALLBACK_ORDER") or ",".join(_DEFAULT_AI_FALLBACK_ORDER))
+    order = [item.strip().lower() for item in raw.split(",") if item.strip()]
+    return list(dict.fromkeys(order or list(_DEFAULT_AI_FALLBACK_ORDER)))
+
+
+def _provider_config(provider: str, env: dict[str, str]) -> tuple[str, str, str] | None:
+    configs = {
+        "gemini": ("GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_BASE_URL",
+                   "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta"),
+        "groq": ("GROQ_API_KEY", "GROQ_MODEL", "GROQ_BASE_URL",
+                 "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1"),
+        "openrouter": ("OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OPENROUTER_BASE_URL",
+                       "deepseek/deepseek-r1:free", "https://openrouter.ai/api/v1"),
+        "mistral": ("MISTRAL_API_KEY", "MISTRAL_MODEL", "MISTRAL_BASE_URL",
+                    "mistral-small-latest", "https://api.mistral.ai/v1"),
+        "sambanova": ("SAMBANOVA_API_KEY", "SAMBANOVA_MODEL", "SAMBANOVA_BASE_URL",
+                      "Meta-Llama-3.1-8B-Instruct", "https://api.sambanova.ai/v1"),
+        "github_models": ("GITHUB_MODELS_API_KEY", "GITHUB_MODELS_MODEL", "GITHUB_MODELS_BASE_URL",
+                          "openai/gpt-4o-mini", "https://models.inference.ai.azure.com"),
+    }
+    item = configs.get(provider)
+    if not item:
+        return None
+    key_name, model_name, base_name, default_model, default_base = item
+    key = str(env.get(key_name) or "").strip()
+    if not key or key.startswith(("<", "sk-or-v1-<")):
+        return None
+    return key, str(env.get(model_name) or default_model), str(env.get(base_name) or default_base).rstrip("/")
+
+
+def _provider_error(provider: str, error: str, **details: Any) -> dict[str, Any]:
+    return {"provider": provider, "status": "unavailable", "error": error, **details}
+
+
+def _call_provider(provider: str, body: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+    config = _provider_config(provider, env)
+    if not config:
+        return _provider_error(provider, "provider_key_missing")
+    key, model, base = config
+    try:
+        if provider == "gemini":
+            system = ""
+            messages = body.get("messages") or []
+            text_parts = []
+            for message in messages:
+                if isinstance(message, dict) and message.get("content"):
+                    text_parts.append(f"{message.get('role', 'user')}: {message['content']}")
+            gemini_body = {"contents": [{"role": "user", "parts": [{"text": "\n\n".join(text_parts)}]}],
+                           "generationConfig": {"temperature": body.get("temperature", 0.2),
+                                                 "maxOutputTokens": body.get("max_tokens", 4096)}}
+            url = f"{base}/models/{quote(model, safe='')}:generateContent?key={quote(key, safe='')}"
+            request = urllib.request.Request(url, data=json.dumps(gemini_body).encode(),
+                                             headers={"Content-Type": "application/json"}, method="POST")
+        else:
+            request_body = {**body, "model": model}
+            url = base + "/chat/completions"
+            request = urllib.request.Request(
+                url, data=json.dumps(request_body).encode(),
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(request, timeout=float(env.get("OPENROUTER_TIMEOUT_S") or 60)) as raw:
+            payload = json.loads(raw.read().decode())
+        if provider == "gemini":
+            candidate = (payload.get("candidates") or [{}])[0]
+            parts = ((candidate.get("content") or {}).get("parts") or [])
+            content = "".join(str(part.get("text", "")) for part in parts if isinstance(part, dict))
+            return {"choices": [{"message": {"content": content},
+                                 "finish_reason": candidate.get("finishReason")}],
+                    "model": payload.get("modelVersion", model)}
+        return payload
+    except urllib.error.HTTPError as exc:
+        try:
+            raw_error = exc.read(2048).decode("utf-8", errors="replace")
+            parsed = json.loads(raw_error)
+            provider_error = parsed.get("error") if isinstance(parsed, dict) else None
+            message = provider_error.get("message") if isinstance(provider_error, dict) else None
+        except (OSError, ValueError):
+            message = None
+        return _provider_error(provider, "provider_http_error", http_status=int(exc.code),
+                               provider_message=str(message or "")[:240])
+    except (OSError, ValueError, TypeError, urllib.error.URLError) as exc:
+        return _provider_error(provider, "provider_request_failed", provider_message=type(exc).__name__)
+
+
+def _provider_responses(body: dict[str, Any], env: dict[str, str],
+                        http_post: Callable[..., Any] | None = None):
+    """Yield normalized responses in configured order; never yields secrets."""
+    if http_post:
+        try:
+            yield "openrouter", http_post(
+                str(env.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/") +
+                "/chat/completions", str(env.get("OPENROUTER_API_KEY") or ""), body, env)
+        except Exception:
+            yield "openrouter", _provider_error("openrouter", "provider_request_failed")
+        return
+    for provider in _ai_fallback_order(env):
+        if provider == "ia_false":
+            break
+        if provider not in {"gemini", "groq", "openrouter", "mistral", "sambanova", "github_models"}:
+            continue
+        response = _call_provider(provider, body, env)
+        yield provider, response
+
+
+def _configured_provider(env: dict[str, str]) -> bool:
+    return any(_provider_config(provider, env) for provider in _ai_fallback_order(env)
+               if provider != "ia_false")
+
+
+def _validate_hypotheses(parsed: Any, names: list[str], maximum: int,
+                         diagnostics: dict[str, Any]) -> dict[str, Any]:
+    raw_items = parsed.get("hypotheses") if isinstance(parsed, dict) else None
+    if not isinstance(raw_items, list) or not raw_items or len(raw_items) > maximum:
+        return {"status": "invalid", "error": "hypothesis_schema_invalid", "hypotheses": [], **diagnostics}
+    allowed = set(names)
+    output: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            return {"status": "invalid", "error": "hypothesis_item_invalid", "hypotheses": [], **diagnostics}
+        identifier = str(item.get("id") or f"hypothesis_{index + 1}").strip()
+        instruction_names = item.get("instruction_names") or []
+        confidence = str(item.get("confidence") or "low").lower()
+        if not identifier or identifier in seen:
+            return {"status": "invalid", "error": "hypothesis_id_invalid", "hypotheses": [], **diagnostics}
+        if not isinstance(instruction_names, list) or not all(name in allowed for name in instruction_names):
+            return {"status": "invalid", "error": "hypothesis_instruction_not_in_idl", "hypotheses": [], **diagnostics}
+        if confidence not in {"low", "medium", "high"}:
+            return {"status": "invalid", "error": "hypothesis_confidence_invalid", "hypotheses": [], **diagnostics}
+        seen.add(identifier)
+        output.append({"id": identifier, "title": str(item.get("title") or identifier),
+                       "surface": str(item.get("surface") or "unknown"),
+                       "instruction_names": instruction_names,
+                       "preconditions": item.get("preconditions") if isinstance(item.get("preconditions"), list) else [],
+                       "expected_observation": str(item.get("expected_observation") or ""),
+                       "refutation_criterion": str(item.get("refutation_criterion") or ""),
+                       "confidence": confidence, "status": "candidate",
+                       "execution": "not_executable_without_adapter_and_fork_evidence"})
+    return {"status": "ready", "source": "ai_untrusted_analysis",
+            "hypotheses": output, "count": len(output), **diagnostics}
 
 
 def parse_executable_p3(payload: Any, idl: dict[str, Any], accounts: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
@@ -200,10 +373,8 @@ def generate_executable_p3(*, descriptive: dict[str, Any], idl: dict[str, Any],
                            risk_surface: dict[str, Any], accounts: dict[str, Any],
                            env: dict[str, str], http_post: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Ask OpenRouter for a proposal, then strictly parse it; never execute it."""
-    api_key = str(env.get("OPENROUTER_API_KEY") or "").strip()
-    if not api_key or api_key.startswith("sk-or-v1-<"):
+    if not _configured_provider(env):
         return {"status": "unavailable", "error": "openrouter_api_key_missing"}
-    base = str(env.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
     try:
         temperature = float(env.get("OPENROUTER_TEMPERATURE") or 0.2)
         max_tokens = int(env.get("OPENROUTER_MAX_TOKENS") or 4096)
@@ -213,6 +384,7 @@ def generate_executable_p3(*, descriptive: dict[str, Any], idl: dict[str, Any],
         "model": env.get("OPENROUTER_MODEL") or "deepseek/deepseek-r1:free",
         "temperature": temperature,
         "max_tokens": max_tokens,
+        **_json_mode(env),
         "messages": [{"role": "system", "content": (
             "Return JSON only. You are an untrusted proposal generator for a LOCAL Solana fork. "
             "Do not invent accounts, args, instructions, balances, or evidence. If the supplied "
@@ -226,30 +398,27 @@ def generate_executable_p3(*, descriptive: dict[str, Any], idl: dict[str, Any],
                                 "expected_outcome": {}, "preconditions": [], "refutation_criterion": ""},
         }, ensure_ascii=False)}],
     }
-    if http_post:
-        try:
-            response = http_post(base + "/chat/completions", api_key, body, env)
-        except Exception:
-            return {"status": "unavailable", "error": "openrouter_request_failed"}
-    else:
-        request = urllib.request.Request(base + "/chat/completions", data=json.dumps(body).encode(),
-                                         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-                                                  **({"HTTP-Referer": env["OPENROUTER_HTTP_REFERER"]} if env.get("OPENROUTER_HTTP_REFERER") else {}),
-                                                  **({"X-OpenRouter-Title": env["OPENROUTER_TITLE"]} if env.get("OPENROUTER_TITLE") else {})}, method="POST")
-        try:
-            with urllib.request.urlopen(request, timeout=float(env.get("OPENROUTER_TIMEOUT_S") or 60)) as response:
-                response = json.loads(response.read().decode())
-        except (OSError, ValueError, urllib.error.URLError) as exc:
-            return _openrouter_exception(exc)
-    provider_error = _openrouter_response_error(response)
-    if provider_error:
-        return provider_error
-    try:
-        content = response["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError):
-        return {"status": "invalid", "error": "openrouter_response_invalid"}
-    p3, error = parse_executable_p3(content, idl, accounts)
-    return {"status": "ready", "p3": p3} if p3 else {"status": "invalid", "error": error}
+    attempts = []
+    for provider, response in _provider_responses(body, env, http_post=http_post):
+        provider_error = _openrouter_response_error(response)
+        if provider_error or response.get("status") == "unavailable":
+            attempts.append({"provider": provider, "status": "unavailable",
+                             "error": (provider_error or response).get("error", "provider_failed")})
+            continue
+        content, diagnostics = _response_content(response)
+        if not content:
+            attempts.append({"provider": provider, "status": "invalid",
+                             "error": "openrouter_empty_content", **diagnostics})
+            continue
+        p3, error = parse_executable_p3(content, idl, accounts)
+        if p3:
+            return {"status": "ready", "p3": p3, "provider": provider,
+                    "provider_attempts": attempts, **diagnostics}
+        attempts.append({"provider": provider, "status": "invalid", "error": error, **diagnostics})
+    last = attempts[-1] if attempts else {}
+    return {"status": "invalid" if attempts else "unavailable",
+            "error": last.get("error") or "ai_provider_exhausted",
+            "provider_attempts": attempts}
 
 
 def generate_executable_p3_batch(*, descriptive: dict[str, Any], idl: dict[str, Any],
@@ -258,8 +427,7 @@ def generate_executable_p3_batch(*, descriptive: dict[str, Any], idl: dict[str, 
                                  accounts: dict[str, Any], env: dict[str, str],
                                  http_post: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Ask OpenRouter for bounded exploit candidates; never executes them."""
-    api_key = str(env.get("OPENROUTER_API_KEY") or "").strip()
-    if not api_key or api_key.startswith("sk-or-v1-<"):
+    if not _configured_provider(env):
         return {"status": "unavailable", "error": "openrouter_api_key_missing"}
     try:
         max_exploits = max(1, min(16, int(env.get("OPENROUTER_MAX_EXPLOITS") or 8)))
@@ -267,9 +435,9 @@ def generate_executable_p3_batch(*, descriptive: dict[str, Any], idl: dict[str, 
         max_tokens = int(env.get("OPENROUTER_MAX_TOKENS") or 8192)
     except (TypeError, ValueError):
         return {"status": "invalid", "error": "openrouter_configuration_invalid"}
-    base = str(env.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
     body = {"model": env.get("OPENROUTER_MODEL") or "deepseek/deepseek-r1:free",
             "temperature": temperature, "max_tokens": max_tokens,
+            **_json_mode(env),
             "messages": [{"role": "system", "content": (
                 "Return JSON only. You are an untrusted planner for a LOCAL Solana fork. "
                 "Generate at most the requested number of distinct exploit hypotheses. "
@@ -287,31 +455,26 @@ def generate_executable_p3_batch(*, descriptive: dict[str, Any], idl: dict[str, 
                     "expected_outcome": {}, "preconditions": [],
                     "refutation_criterion": ""}]},
             }, ensure_ascii=False)}]}
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    if env.get("OPENROUTER_HTTP_REFERER"):
-        headers["HTTP-Referer"] = env["OPENROUTER_HTTP_REFERER"]
-    if env.get("OPENROUTER_TITLE"):
-        headers["X-OpenRouter-Title"] = env["OPENROUTER_TITLE"]
-    try:
-        if http_post:
-            response = http_post(base + "/chat/completions", api_key, body, env)
-        else:
-            request = urllib.request.Request(base + "/chat/completions", data=json.dumps(body).encode(),
-                                              headers=headers, method="POST")
-            with urllib.request.urlopen(request, timeout=float(env.get("OPENROUTER_TIMEOUT_S") or 60)) as raw:
-                response = json.loads(raw.read().decode())
-    except (OSError, ValueError, urllib.error.URLError, TypeError) as exc:
-        return _openrouter_exception(exc)
-    provider_error = _openrouter_response_error(response)
-    if provider_error:
-        return provider_error
-    try:
-        content = response["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError):
-        return {"status": "invalid", "error": "openrouter_response_invalid"}
-    batch, error = parse_executable_p3_batch(content, idl, accounts, max_exploits=max_exploits)
-    return {"status": "ready", "exploits": batch["exploits"]} if batch else {
-        "status": "invalid", "error": error}
+    attempts = []
+    for provider, response in _provider_responses(body, env, http_post=http_post):
+        provider_error = _openrouter_response_error(response)
+        if provider_error or response.get("status") == "unavailable":
+            attempts.append({"provider": provider, "status": "unavailable",
+                             "error": (provider_error or response).get("error", "provider_failed")})
+            continue
+        content, diagnostics = _response_content(response)
+        if not content:
+            attempts.append({"provider": provider, "status": "invalid",
+                             "error": "openrouter_empty_content", **diagnostics})
+            continue
+        batch, error = parse_executable_p3_batch(content, idl, accounts, max_exploits=max_exploits)
+        if batch:
+            return {"status": "ready", "exploits": batch["exploits"], "provider": provider,
+                    "provider_attempts": attempts, **diagnostics}
+        attempts.append({"provider": provider, "status": "invalid", "error": error, **diagnostics})
+    last = attempts[-1] if attempts else {}
+    return {"status": "invalid" if attempts else "unavailable",
+            "error": last.get("error") or "ai_provider_exhausted", "provider_attempts": attempts}
 
 
 def generate_security_hypotheses(*, idl: dict[str, Any],
@@ -321,8 +484,7 @@ def generate_security_hypotheses(*, idl: dict[str, Any],
                                  env: dict[str, str],
                                  http_post: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Generate bounded, non-executable security hypotheses for any IDL."""
-    api_key = str(env.get("OPENROUTER_API_KEY") or "").strip()
-    if not api_key or api_key.startswith("sk-or-v1-<"):
+    if not _configured_provider(env):
         return {"status": "unavailable", "error": "openrouter_api_key_missing", "hypotheses": []}
     try:
         maximum = max(1, min(32, int(env.get("OPENROUTER_MAX_HYPOTHESES") or 16)))
@@ -334,6 +496,7 @@ def generate_security_hypotheses(*, idl: dict[str, Any],
              if isinstance(item, dict) and isinstance(item.get("name"), str)]
     body = {"model": env.get("OPENROUTER_MODEL") or "deepseek/deepseek-r1:free",
             "temperature": temperature, "max_tokens": max_tokens,
+            **_json_mode(env),
             "messages": [{"role": "system", "content": (
                 "Return JSON only. You are an untrusted security reviewer. "
                 "Generate hypotheses and verification checks, never exploit instructions, "
@@ -349,52 +512,25 @@ def generate_security_hypotheses(*, idl: dict[str, Any],
                     "preconditions": [], "expected_observation": "state change to measure",
                     "refutation_criterion": "what disproves it", "confidence": "low|medium|high"}]},
             }, ensure_ascii=False)}]}
-    base = str(env.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    if env.get("OPENROUTER_HTTP_REFERER"):
-        headers["HTTP-Referer"] = env["OPENROUTER_HTTP_REFERER"]
-    if env.get("OPENROUTER_TITLE"):
-        headers["X-OpenRouter-Title"] = env["OPENROUTER_TITLE"]
-    try:
-        if http_post:
-            response = http_post(base + "/chat/completions", api_key, body, env)
-        else:
-            request = urllib.request.Request(base + "/chat/completions", data=json.dumps(body).encode(),
-                                              headers=headers, method="POST")
-            with urllib.request.urlopen(request, timeout=float(env.get("OPENROUTER_TIMEOUT_S") or 60)) as raw:
-                response = json.loads(raw.read().decode())
-        parsed = _json_object(response["choices"][0]["message"]["content"])
-    except (OSError, ValueError, urllib.error.URLError, TypeError, KeyError, IndexError) as exc:
-        return _openrouter_exception(exc, hypotheses=True)
-    provider_error = _openrouter_response_error(response, hypotheses=True)
-    if provider_error:
-        return provider_error
-    raw_items = parsed.get("hypotheses") if isinstance(parsed, dict) else None
-    if not isinstance(raw_items, list) or not raw_items or len(raw_items) > maximum:
-        return {"status": "invalid", "error": "hypothesis_schema_invalid", "hypotheses": []}
-    allowed = set(names)
-    output: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for index, item in enumerate(raw_items):
-        if not isinstance(item, dict):
-            return {"status": "invalid", "error": "hypothesis_item_invalid", "hypotheses": []}
-        identifier = str(item.get("id") or f"hypothesis_{index + 1}").strip()
-        instruction_names = item.get("instruction_names") or []
-        confidence = str(item.get("confidence") or "low").lower()
-        if not identifier or identifier in seen:
-            return {"status": "invalid", "error": "hypothesis_id_invalid", "hypotheses": []}
-        if not isinstance(instruction_names, list) or not all(name in allowed for name in instruction_names):
-            return {"status": "invalid", "error": "hypothesis_instruction_not_in_idl", "hypotheses": []}
-        if confidence not in {"low", "medium", "high"}:
-            return {"status": "invalid", "error": "hypothesis_confidence_invalid", "hypotheses": []}
-        seen.add(identifier)
-        output.append({"id": identifier, "title": str(item.get("title") or identifier),
-                       "surface": str(item.get("surface") or "unknown"),
-                       "instruction_names": instruction_names,
-                       "preconditions": item.get("preconditions") if isinstance(item.get("preconditions"), list) else [],
-                       "expected_observation": str(item.get("expected_observation") or ""),
-                       "refutation_criterion": str(item.get("refutation_criterion") or ""),
-                       "confidence": confidence, "status": "candidate",
-                       "execution": "not_executable_without_adapter_and_fork_evidence"})
-    return {"status": "ready", "source": "openrouter_untrusted_analysis",
-            "hypotheses": output, "count": len(output)}
+    attempts = []
+    for provider, response in _provider_responses(body, env, http_post=http_post):
+        provider_error = _openrouter_response_error(response, hypotheses=True)
+        if provider_error or response.get("status") == "unavailable":
+            attempts.append({"provider": provider, "status": "unavailable",
+                             "error": (provider_error or response).get("error", "provider_failed")})
+            continue
+        content, diagnostics = _response_content(response)
+        if not content:
+            attempts.append({"provider": provider, "status": "invalid",
+                             "error": "openrouter_empty_content", **diagnostics})
+            continue
+        parsed = _json_object(content)
+        result = _validate_hypotheses(parsed, names, maximum, diagnostics)
+        if result.get("status") == "ready":
+            return {**result, "provider": provider, "provider_attempts": attempts}
+        attempts.append({"provider": provider, "status": "invalid",
+                         "error": result.get("error", "hypothesis_schema_invalid"), **diagnostics})
+    last = attempts[-1] if attempts else {}
+    return {"status": "invalid" if attempts else "unavailable",
+            "error": last.get("error") or "ai_provider_exhausted", "hypotheses": [],
+            "provider_attempts": attempts}
