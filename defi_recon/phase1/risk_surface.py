@@ -79,6 +79,10 @@ def extract_risk_surface(record: dict[str, Any]) -> RiskSurface:
         state_freshness=rs.get("state_freshness") or record.get("state_freshness") or {},
         reproduction_method=rs.get("reproduction_method"),
         refutation_criterion=rs.get("refutation_criterion"),
+        attestation_consistent=rs.get("attestation_consistent"),
+        bridge_state_consistent=rs.get("bridge_state_consistent"),
+        launch_state_consistent=rs.get("launch_state_consistent"),
+        pool_reserves=rs.get("pool_reserves"),
     )
 
     if len(out.price_sources) > 1 and not out.duplicate_price_references:

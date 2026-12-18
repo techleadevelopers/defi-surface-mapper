@@ -87,6 +87,10 @@ class RiskSurface:
     state_freshness: dict[str, Any] = field(default_factory=dict)
     reproduction_method: Optional[str] = None
     refutation_criterion: Optional[str] = None
+    attestation_consistent: Optional[bool] = None
+    bridge_state_consistent: Optional[bool] = None
+    launch_state_consistent: Optional[bool] = None
+    pool_reserves: Any = None
 
 
 @dataclass

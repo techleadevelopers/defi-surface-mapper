@@ -16,33 +16,70 @@ def _structured_value(record: dict[str, Any], key: str) -> Any:
     return None
 
 
-def _make(text: str, invariant: str | None, record: dict[str, Any]) -> Hypothesis:
+def _make(text: str, invariant: str | None, record: dict[str, Any],
+          default_reproduction: str | None = None,
+          default_refutation: str | None = None) -> Hypothesis:
     if not invariant:
         return Hypothesis(text=text, quality=0.0)
     preconditions = ["target account state is available"]
     if record.get("fork_accounts"):
         preconditions.append("fork accounts are reproducibly cloned")
-    reproduction = _structured_value(record, "reproduction_method")
-    refutation = _structured_value(record, "refutation_criterion")
+    reproduction = _structured_value(record, "reproduction_method") or default_reproduction
+    refutation = _structured_value(record, "refutation_criterion") or default_refutation
     return Hypothesis(text=text, invariant=invariant, preconditions=preconditions,
                       expected_outcome=f"{invariant} remains true after the operation",
                       reproduction_method=reproduction, refutation_criterion=refutation,
                       quality=1.0)
 
 
-def _architecture_template(record: dict[str, Any]) -> tuple[str, str] | None:
+def _architecture_template(record: dict[str, Any]) -> tuple[str, str, str, str] | None:
     architecture = str(record.get("architecture") or "").lower()
     raw_surface = record.get("risk_surface")
     risk_surface = raw_surface if isinstance(raw_surface, dict) else {}
-    if architecture in {"lending_cdp", "cdp_stable_lst"} and risk_surface:
+    lending_fields = {
+        "caps_per_tx", "cooldown", "oracle", "oracle_risk",
+        "collateral_valuation_consistent", "share_accounting_consistent",
+        "rate_derivation", "price_sources", "cache_window",
+    }
+    if architecture in {"lending_cdp", "cdp_stable_lst"} and \
+            any(key in risk_surface for key in lending_fields):
         return ("collateral valuation can diverge from the trusted oracle",
-                "collateral_valuation_consistent == True")
+                "collateral_valuation_consistent == True",
+                "local fork: oracle/LTV manipulation, compare collateral valuation vs invariant",
+                "if invariant holds under simulation, refuted")
     if architecture == "amm" and risk_surface:
         return ("pool reserve accounting can diverge from token balances",
-                "liquidity_accounting_consistent == True")
+                "liquidity_accounting_consistent == True",
+                "local fork: perturb pool balances/reserves, compare liquidity accounting vs invariant",
+                "if invariant holds under simulation, refuted")
     if architecture in {"stake_pool", "lst"} and \
             str(risk_surface.get("cache_window") or "").lower() in {"epoch", "live"}:
-        return ("redeem uses a fresh share rate", "cache_window in (epoch, live)")
+        return ("redeem uses a fresh share rate", "cache_window in (epoch, live)",
+                "local fork: exercise redeem with the current share rate",
+                "if invariant holds under simulation, refuted")
+    if architecture == "bridge":
+        if "attestation_consistent" in risk_surface:
+            invariant = "attestation_consistent == True"
+        elif "bridge_state_consistent" in risk_surface or risk_surface.get("cross_program_dependencies"):
+            invariant = "bridge_state_consistent == True"
+        else:
+            invariant = None
+        if invariant:
+            return ("bridge attestation/state can diverge across programs", invariant,
+                    "local fork: replay attestation and message state across bridge programs",
+                    "if invariant holds under simulation, refuted")
+    if architecture == "launchpad":
+        if "liquidity_accounting_consistent" in risk_surface:
+            invariant = "liquidity_accounting_consistent == True"
+        elif "launch_state_consistent" in risk_surface or any(
+                key in risk_surface for key in ("pool_reserves", "reserves", "pool", "pool_accounts")):
+            invariant = "launch_state_consistent == True"
+        else:
+            invariant = None
+        if invariant:
+            return ("launch pool/state accounting can diverge from token balances", invariant,
+                    "local fork: exercise launch liquidity and compare pool/state accounting",
+                    "if invariant holds under simulation, refuted")
     return None
 
 
@@ -54,7 +91,9 @@ def generate_hypotheses(record: dict[str, Any]) -> list[Hypothesis]:
 
     template = _architecture_template(record)
     if template:
-        hs.append(_make(template[0], template[1], record))
+        hs.append(_make(template[0], template[1], record,
+                        default_reproduction=template[2],
+                        default_refutation=template[3]))
     # Unknown/unsupported architectures must not receive a generic invariant
     # merely because an unrelated risk-surface field is present.
     if architecture in {"", "unknown", "bridge", "launchpad"}:
