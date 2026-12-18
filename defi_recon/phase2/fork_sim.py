@@ -377,18 +377,50 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
     reproduction = _strict_bool(sim.get("reproduction", False))
     invariant_violated = _strict_bool(sim.get("invariant_violated", False))
     result_error = sim.get("error")
-    if status == "verified" and not (reproduction and invariant_violated):
-        status = "inconclusive"
-        result_error = result_error or "simulation_result_incomplete"
     declared = sim.get("declared") if isinstance(sim.get("declared"), dict) else {}
+    # Top-level result fields are declarations from the script, never observed
+    # facts.  Keep them in the declaration channel for auditability.
+    declared = {
+        **declared,
+        "reproduction": reproduction,
+        "invariant_violated": invariant_violated,
+        "caps_bypassed": sim.get("caps_bypassed", declared.get("caps_bypassed")),
+        "pnl_usd": sim.get("pnl_usd"),
+        "fees_costs_usd": sim.get("fees_costs_usd"),
+        "net_usd": sim.get("net_usd"),
+    }
     observed = sim.get("observed") if isinstance(sim.get("observed"), dict) else {}
+    evidence = (sim.get("evidence") if isinstance(sim.get("evidence"), list)
+                else ([sim.get("evidence")] if isinstance(sim.get("evidence"), dict) else []))
+    independent_validation = (sim.get("independent_validation")
+                              if isinstance(sim.get("independent_validation"), dict) else {})
     contradictions = list(observed.get("contradictions") or []) if isinstance(observed, dict) else []
     for key in ("caps_bypassed", "reproduction", "invariant_violated"):
-        if key in declared and key in sim and declared.get(key) != sim.get(key):
+        if key in declared and key in observed and observed.get(key) != declared.get(key):
             contradictions.append({"field": key, "declared": declared.get(key),
-                                   "reported": sim.get(key)})
+                                   "observed": observed.get(key)})
     if contradictions:
         observed["contradictions"] = contradictions
+    reference_only = bool(sim.get("reference_only", case.get("reference_only", False)))
+    # A verified status is an assertion about an observed fork execution.  A
+    # script's declared flags, synthetic fixtures, or empty proof channels do
+    # not satisfy that assertion.
+    if status == "verified":
+        if data_source == "synthetic_fixture" or reference_only:
+            status = "inconclusive"
+            result_error = result_error or "synthetic_fixture_not_real_verification"
+        elif not observed:
+            status = "inconclusive"
+            result_error = result_error or "observed_state_missing"
+        elif not evidence:
+            status = "inconclusive"
+            result_error = result_error or "simulation_evidence_missing"
+        elif contradictions:
+            status = "inconclusive"
+            result_error = result_error or "simulation_declared_observed_contradiction"
+        elif not (reproduction and invariant_violated):
+            status = "inconclusive"
+            result_error = result_error or "simulation_result_incomplete"
     result = SimulationResult(
         fork=fork_name,
         status=status,
@@ -403,28 +435,29 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         invariant_violated=invariant_violated,
         artificial_conditions=sim.get("artificial_conditions"),
         caps_bypassed=sim.get("caps_bypassed", declared.get("caps_bypassed")),
-        reference_only=bool(sim.get("reference_only", False)),
+        reference_only=reference_only,
         error=result_error,
         cloned_accounts=accounts,
         validator_command=cmd,
         **metadata,
-        declared=declared or {
-            "caps_bypassed": sim.get("caps_bypassed"),
-            "reproduction": reproduction,
-            "invariant_violated": invariant_violated,
-            "net_usd": sim.get("net_usd"),
-        },
+        declared=declared,
         observed=observed,
-        evidence=(sim.get("evidence") if isinstance(sim.get("evidence"), list)
-                  else ([sim.get("evidence")] if isinstance(sim.get("evidence"), dict) else [])),
+        evidence=evidence,
         economic=sim.get("economic") if isinstance(sim.get("economic"), dict) else {
             "pnl_usd": sim.get("pnl_usd"),
             "fees_costs_usd": sim.get("fees_costs_usd"),
             "net_usd": sim.get("net_usd"),
         },
-        independent_validation=(sim.get("independent_validation")
-                                if isinstance(sim.get("independent_validation"), dict) else {}),
+        independent_validation=independent_validation,
         economic_validation=sim.get("economic_validation") or {},
+        declared_result=declared,
+        observed_state=observed,
+        simulation_evidence=evidence,
+        economic_assessment=sim.get("economic") if isinstance(sim.get("economic"), dict) else {
+            "pnl_usd": sim.get("pnl_usd"),
+            "fees_costs_usd": sim.get("fees_costs_usd"),
+            "net_usd": sim.get("net_usd"),
+        },
     )
     _stop_validator(proc)
     return result

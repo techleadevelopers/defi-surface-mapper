@@ -9,6 +9,7 @@ import json
 import hashlib
 import os
 import runpy
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -611,3 +612,98 @@ def test_verify_from_recon_no_dry_run_forwards_local_execution(tmp_path, monkeyp
         max_candidate=0, json=True, no_dry_run=True,
     ), {}, {})
     assert observed == [False]
+
+
+@pytest.mark.parametrize("case_overrides", [
+    {"data_source": "synthetic_fixture"},
+    {"reference_only": True},
+])
+def test_positive_declared_fixture_never_verifies_real_exploit(tmp_path, monkeypatch, case_overrides):
+    from defi_recon.phase2 import fork_sim
+
+    result_path = tmp_path / "fixture-result.json"
+    script = tmp_path / "fixture.py"
+    script.write_text("pass\n", encoding="utf-8")
+    result_path.write_text(json.dumps({
+        "status": "verified", "reproduction": True, "invariant_violated": True,
+        "caps_bypassed": True, "pnl_usd": 100, "fees_costs_usd": 1,
+        "net_usd": 99, "artificial_conditions": False,
+        "observed": {"state_diff": "violated"},
+        "evidence": [{"type": "state_diff"}],
+        "independent_validation": {"passed": True},
+    }), encoding="utf-8")
+
+    class Process:
+        returncode = 0
+        def wait(self, timeout):
+            return None
+
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(fork_sim.subprocess, "run",
+                        lambda *a, **k: type("Result", (), {"returncode": 0})())
+    case = {"fork_accounts": ["POOL"], "simulation_script": str(script),
+            "simulation_result_path": str(result_path), **case_overrides}
+    result = fork_sim.run_simulation(case, {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
+    assert result.status == "inconclusive"
+    assert result.declared_result["net_usd"] == 99
+    assert result.observed_state["state_diff"] == "violated"
+
+
+def test_empty_observed_state_is_inconclusive(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    result_path = tmp_path / "empty-result.json"
+    script = tmp_path / "real-sequence.py"
+    script.write_text("pass\n", encoding="utf-8")
+    result_path.write_text(json.dumps({
+        "status": "verified", "reproduction": True, "invariant_violated": True,
+        "pnl_usd": 10, "fees_costs_usd": 1, "artificial_conditions": False,
+    }), encoding="utf-8")
+
+    class Process:
+        returncode = 0
+        def wait(self, timeout):
+            return None
+
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(fork_sim.subprocess, "run",
+                        lambda *a, **k: type("Result", (), {"returncode": 0})())
+    result = fork_sim.run_simulation(
+        {"fork_accounts": ["POOL"], "simulation_script": str(script),
+         "simulation_result_path": str(result_path)},
+        {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
+    assert result.status == "inconclusive"
+    assert result.error == "observed_state_missing"
+
+
+def test_declared_observed_contradiction_is_inconclusive(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    result_path = tmp_path / "contradiction-result.json"
+    script = tmp_path / "real-sequence.py"
+    script.write_text("pass\n", encoding="utf-8")
+    result_path.write_text(json.dumps({
+        "status": "verified", "reproduction": True, "invariant_violated": True,
+        "observed": {"reproduction": False, "state_diff": "none"},
+        "evidence": [{"type": "state_diff"}],
+        "independent_validation": {"passed": True},
+    }), encoding="utf-8")
+
+    class Process:
+        returncode = 0
+        def wait(self, timeout):
+            return None
+
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(fork_sim.subprocess, "run",
+                        lambda *a, **k: type("Result", (), {"returncode": 0})())
+    result = fork_sim.run_simulation(
+        {"fork_accounts": ["POOL"], "simulation_script": str(script),
+         "simulation_result_path": str(result_path)},
+        {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
+    assert result.status == "inconclusive"
+    assert result.error == "simulation_declared_observed_contradiction"
+    assert result.observed_state["contradictions"]

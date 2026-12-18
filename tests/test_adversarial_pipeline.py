@@ -80,6 +80,31 @@ def test_nonfinite_economic_values_never_confirm():
     assert result["pnl_usd"] is None
 
 
+def test_missing_observation_and_evidence_never_confirm_economic_impact():
+    result = assess_economic_impact(
+        {"state": "verified_invariant", "reproduction": True,
+         "simulation": {"pnl_usd": 100, "fees_costs_usd": 1,
+                         "artificial_conditions": False,
+                         "data_source": "operator_script"}},
+        {},
+    )
+    assert result["state"] == "verified_invariant"
+    assert result["evidence_complete"] is False
+
+
+def test_missing_independent_validation_never_confirms_economic_impact():
+    result = assess_economic_impact(
+        {"state": "verified_invariant", "reproduction": True,
+         "simulation": {"pnl_usd": 100, "fees_costs_usd": 1,
+                         "artificial_conditions": False,
+                         "data_source": "operator_script",
+                         "observed": {"state_diff": "invariant"},
+                         "evidence": [{"type": "state_diff"}]}},
+        {},
+    )
+    assert result["state"] == "verified_invariant"
+
+
 def test_failed_validator_does_not_execute_simulation_script(tmp_path, monkeypatch):
     from defi_recon.phase2 import fork_sim
 
@@ -797,7 +822,8 @@ def test_local_simulation_requires_coherent_verified_result(tmp_path, monkeypatc
         "fork_accounts": ["POOL", "ORACLE"], "simulation_script": str(script),
         "simulation_result_path": str(result_path),
     }, {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
-    assert result.status == "verified"
+    assert result.status == "inconclusive"
+    assert result.error == "observed_state_missing"
     assert result.reproduction is True
     assert result.invariant_violated is True
     assert result.validator_command[:4] == ["validator", "--reset", "--url", "mainnet-beta"]
@@ -824,7 +850,7 @@ def test_verified_status_without_invariant_or_reproduction_is_inconclusive(tmp_p
                                       "simulation_result_path": str(result_path)}, {},
                                      {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
     assert result.status == "inconclusive"
-    assert result.error == "simulation_result_incomplete"
+    assert result.error == "observed_state_missing"
 
 
 def test_unavailable_state_freshness_cannot_become_high_confidence():
@@ -904,7 +930,7 @@ def test_finalize_finding_never_emits_legacy_confirmed_state():
           "reproduction_method": "local", "refutation_criterion": "x is false"}],
         [], _verified_simulation(), False, {"phase2": {"severity": {}}},
     )
-    assert finding.state == "economic_impact_confirmed"
+    assert finding.state == "verified_invariant"
     assert finding.state != "confirmed"
 
 
