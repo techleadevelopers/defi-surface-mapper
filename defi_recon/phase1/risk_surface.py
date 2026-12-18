@@ -77,6 +77,8 @@ def extract_risk_surface(record: dict[str, Any]) -> RiskSurface:
         risk_correlation=list(rs.get("risk_correlation") or []),
         temporal_anomalies=list(rs.get("temporal_anomalies") or record.get("temporal_anomalies") or []),
         state_freshness=rs.get("state_freshness") or record.get("state_freshness") or {},
+        reproduction_method=rs.get("reproduction_method"),
+        refutation_criterion=rs.get("refutation_criterion"),
     )
 
     if len(out.price_sources) > 1 and not out.duplicate_price_references:

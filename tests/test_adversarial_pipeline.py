@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import json
 import os
 import sys
 
@@ -11,6 +12,7 @@ from defi_recon.phase2.economic import assess_economic_impact
 from defi_recon.phase2.scorer import finalize_finding
 from defi_recon.phase2.state import transition_state
 from defi_recon.phase1.precision import score_precision
+from defi_recon.phase2.hypothesis import generate_hypotheses
 
 
 def _verified_simulation() -> SimulationResult:
@@ -178,3 +180,113 @@ def test_state_and_verification_gates_survive_serialization():
     payload = finding.to_dict()
     assert payload["state"] == "candidate"
     assert payload["verification_gates"]["passed"] is False
+
+
+def test_verify_structured_hypothesis_for_architecture_and_risk_surface():
+    from defi_recon import cli
+    base = {"id": "resolved", "architecture": "lending_cdp",
+            "risk_surface": {
+                "collateral_valuation_consistent": False,
+                "reproduction_method": "fork_collateral_valuation",
+                "refutation_criterion": "collateral valuation remains consistent",
+            }, "mints": [], "programs": [], "pools": [],
+            "fork_accounts": []}
+    _, finding = cli._verify_case(base, {}, {}, dry_run=True)
+    assert finding.hypothesis_invariant == "collateral_valuation_consistent == True"
+    assert finding.reproduction_method == "fork_collateral_valuation"
+    assert finding.refutation_criterion == "collateral valuation remains consistent"
+
+
+def test_hypothesis_template_matrix_and_no_template_fail_closed():
+    cases = [
+        ({"architecture": "lending_cdp", "risk_surface":
+          {"collateral_valuation_consistent": False}},
+         "collateral_valuation_consistent == True"),
+        ({"architecture": "amm", "risk_surface":
+          {"liquidity_accounting_consistent": False}},
+         "liquidity_accounting_consistent == True"),
+        ({"architecture": "stake_pool", "risk_surface": {"cache_window": "epoch"}},
+         "cache_window in (epoch, live)"),
+    ]
+    for record, invariant in cases:
+        hypotheses = generate_hypotheses(record)
+        assert hypotheses and hypotheses[0].invariant == invariant
+    assert generate_hypotheses({"architecture": "amm", "risk_surface": []}) == []
+    assert generate_hypotheses({"architecture": "unknown",
+                                "risk_surface": {"cache_window": "epoch"}}) == []
+    assert generate_hypotheses({"architecture": "bridge",
+                                "risk_surface": {"cache_window": "epoch"}}) == []
+
+
+def test_missing_structured_reproduction_is_not_fabricated():
+    hypotheses = generate_hypotheses({"architecture": "amm", "risk_surface":
+                                      {"liquidity_accounting_consistent": False}})
+    assert hypotheses[0].invariant == "liquidity_accounting_consistent == True"
+    assert hypotheses[0].reproduction_method is None
+    assert hypotheses[0].refutation_criterion is None
+
+
+def test_manual_override_preserves_existing_stronger_hypothesis_evidence(tmp_path):
+    from defi_recon.cli import _apply_manual_overrides
+    overrides = tmp_path / "manual.jsonl"
+    overrides.write_text(json.dumps({
+        "id": "target", "architecture": "amm",
+        "risk_surface": {"reproduction_method": "declared_template",
+                          "liquidity_accounting_consistent": True},
+    }) + "\n", encoding="utf-8")
+    candidate = {"id": "target", "architecture": "unknown",
+                 "risk_surface": {"reproduction_method": "executed_fork",
+                                  "liquidity_accounting_consistent": False,
+                                  "refutation_criterion": "observed invariant failure"}}
+    updated = _apply_manual_overrides([candidate], str(overrides))[0]
+    assert updated["risk_surface"]["reproduction_method"] == "executed_fork"
+    assert updated["risk_surface"]["liquidity_accounting_consistent"] is False
+    assert updated["risk_surface"]["refutation_criterion"] == "observed invariant failure"
+
+
+def test_structured_hypothesis_is_deterministic():
+    from defi_recon import cli
+    case = {"id": "deterministic", "architecture": "amm",
+            "risk_surface": {"liquidity_accounting_consistent": False,
+                             "reproduction_method": "fork",
+                             "refutation_criterion": "invariant false"},
+            "mints": [], "programs": [], "pools": [], "fork_accounts": []}
+    _, first = cli._verify_case(case, {}, {}, dry_run=True)
+    _, second = cli._verify_case(case, {}, {}, dry_run=True)
+    assert (first.hypothesis_invariant, first.reproduction_method,
+            first.refutation_criterion, first.state) == \
+           (second.hypothesis_invariant, second.reproduction_method,
+            second.refutation_criterion, second.state)
+
+
+def test_verify_from_recon_persists_structured_hypothesis_with_override(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from defi_recon import cli
+
+    recon = tmp_path / "recon.jsonl"
+    recon.write_text(json.dumps({
+        "id": "from-recon", "queue": "verify", "architecture": "amm",
+        "resolution": "unresolved", "risk_surface": {}, "mints": [],
+        "programs": [], "pools": [], "fork_accounts": [],
+    }) + "\n", encoding="utf-8")
+    overrides = tmp_path / "manual.jsonl"
+    overrides.write_text(json.dumps({
+        "id": "from-recon", "architecture": "amm",
+        "risk_surface": {
+            "liquidity_accounting_consistent": False,
+            "reproduction_method": "fork_liquidity_accounting",
+            "refutation_criterion": "reserve accounting remains consistent",
+        },
+    }) + "\n", encoding="utf-8")
+    persisted = []
+    monkeypatch.setattr(cli, "_persist_records",
+                        lambda env, collection, out, records:
+                        persisted.extend(records) or len(records))
+    cli.cmd_verify(SimpleNamespace(
+        from_recon=str(recon), manual_overrides=str(overrides), max_candidate=0,
+        case=None, out=None, dry_run=False, surfpool=False,
+    ), {}, {})
+    finding = persisted[0]
+    assert finding.hypothesis_invariant == "liquidity_accounting_consistent == True"
+    assert finding.reproduction_method == "fork_liquidity_accounting"
+    assert finding.refutation_criterion == "reserve accounting remains consistent"
