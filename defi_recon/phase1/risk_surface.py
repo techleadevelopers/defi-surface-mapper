@@ -83,6 +83,13 @@ def extract_risk_surface(record: dict[str, Any]) -> RiskSurface:
         bridge_state_consistent=rs.get("bridge_state_consistent"),
         launch_state_consistent=rs.get("launch_state_consistent"),
         pool_reserves=rs.get("pool_reserves"),
+        pool_account=rs.get("pool_account"),
+        oracle_account=rs.get("oracle_account"),
+        oracle_accounts=list(rs.get("oracle_accounts") or []),
+        vault_account=rs.get("vault_account"),
+        vault_accounts=list(rs.get("vault_accounts") or []),
+        attestation_account=rs.get("attestation_account"),
+        attestation_accounts=list(rs.get("attestation_accounts") or []),
     )
 
     if len(out.price_sources) > 1 and not out.duplicate_price_references:

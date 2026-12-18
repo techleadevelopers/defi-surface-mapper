@@ -494,11 +494,24 @@ def _normalize_case(case: dict) -> dict:
 def _known_fork_accounts(candidate: dict, entity: dict) -> list[str]:
     """Collect explicitly identified accounts; never synthesize addresses."""
     values = list(candidate.get("fork_accounts") or [])
-    for collection, key in ((entity.get("programs", []), "program_id"),
-                            (entity.get("mints", []), "mint"),
-                            (entity.get("pools", []), "account")):
-        values.extend(item.get(key) for item in collection
-                      if isinstance(item, dict) and item.get(key))
+    for collection, keys in ((entity.get("programs", []), ("program_id", "id")),
+                             (entity.get("mints", []), ("mint", "id")),
+                             (entity.get("pools", []), ("account", "id", "address"))):
+        for item in collection:
+            if isinstance(item, dict):
+                values.extend(item.get(key) for key in keys if item.get(key))
+                for nested in ("vaults", "oracles", "oracle_accounts", "vault_accounts"):
+                    nested_values = item.get(nested) or []
+                    if isinstance(nested_values, str):
+                        nested_values = [nested_values]
+                    if isinstance(nested_values, list):
+                        values.extend(
+                            value.get("address") or value.get("id")
+                            if isinstance(value, dict) else value
+                            for value in nested_values
+                        )
+            elif isinstance(item, str):
+                values.append(item)
     risk = candidate.get("risk_surface") or {}
     for key in ("oracle_account", "pool_account", "vault_account", "attestation_account"):
         value = risk.get(key)
@@ -509,6 +522,14 @@ def _known_fork_accounts(candidate: dict, entity: dict) -> list[str]:
         if isinstance(value, list):
             values.extend(item for item in value if isinstance(item, str) and item)
     return list(dict.fromkeys(value for value in values if isinstance(value, str) and value))
+
+
+def _fork_accounts_reason(candidate: dict, accounts: list[str]) -> str | None:
+    if accounts:
+        return None
+    has_entities = any(candidate.get(key) for key in ("programs", "pools", "mints"))
+    return ("explicit_program_pool_mint_or_supporting_account_missing" if has_entities
+            else "program_pool_mint_data_missing")
 
 
 def cmd_discover(args, cfg, env):
@@ -655,6 +676,7 @@ def cmd_recon(args, cfg, env):
             "low_confidence": bool(c.get("low_confidence", False)),
             "discovery_diagnostics": c.get("discovery_diagnostics", []),
             "fork_accounts": _known_fork_accounts(c, ent),
+            "fork_accounts_reason": None,
             "simulation_script": c.get("simulation_script") or
             template_for_architecture(c.get("architecture", "unknown")),
         }
@@ -668,6 +690,10 @@ def cmd_recon(args, cfg, env):
         rec["risk_correlation"] = rs.risk_correlation
         rec["temporal_anomalies"] = rs.temporal_anomalies
         rec["state_freshness"] = rs.state_freshness
+        # Recompute after enrichment/risk extraction so explicit pool, mint,
+        # oracle and vault accounts discovered later are propagated to recon.
+        rec["fork_accounts"] = _known_fork_accounts(rec, rec)
+        rec["fork_accounts_reason"] = _fork_accounts_reason(rec, rec["fork_accounts"])
         records.append(rec)
     final = apply_queue(records, cfg)
     priority_order = {"P1": 0, "P2": 1, "P3": 2}

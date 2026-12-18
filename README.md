@@ -374,6 +374,30 @@ válidos, `net_usd > 0` e sem condições artificiais. Validator ausente,
 timeout, script ausente, resultado inválido ou `inconclusive` mantêm
 `simulation_not_verified` e não confirmam o finding.
 
+O recon monta `fork_accounts` somente a partir de contas explicitamente
+identificadas em programas, pools, mints, vaults, oracles e campos equivalentes
+do `risk_surface`. Quando esses dados não existem, mantém a lista vazia e
+registra `fork_accounts_reason`; nenhuma conta é derivada por nome de protocolo
+ou por template. Esses campos são propagados para o finding e para
+`simulation.cloned_accounts`.
+
+Os templates de arquitetura são apenas scripts locais seguros e não afirmam
+uma exploração. Para um protocolo sem sequência específica, o operador deve
+fornecer `simulation_script` (Python executável localmente) e o arquivo
+`simulation_result_path`/`simulation_result.json`. O JSON esperado é um objeto
+com, no mínimo:
+
+~~~json
+{"status":"inconclusive", "reproduction":false,
+ "invariant_violated":false, "artificial_conditions":null,
+ "pnl_usd":null, "fees_costs_usd":null}
+~~~
+
+Somente `status: verified` junto com `reproduction: true` e
+`invariant_violated: true` é aceito como simulação verificada; script ausente,
+resultado ausente/inválido ou sequência não implementada permanece
+`inconclusive`.
+
 ### Estados de verificação
 
 `candidate` é o estado inicial. `verified_invariant` significa que a

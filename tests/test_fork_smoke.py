@@ -78,6 +78,32 @@ def test_local_fork_smoke_verified_result_advances_state(tmp_path, monkeypatch):
     assert "simulation_not_verified" not in finding.verification_gates["blocking_reasons"]
     assert finding.state == "economic_impact_confirmed"
     assert finding.economic_impact["net_usd"] == 10
+    assert finding.fork_accounts == ["POOL", "ORACLE"]
+
+
+def test_local_fork_missing_script_is_inconclusive_with_context(monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    class Process:
+        returncode = 0
+
+        def wait(self, timeout):
+            return None
+
+        def terminate(self):
+            return None
+
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    result = run_simulation(
+        {"architecture": "lending_cdp", "fork_accounts": ["POOL"],
+         "simulation_script": "missing-script.py"},
+        {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, dry_run=False,
+    )
+    assert result.status == "inconclusive"
+    assert result.error == "simulation_script_missing"
+    assert result.cloned_accounts == ["POOL"]
+    assert result.validator_command
 
 
 def test_local_fork_smoke_without_validator_fails_closed():

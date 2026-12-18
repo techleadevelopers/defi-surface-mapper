@@ -58,6 +58,52 @@ for f in files[:7]:
     print("  resolution_reason:", row.get("resolution_reason"))
 O que observar
 
+
+
+
+# instala dependências básicas (se faltar)
+!apt-get -qq update && apt-get -qq install -y curl bzip2 >/dev/null 2>&1
+
+# baixa o release oficial do Agave (solana-test-validator vem no pacote)
+# ajuste a versão se quiser; o README/coloab.md do projeto tem a versão documentada
+!curl -sSfL https://release.anza.xyz/stable/install -o /tmp/agave-install.sh
+!sh /tmp/agave-install.sh
+
+# adiciona ao PATH (o instalador coloca em ~/.local/share/solana/install/active_release/bin)
+import os
+os.environ["PATH"] = os.path.expanduser("~/.local/share/solana/install/active_release/bin") + ":" + os.environ.get("PATH", "")
+
+# verifica
+!which solana-test-validator && solana-test-validator --version
+!which solana && solana --version
+
+
+
+
+import pathlib, re
+ENV_PATH = pathlib.Path("/content/defi-surface-mapper/.env")
+lines = ENV_PATH.read_text(encoding="utf-8").splitlines()
+updates = {"FORK_URL": "https://mainnet.helius-rpc.com/?api-key=311ab6c5-2a28-43d6-b0e4-2782fee7b915"}  # ou seu Helius RPC
+out, seen = [], set()
+for line in lines:
+    m = re.match(r"^\s*([A-Z0-9_]+)\s*=", line)
+    if m and m.group(1) in updates:
+        out.append(f"{m.group(1)}={updates[m.group(1)]}"); seen.add(m.group(1))
+    else:
+        out.append(line)
+for k, v in updates.items():
+    if k not in seen:
+        out.append(f"{k}={v}")
+ENV_PATH.write_text("\n".join(out) + "\n", encoding="utf-8")
+print("ok — FORK_URL setado")
+
+
+
+
+
+
+
+
 ## Fork local (somente simulação autorizada)
 
 No Colab, instale o validator oficial e confirme o binário antes de executar:

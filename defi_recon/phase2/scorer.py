@@ -269,4 +269,6 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
                             "contradictions": bool(contradictions)},
         evidence_basis=evidence_basis,
         evidence_origins=evidence_origins,
+        fork_accounts=list(record.get("fork_accounts") or sim.cloned_accounts or []),
+        fork_accounts_reason=record.get("fork_accounts_reason"),
     )

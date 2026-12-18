@@ -19,16 +19,16 @@
     "low": 1
   },
   "by_precision": {
-    "9": 1
+    "10": 1
   },
   "by_state": {
     "unknown": 1
   },
   "by_priority": {
-    "P3": 1
+    "P2": 1
   },
   "by_scheduler_queue": {
-    "unresolved": 1
+    "research": 1
   },
   "by_candidate_group": {
     "event": 1
