@@ -17,12 +17,17 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
     """Classify economic impact without treating a positive gross PnL as proof."""
     simulation = _value(finding, "simulation", {}) or {}
     candidate_impact = _value(candidate, "economic_impact", {}) or {}
-    pnl = _value(simulation, "pnl_usd", None)
+    economic_details = _value(simulation, "economic", {}) or {}
+    if not isinstance(economic_details, dict):
+        economic_details = {}
+    # Executor-observed economics are authoritative.  Legacy top-level fields
+    # remain readable for reporting, but cannot complete the economic gate.
+    pnl = economic_details.get("pnl_usd")
     if pnl is None:
-        pnl = _value(finding, "pnl_usd", _value(candidate_impact, "pnl_usd", None))
-    fees = _value(simulation, "fees_costs_usd", None)
+        pnl = _value(simulation, "pnl_usd", None)
+    fees = economic_details.get("fees_costs_usd")
     if fees is None:
-        fees = _value(finding, "fees_costs_usd", _value(candidate_impact, "fees_costs_usd", None))
+        fees = _value(simulation, "fees_costs_usd", None)
     exposure = _value(simulation, "exposure_usd", None)
     if exposure is None:
         exposure = _value(candidate, "exposure_usd", _value(candidate_impact, "exposure_usd", 0))
@@ -35,9 +40,6 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
         pnl = None
     if fees is not None and not math.isfinite(fees):
         fees = None
-    economic_details = _value(simulation, "economic", {}) or {}
-    if not isinstance(economic_details, dict):
-        economic_details = {}
     cost_values = {}
     for key in ("slippage_usd", "capital_usd"):
         value = economic_details.get(key)
@@ -46,7 +48,9 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
         except (TypeError, ValueError):
             value = None
         cost_values[key] = value if value is not None and math.isfinite(value) else None
-    economic_complete = all(value is not None for value in cost_values.values()) and fees is not None
+    units = economic_details.get("units", "USD")
+    units_valid = isinstance(units, str) and units.upper() == "USD"
+    economic_complete = units_valid and all(value is not None for value in cost_values.values()) and fees is not None
     net = ((pnl - fees - cost_values["slippage_usd"] - cost_values["capital_usd"])
            if pnl is not None and economic_complete else None)
     reproduction = _value(finding, "reproduction", None)
@@ -102,5 +106,6 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
         "evidence_complete": evidence_complete,
         "economic": economic_details,
         "economic_complete": economic_complete,
+        "units_valid": units_valid,
         "independent_validation": independent,
     }

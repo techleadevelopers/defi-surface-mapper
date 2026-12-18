@@ -15,6 +15,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,8 @@ from .simulation_templates import template_for_architecture
 
 DEFAULT_SCRIPT_TIMEOUT_S = 60.0
 DEFAULT_SCRIPT_MEMORY_MB = 512
+MAX_SIMULATION_RESULT_BYTES = 1024 * 1024
+MAX_SIMULATION_EVIDENCE_ITEMS = 256
 _SECRET_ENV_NAMES = {
     "SOLSCAN_API_KEY", "HELIUS_API_KEY", "GITHUB_TOKEN", "DUNE_API_KEY",
     "BITQUERY_API_KEY", "DATABASE_URL",
@@ -40,8 +43,15 @@ def _strict_bool(value: Any) -> bool:
 
 def _fork_rpc_url(cfg: dict, env: dict) -> str:
     """Return a local fork RPC endpoint; never fall back to mainnet RPC."""
-    return str(env.get("FORK_RPC_URL") or cfg.get("phase2", {}).get("fork", {}).get(
+    candidate = str(env.get("FORK_RPC_URL") or cfg.get("phase2", {}).get("fork", {}).get(
         "rpc_url") or "http://127.0.0.1:8899")
+    try:
+        hostname = (urlparse(candidate).hostname or "").lower()
+    except ValueError:
+        hostname = ""
+    if hostname not in {"localhost", "127.0.0.1", "::1"}:
+        return "http://127.0.0.1:8899"
+    return candidate
 
 
 def _rpc_call(rpc_url: str, method: str, params: list[Any], timeout: float = 2.0) -> Any:
@@ -77,9 +87,13 @@ def _read_fork_state(rpc_url: str, accounts: list[str], slot_reference: int | No
                             [account, {"commitment": "processed"}])
         token_balance = _rpc_call(rpc_url, "getTokenAccountBalance",
                                   [account, {"commitment": "processed"}])
-        if not isinstance(info, dict) and not isinstance(balance, dict):
-            continue
+        # A partial snapshot is not evidence.  In particular, an absent account
+        # or an RPC error must not be interpreted as a zero balance/state.
+        if not isinstance(info, dict) or not isinstance(balance, dict):
+            return {}
         value = info.get("value") if isinstance(info, dict) else None
+        if not isinstance(value, dict):
+            return {}
         item: dict[str, Any] = {"slot": slot}
         if isinstance(balance, dict) and isinstance(balance.get("value"), int):
             item["lamports"] = balance["value"]
@@ -103,9 +117,30 @@ def _read_fork_state(rpc_url: str, accounts: list[str], slot_reference: int | No
         if "account_type" not in item:
             item["account_type"] = "account"
         states[account] = item
-    if not states:
+    if len(states) != len(accounts):
         return {}
     return {"slot": slot, "slot_reference": slot_reference, "accounts": states}
+
+
+def _executor_economic_assessment(economic: dict[str, Any]) -> dict[str, Any]:
+    """Recalculate USD economics from executor-observed values only."""
+    result = dict(economic) if isinstance(economic, dict) else {}
+    required = ("pnl_usd", "fees_costs_usd", "slippage_usd", "capital_usd")
+    units = result.get("units", "USD")
+    valid_units = isinstance(units, str) and units.upper() == "USD"
+    complete = valid_units and all(
+        isinstance(result.get(key), (int, float)) and not isinstance(result.get(key), bool)
+        and math.isfinite(float(result[key])) for key in required
+    )
+    result["units_valid"] = valid_units
+    result["costs_complete"] = complete
+    result["net_usd"] = (
+        float(result["pnl_usd"]) - float(result["fees_costs_usd"])
+        - float(result["slippage_usd"]) - float(result["capital_usd"])
+        if complete else None
+    )
+    result["provenance"] = {"source": "executor_fork_rpc", "calculated": "pnl_usd-fees_costs_usd-slippage_usd-capital_usd"}
+    return result
 
 
 def _observed_diff(before: dict[str, Any], after: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -123,8 +158,16 @@ def _observed_diff(before: dict[str, Any], after: dict[str, Any]) -> tuple[dict[
                    if old.get(key) != new.get(key)}
         if changed:
             diff[account] = changed
-            evidence.append({"account": account, "slot": after.get("slot"), "diff": changed})
-    observed = {"slot": after.get("slot"), "slot_reference": after.get("slot_reference"),
+            evidence.append({
+                "account": account,
+                "slot": after.get("slot"),
+                "before": old,
+                "after": new,
+                "diff": changed,
+                "criterion": "executor_state_diff",
+            })
+    slot_reference = after.get("slot_reference", before.get("slot_reference"))
+    observed = {"slot": after.get("slot"), "slot_reference": slot_reference,
                 "before": before_accounts, "after": after_accounts, "diff": diff,
                 "provenance": {"source": "executor_fork_rpc",
                                 "snapshots": ["before", "after"],
@@ -143,15 +186,28 @@ def _observed_diff(before: dict[str, Any], after: dict[str, Any]) -> tuple[dict[
 
 
 def _independent_validation(declared: dict[str, Any], observed: dict[str, Any],
-                            economic: dict[str, Any]) -> dict[str, Any]:
+                            economic: dict[str, Any], evidence: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Validate declarations against executor observations, never against the script itself."""
     result: dict[str, Any] = {"passed": False, "status": "missing", "fields": {},
                               "provenance": {"source": "executor_fork_rpc",
                                              "observed_fields": sorted(observed),
                                              "observed_slots": [observed.get("slot_reference"),
-                                                                observed.get("slot")]}}
+                                                                observed.get("slot")],
+                                             "evidence_count": len(evidence or []),
+                                             "evidence_source": "executor_fork_rpc"}}
     if not observed:
         return result
+    evidence_valid = bool(evidence) and all(
+        isinstance(item, dict)
+        and isinstance(item.get("account"), str)
+        and isinstance(item.get("slot"), int)
+        and isinstance(item.get("before"), dict)
+        and isinstance(item.get("after"), dict)
+        and isinstance(item.get("diff"), dict)
+        and isinstance(item.get("criterion"), str)
+        for item in evidence
+    )
+    result["provenance"]["evidence_status"] = "valid" if evidence_valid else "missing_or_invalid"
     fields = result["fields"]
     for field, observed_key in (("caps_bypassed", "cap_exceeded"),
                                 ("invariant_violated", "invariant_violated")):
@@ -175,11 +231,11 @@ def _independent_validation(declared: dict[str, Any], observed: dict[str, Any],
                 else "invalid", "declared": declared["net_usd"], "calculated": calculated}
     required_fields = [value for value in fields.values()
                        if value.get("reason") != "positive_declaration_absent"]
-    result["passed"] = bool(required_fields) and all(value.get("status") == "valid"
-                                                     for value in required_fields)
+    result["passed"] = evidence_valid and bool(required_fields) and all(
+        value.get("status") == "valid" for value in required_fields)
     if result["passed"]:
         result["status"] = "valid"
-    elif required_fields:
+    elif required_fields and evidence_valid:
         result["status"] = "invalid"
     return result
 
@@ -230,7 +286,8 @@ def _script_memory_mb(cfg: dict, env: dict) -> int:
     return value if value > 0 else DEFAULT_SCRIPT_MEMORY_MB
 
 
-def _sanitized_child_env(accounts: list[str], result_path: str, case: dict[str, Any]) -> dict[str, str]:
+def _sanitized_child_env(accounts: list[str], result_path: str, case: dict[str, Any],
+                         fork_rpc_url: str | None = None) -> dict[str, str]:
     child_env = {
         key: value for key, value in os.environ.items()
         if key in _SAFE_ENV_NAMES and key not in _SECRET_ENV_NAMES
@@ -240,6 +297,9 @@ def _sanitized_child_env(accounts: list[str], result_path: str, case: dict[str, 
         "DEFI_RECON_SIMULATION_RESULT_PATH": result_path,
         "DEFI_RECON_PROTOCOL": str(case.get("protocol") or case.get("protocol_id") or ""),
         "DEFI_RECON_ARCHITECTURE": str(case.get("architecture") or ""),
+        "DEFI_RECON_JOB_DIR": str(case.get("simulation_job_dir") or Path(result_path).parent),
+        "DEFI_RECON_FORK_RPC_URL": str(fork_rpc_url or case.get("fork_rpc_url")
+                                       or "http://127.0.0.1:8899"),
     })
     return child_env
 
@@ -319,6 +379,11 @@ def _validate_result_schema(value: Any) -> tuple[bool, str | None]:
         if key in value and not isinstance(value[key], dict):
             return False, "simulation_result_schema_invalid"
     if "evidence" in value and not isinstance(value["evidence"], (list, dict)):
+        return False, "simulation_result_schema_invalid"
+    evidence = value.get("evidence", [])
+    if isinstance(evidence, dict):
+        evidence = [evidence]
+    if len(evidence) > MAX_SIMULATION_EVIDENCE_ITEMS:
         return False, "simulation_result_schema_invalid"
     if "data_source" in value and value["data_source"] not in {
             "synthetic_fixture", "operator_script", "real"}:
@@ -485,6 +550,9 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         slot_reference = None
     rpc_url = _fork_rpc_url(cfg, env)
     observed_before = _read_fork_state(rpc_url, accounts, slot_reference)
+    if observed_before and slot_reference is None:
+        slot_reference = observed_before.get("slot")
+        observed_before["slot_reference"] = slot_reference
 
     if not script or not os.path.exists(script):
         _stop_validator(proc)
@@ -496,7 +564,7 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         run_kwargs: dict[str, Any] = {
             "timeout": timeout_s,
             "check": False,
-            "env": _sanitized_child_env(accounts, result_path, case),
+            "env": _sanitized_child_env(accounts, result_path, case, rpc_url),
             "cwd": str(Path(script).resolve().parent),
         }
         preexec = _resource_preexec(timeout_s, memory_mb)
@@ -519,11 +587,18 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
 
     sim = {}
     try:
-        with open(result_path, "r", encoding="utf-8") as handle:
-            sim = json.load(handle) or {}
+        result_file = Path(result_path)
+        if result_file.stat().st_size > MAX_SIMULATION_RESULT_BYTES:
+            raise ValueError("simulation_result_too_large")
+        raw_result = result_file.read_bytes()
+        if len(raw_result) > MAX_SIMULATION_RESULT_BYTES:
+            raise ValueError("simulation_result_too_large")
+        sim = json.loads(raw_result.decode("utf-8")) or {}
     except (OSError, ValueError):
         _stop_validator(proc)
-        return SimulationResult(fork=fork_name, status="inconclusive", error="simulation_result_missing_or_invalid",
+        error = "simulation_result_too_large" if "result_file" in locals() and result_file.exists() \
+            and result_file.stat().st_size > MAX_SIMULATION_RESULT_BYTES else "simulation_result_missing_or_invalid"
+        return SimulationResult(fork=fork_name, status="inconclusive", error=error,
                                  cloned_accounts=accounts, validator_command=cmd, **metadata)
     valid_schema, schema_error = _validate_result_schema(sim)
     if not valid_schema:
@@ -561,7 +636,10 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
     if contradictions:
         observed["contradictions"] = contradictions
     economic = observed.get("economic") if isinstance(observed.get("economic"), dict) else {}
-    independent_validation = _independent_validation(declared, observed, economic)
+    economic = _executor_economic_assessment(economic)
+    if observed:
+        observed["economic"] = economic
+    independent_validation = _independent_validation(declared, observed, economic, evidence)
     reference_only = bool(sim.get("reference_only", case.get("reference_only", False)))
     # A verified status is an assertion about an observed fork execution.  A
     # script's declared flags, synthetic fixtures, or empty proof channels do
@@ -588,10 +666,10 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         donation_sol=sim.get("donation_sol"),
         rate_delta_pct=sim.get("rate_delta_pct"),
         flash_loan_size_sol=sim.get("flash_loan_size_sol"),
-        pnl_usd=sim.get("pnl_usd"),
-        net_usd=sim.get("net_usd"),
+        pnl_usd=economic.get("pnl_usd"),
+        net_usd=economic.get("net_usd"),
         pool_impact_pct=sim.get("pool_impact_pct"),
-        fees_costs_usd=sim.get("fees_costs_usd"),
+        fees_costs_usd=economic.get("fees_costs_usd"),
         reproduction=reproduction,
         invariant_violated=invariant_violated,
         artificial_conditions=sim.get("artificial_conditions"),
