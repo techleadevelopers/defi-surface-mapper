@@ -1,4 +1,6 @@
 import json
+import os
+import runpy
 from types import SimpleNamespace
 
 import pytest
@@ -98,3 +100,70 @@ def test_recon_preserves_override_provenance(tmp_path, monkeypatch):
     record = load_jsonl(str(tmp_path / "recon.jsonl"))[0]
     assert record["evidence_basis"]["inferred"] == ["manual_override"]
     assert record["evidence_origins"]["inferred"] == ["manual_override"]
+
+
+def test_override_architecture_and_program_ids_reach_recon_and_reference_script(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    monkeypatch.chdir(tmp_path)
+    overrides = tmp_path / "manual_overrides.jsonl"
+    cli.cmd_override(add_args(overrides, protocol="pumpfun", program_id=[KEY],
+                               architecture="launchpad"), {}, {})
+    stored = load_jsonl(str(overrides))[0]
+    assert stored["program_ids"] == [KEY]
+
+    candidates = tmp_path / "candidates.jsonl"
+    candidates.write_text(json.dumps({"id": "pumpfun-case", "protocol": "pumpfun",
+                                      "source": "incident", "resolution": "unresolved"}) + "\n",
+                         encoding="utf-8")
+    monkeypatch.setattr(cli, "attach_source_intel", lambda record, *args: record)
+    cli.cmd_recon(SimpleNamespace(input=str(candidates), manual_overrides=str(overrides),
+                                  max_candidate=0, out=str(tmp_path / "recon.jsonl"), json=True), {}, {})
+    record = load_jsonl(str(tmp_path / "recon.jsonl"))[0]
+    assert record["architecture"] == "launchpad"
+    assert record["program_ids"] == [KEY]
+    assert KEY in record["fork_accounts"]
+
+    result_path = tmp_path / "simulation_result.json"
+
+    class Process:
+        returncode = 0
+        def wait(self, timeout):
+            return None
+        def terminate(self):
+            return None
+
+    def execute(command, **kwargs):
+        original = os.environ.copy()
+        os.environ.clear()
+        os.environ.update(kwargs["env"])
+        try:
+            try:
+                runpy.run_path(command[1], run_name="__main__")
+            except SystemExit as exc:
+                assert exc.code in (None, 0)
+        finally:
+            os.environ.clear()
+            os.environ.update(original)
+        return type("Result", (), {"returncode": 0})()
+
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(fork_sim.subprocess, "run", execute)
+    result = fork_sim.run_simulation({**record, "simulation_result_path": str(result_path)}, {},
+                                     {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
+    assert result.status == "verified"
+    assert result.simulation_script and result.simulation_script.endswith("pumpfun_launchpad.py")
+    assert result.simulation_script_sha256
+    assert result.simulation_script_version == "1.0.0"
+
+
+def test_fork_without_architecture_fails_closed_before_execution(monkeypatch):
+    from defi_recon.phase2.fork_sim import run_simulation
+
+    result = run_simulation({"protocol": "pumpfun", "fork_accounts": [KEY]}, {},
+                            {"SOLANA_TEST_VALIDATOR_BIN": "missing-validator"}, False)
+    assert result.status == "inconclusive"
+    assert result.error == "operator_sequence_required"
+    assert result.simulation_script is None
+    assert result.validator_command == []

@@ -107,6 +107,7 @@ class ReconRecord:
     discovery_source: str = "manual"
     mints: list[MintInfo] = field(default_factory=list)
     programs: list[ProgramInfo] = field(default_factory=list)
+    program_ids: list[str] = field(default_factory=list)
     pools: list[PoolInfo] = field(default_factory=list)
     architecture: str = "unknown"
     risk_surface: RiskSurface = field(default_factory=RiskSurface)
@@ -201,6 +202,8 @@ class Hypothesis:
 class FindingRecord:
     protocol_id: str
     hypothesis: str
+    architecture: str = "unknown"
+    program_ids: list[str] = field(default_factory=list)
     evidence: list[dict[str, Any]] = field(default_factory=list)
     simulation: SimulationResult = field(default_factory=SimulationResult)
     limits_bypassed: Optional[bool] = None

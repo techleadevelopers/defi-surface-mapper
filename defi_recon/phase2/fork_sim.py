@@ -182,8 +182,9 @@ def reference_script_for_case(case: dict[str, Any]) -> str | None:
     Only normalized labels are used and the lookup is confined to the repository's
     ``scripts`` directory. An explicitly supplied operator script still has priority.
     """
-    protocol = _script_component(case.get("protocol") or case.get("protocol_id"))
-    architecture = _script_component(case.get("architecture"))
+    source = case.get("finding") if isinstance(case.get("finding"), dict) else {}
+    protocol = _script_component(case.get("protocol") or case.get("protocol_id") or source.get("protocol"))
+    architecture = _script_component(case.get("architecture") or source.get("architecture"))
     if not protocol or not architecture:
         return None
     repo_scripts = Path(__file__).resolve().parents[2] / "scripts"
@@ -199,7 +200,21 @@ def simulation_script_for_case(case: dict[str, Any]) -> str | None:
     reference = reference_script_for_case(case)
     if reference:
         return reference
-    return template_for_architecture(str(case.get("architecture") or ""))
+    architecture = case.get("architecture")
+    if not architecture and isinstance(case.get("finding"), dict):
+        architecture = case["finding"].get("architecture")
+    return template_for_architecture(str(architecture or ""))
+
+
+def _case_program_ids(case: dict[str, Any]) -> list[str]:
+    values = [item for item in (case.get("program_ids") or [])
+              if isinstance(item, str) and item]
+    for item in case.get("programs", []) or []:
+        if isinstance(item, dict):
+            value = item.get("program_id") or item.get("id")
+            if isinstance(value, str) and value:
+                values.append(value)
+    return list(dict.fromkeys(values))
 
 
 def _stop_validator(proc: Any) -> None:
@@ -223,7 +238,9 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
     if dry_run:
         return SimulationResult(fork="dry_run", status="dry_run")
 
-    accounts = case.get("fork_accounts") or []
+    accounts = list(dict.fromkeys(
+        [item for item in (case.get("fork_accounts") or []) if isinstance(item, str) and item] +
+        _case_program_ids(case)))
     script = simulation_script_for_case(case)
     script_sha256, script_version = _script_metadata(script)
     raw_result_path = case.get("simulation_result_path") or "simulation_result.json"
@@ -248,13 +265,21 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
     if path_error:
         return SimulationResult(fork=fork_name, status="inconclusive", error=path_error,
                                 cloned_accounts=accounts, validator_command=cmd, **metadata)
+    if not accounts and not script:
+        return SimulationResult(fork=fork_name, status="inconclusive",
+                                 error="fork_accounts_missing",
+                                 cloned_accounts=[], validator_command=cmd, **metadata)
+    if not script:
+        return SimulationResult(fork=fork_name, status="inconclusive",
+                                error="operator_sequence_required", cloned_accounts=accounts,
+                                validator_command=[], **metadata)
     if not validator_available(cfg, env):
         return SimulationResult(fork="unavailable", status="unavailable",
                                 cloned_accounts=accounts, validator_command=cmd, **metadata)
     if not accounts:
         return SimulationResult(fork=fork_name, status="inconclusive",
-                                 error="fork_accounts_missing",
-                                 cloned_accounts=[], validator_command=cmd, **metadata)
+                                error="fork_accounts_missing", cloned_accounts=[],
+                                validator_command=cmd, **metadata)
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if getattr(proc, "returncode", None) not in (None, 0):

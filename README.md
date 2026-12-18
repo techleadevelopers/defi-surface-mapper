@@ -65,6 +65,10 @@ python -m defi_recon.cli override remove <id>
 O registro é idempotente por ID, program ID ou mint. O override padrão usa
 `resolution_source: manual_override`, evidência `inferred` e origem
 `manual_override`; não cria fonte independente nem confirmação técnica.
+O arquivo também persiste `program_ids: [<base58>]` e `architecture` quando
+informados. O recon propaga esses campos ao `ReconRecord`/`FindingRecord` e
+inclui os program IDs nas contas do fork sem promover a proveniência manual a
+`direct`.
 
 Com `--json`, `discover`, `recon` e `verify` produzem JSON consumível sem
 mensagens humanas no stdout. O contrato inclui `id`, `protocol`, `program_ids`,

@@ -242,6 +242,11 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
     return FindingRecord(
         protocol_id=record.get("id", "unknown"),
         hypothesis=str(primary.get("text", "n/a")),
+        architecture=record.get("architecture", "unknown"),
+        program_ids=list(dict.fromkeys(
+            [item.get("program_id") or item.get("id") for item in record.get("programs", [])
+             if isinstance(item, dict) and (item.get("program_id") or item.get("id"))] +
+            [item for item in (record.get("program_ids") or []) if isinstance(item, str) and item])),
         evidence=evidence,
         simulation=sim,
         limits_bypassed=(caps_block is False),
