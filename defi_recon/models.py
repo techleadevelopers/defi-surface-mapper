@@ -91,6 +91,13 @@ class RiskSurface:
     bridge_state_consistent: Optional[bool] = None
     launch_state_consistent: Optional[bool] = None
     pool_reserves: Any = None
+    pool_account: Optional[str] = None
+    oracle_account: Optional[str] = None
+    oracle_accounts: list[str] = field(default_factory=list)
+    vault_account: Optional[str] = None
+    vault_accounts: list[str] = field(default_factory=list)
+    attestation_account: Optional[str] = None
+    attestation_accounts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -125,6 +132,7 @@ class ReconRecord:
     low_confidence: bool = False
     discovery_diagnostics: list[dict[str, Any]] = field(default_factory=list)
     fork_accounts: list[str] = field(default_factory=list)
+    fork_accounts_reason: Optional[str] = None
     simulation_script: Optional[str] = None
     dependency_graph: dict[str, Any] = field(default_factory=dict)
     risk_correlation: list[dict[str, Any]] = field(default_factory=list)
@@ -218,6 +226,8 @@ class FindingRecord:
     verification_gates: dict[str, Any] = field(default_factory=dict)
     evidence_basis: Optional[str] = None
     evidence_origins: list[str] = field(default_factory=list)
+    fork_accounts: list[str] = field(default_factory=list)
+    fork_accounts_reason: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

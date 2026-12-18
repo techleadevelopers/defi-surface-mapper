@@ -109,6 +109,23 @@ def test_missing_fork_accounts_is_inconclusive_and_preserves_context(monkeypatch
     assert result.validator_command[:4] == ["validator", "--reset", "--url", "mainnet-beta"]
 
 
+def test_recon_account_derivation_uses_only_explicit_protocol_entities():
+    from defi_recon.cli import _fork_accounts_reason, _known_fork_accounts
+
+    candidate = {"fork_accounts": [], "risk_surface": {
+        "oracle_account": "ORACLE", "vault_accounts": ["VAULT"]
+    }}
+    entity = {
+        "programs": [{"program_id": "PROGRAM"}],
+        "mints": [{"mint": "MINT"}],
+        "pools": [{"account": "POOL", "vaults": ["POOL_VAULT"]}],
+    }
+    accounts = _known_fork_accounts(candidate, entity)
+    assert accounts == ["PROGRAM", "MINT", "POOL", "POOL_VAULT", "ORACLE", "VAULT"]
+    assert _fork_accounts_reason({"programs": [], "pools": [], "mints": []}, []) == \
+        "program_pool_mint_data_missing"
+
+
 def test_string_false_does_not_enable_surfpool(monkeypatch):
     from defi_recon.phase2 import fork_sim
     seen = []

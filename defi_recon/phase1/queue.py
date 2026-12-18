@@ -105,6 +105,7 @@ def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
             low_confidence=bool(rec.get("low_confidence", False)),
             discovery_diagnostics=rec.get("discovery_diagnostics", []),
             fork_accounts=rec.get("fork_accounts", []),
+            fork_accounts_reason=rec.get("fork_accounts_reason"),
             simulation_script=rec.get("simulation_script"),
             precision_score=rec.get("precision_score", 0),
             precision_breakdown=rec.get("precision_breakdown", {}),
