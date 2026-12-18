@@ -1045,6 +1045,26 @@ def test_temporal_diff_without_change_is_empty_and_timeout_is_unavailable(monkey
     assert state_freshness(unavailable)["status"] == "unavailable"
 
 
+def test_stale_temporal_and_unknown_provider_payload_remain_unverified():
+    from defi_recon.phase2.verification import check_freshness
+
+    stale = check_freshness("not-a-timestamp", max_age_seconds=1)
+    assert stale["status"] == "unverified"
+    assert stale["reason"] == "missing_or_invalid_timestamp"
+
+    checks = verify_finding(
+        {"id": "unknown-provider", "independent_evidence": [{
+            "source": "unknown_provider", "payload": {"unrecognized": True}
+        }]},
+        [{"source": "unknown_provider", "date": "not-a-date",
+          "payload": {"unrecognized": True}}],
+    )
+    assert any(item.get("check") == "freshness" and item.get("status") == "unverified"
+               for item in checks)
+    assert not any(item.get("direct_evidence") is True and item.get("status") == "confirmed"
+                   for item in checks)
+
+
 def test_scheduler_prioritizes_strong_exposed_candidate():
     result = assign_priority({"resolution": "resolved", "architecture": "amm",
         "evidence_quality": 0.9, "exposure": 0.9, "verifiability": 0.8})

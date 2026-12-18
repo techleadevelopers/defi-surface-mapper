@@ -224,7 +224,10 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         )
         transition_state(
             verified_state, "economic_impact_confirmed",
-            {"invariant_verified": True, "economic_impact_confirmed": True},
+            {"invariant_verified": True, "economic_impact_confirmed": True,
+             "reproduction": economic["reproduction"],
+             "net_usd": economic["net_usd"],
+             "artificial_conditions": economic["artificial_conditions"]},
         )
     exploitable = economic["state"] == "economic_impact_confirmed"
     sev = severity_from_pnl(sim.pnl_usd, sim.pool_impact_pct, cfg) if exploitable else "info"

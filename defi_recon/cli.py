@@ -599,7 +599,7 @@ def cmd_recon(args, cfg, env):
         if runtime_rpc and runtime_program and not (
                 pool_resolution and pool_resolution.get("status") == "resolved"):
             cascade = resolve_rpc_program_cascade(runtime_program, source_env,
-                                                  mints[0] if mints else None, config=cfg)
+                                                  mints[0] if mints else None, cfg)
             if cascade.get("resolution_source") not in (None, "none"):
                 c = {**c, **{key: value for key, value in cascade.items()
                              if key in {"resolution_source", "repo_url", "commit_hash", "search_evidence"}}}

@@ -117,7 +117,10 @@ O elo explícito entre fases é `cmd_verify --from-recon`: carrega os JSONL indi
 
 ## 4. Cascade de fontes
 
-A ordem padrão está em [`config.yaml:3`](config.yaml#L3) e pode ser substituída por `ENRICHMENT_FALLBACK_ORDER` ([`source_intel.py:248`](defi_recon/phase1/source_intel.py#L248)):
+A ordem efetiva usa `ENRICHMENT_FALLBACK_ORDER` quando definido; caso
+contrário usa `phase1.enrichment.fallback_order` em `config.yaml`, e por fim o
+default embutido. Nomes desconhecidos falham fechado com
+`invalid_fallback_order`, sem executar fontes ([`source_intel.py`](defi_recon/phase1/source_intel.py)):
 
 ```text
 github_repo_search -> github_code_search -> solscan_verification -> otter_pda
@@ -125,6 +128,12 @@ github_repo_search -> github_code_search -> solscan_verification -> otter_pda
 ```
 
 `resolve_rpc_program_cascade` usa o caminho runtime sem GitHub aberto e tenta fontes independentes mesmo quando GitHub está rate-limited. O enrichment batch de identidade executa GitHub/cache e depois complementos ([`source_intel.py:254`](defi_recon/phase1/source_intel.py#L254), [`source_intel.py:1091`](defi_recon/phase1/source_intel.py#L1091)). Em `config.yaml`, `continue_on_rate_limit` é `true`.
+
+Os caminhos não são um único loop: o runtime segue a ordem validada, mas só
+executa fontes independentes (Solscan/Otter/IDL/Metaplex); GitHub, mapa de
+protocolos e override não abrem requests nesse caminho. `attach_source_intel`
+é o caminho batch de recon: chama o runtime por programa e mescla identidade,
+source/deployment evidence e enriquecimento GitHub/protocolo/override.
 
 | Fonte | Entrada/efeito | Status observáveis | Proveniência |
 |---|---|---|---|
@@ -212,12 +221,17 @@ Os itens abaixo são observações do código atual; não são afirmações de s
 
 1. A política de evidência agora é compartilhada por `precision.py`, `source_intel.py` e `scorer.py` via `defi_recon/evidence.py`: status de sucesso sem payload útil não é utilizável. O ponto restante de atenção é manter fixtures e integrações aderentes ao contrato ([`evidence.py:1`](defi_recon/evidence.py#L1)).
 2. `FindingRecord.evidence_basis` continua escalar, enquanto `ReconRecord.evidence_basis` é mapa direct/inferred por contrato. `finalize_finding` converte determinísticamente: direct útil → `direct`; somente inferido → `inferred`; nenhum → `None` ([`models.py:97`](defi_recon/models.py#L97), [`models.py:190`](defi_recon/models.py#L190), [`scorer.py:159`](defi_recon/phase2/scorer.py#L159)).
-3. O `config.yaml` contém `phase1.enrichment.fallback_order`, mas a seleção efetiva depende da cópia do YAML para o ambiente interno e/ou `ENRICHMENT_FALLBACK_ORDER`; essa ponte está em `cmd_recon`, não em um schema único ([`cli.py:536`](defi_recon/cli.py#L536), [`source_intel.py:248`](defi_recon/phase1/source_intel.py#L248)).
-4. `.env.example` documenta mais variáveis que `load_env()` carrega explicitamente: por exemplo, `GITHUB_REQUESTS_PER_MINUTE`, `TEMPORAL_*` e `PRECISION_*` aparecem no exemplo, mas os defaults efetivos de precisão/temporal vêm do YAML. Não há parser único que valide todos os nomes do exemplo ([`.env.example:1`](.env.example#L1), [`cli.py:269`](defi_recon/cli.py#L269), [`config.yaml:1`](config.yaml#L1)).
-5. `SOLANA_IDLS_URL` atualmente não tem default hardcoded em `source_intel.py`; vazio gera `not_configured`. Qualquer documentação antiga que apresente o catálogo GitHub como default está desalinhada com o código atual ([`source_intel.py:347`](defi_recon/phase1/source_intel.py#L347), [`source_intel.py:982`](defi_recon/phase1/source_intel.py#L982)).
-6. A documentação pode descrever a ordem global da cascata, mas o caminho RPC executa diretamente as fontes independentes e `PROTOCOL_PROGRAM_IDS`/override aparecem no enrichment de candidato; não são todos um único loop uniforme ([`source_intel.py:254`](defi_recon/phase1/source_intel.py#L254), [`source_intel.py:1225`](defi_recon/phase1/source_intel.py#L1225)).
+3. A cascata agora tem precedência explícita env > YAML > default e validação central; os dois caminhos continuam deliberadamente distintos, conforme descrito na seção 4 ([`source_intel.py`](defi_recon/phase1/source_intel.py)).
+4. `.env.example` é verificado por teste contra `load_env()`; variáveis cujo default estrutural é YAML continuam documentadas como override de ambiente ([`cli.py`](defi_recon/cli.py), `tests/test_config_alignment.py`).
+5. `SOLANA_IDLS_URL` não tem default hardcoded; vazio gera `not_configured` e nenhuma requisição. O operador deve apontar explicitamente para um catálogo compatível ([`source_intel.py`](defi_recon/phase1/source_intel.py)).
+6. A diferença entre `resolve_rpc_program_cascade` e `attach_source_intel` é uma separação de execução documentada, não uma promessa de loop uniforme ([`source_intel.py`](defi_recon/phase1/source_intel.py)).
 7. O executor genérico agora resolve automaticamente o template por arquitetura quando não há `simulation_script`, mas os templates ainda são stubs seguros: sem sequência específica do protocolo eles produzem `inconclusive`. Não há simulação on-chain automática ([`simulation_templates.py:10`](defi_recon/phase2/simulation_templates.py#L10), [`fork_sim.py:29`](defi_recon/phase2/fork_sim.py#L29), [`fork_sim.py:69`](defi_recon/phase2/fork_sim.py#L69)).
-8. A implementação aceita o estado `confirmed` no state machine, embora o fluxo econômico principal use `economic_impact_confirmed`; a relação normativa entre esses dois estados não está documentada em um schema separado ([`state.py:8`](defi_recon/phase2/state.py#L8)).
+8. `confirmed` permanece aceito apenas como estado legado/deprecated para
+   compatibilidade de consumidores antigos. O fluxo principal emite
+   `economic_impact_confirmed`, e ambos exigem invariante, reprodução,
+   `net_usd > 0` e `artificial_conditions=False` em uma transição explícita;
+   o scorer não emite `confirmed` ([`state.py`](defi_recon/phase2/state.py),
+   [`scorer.py`](defi_recon/phase2/scorer.py)).
 9. Placeholders e IDs não-base58 são tratados como `invalid_program_id` e não entram no cascade; portanto um arquivo antigo contendo `PROGRAM_ID_*_AQUI` pode permanecer como candidato não resolvido, mas não deve ser usado como program ID de consulta ([`cli.py:47`](defi_recon/cli.py#L47), [`discovery.py:251`](defi_recon/phase1/discovery.py#L251)).
 10. Não foi encontrado no código um mecanismo de verificação on-chain de exploração real; observações RPC, notícias, auditorias e GitHub são registrados como evidência/contexto e passam por gates distintos.
 11. TODO/FIXME: não foi encontrado um índice de TODO/FIXME que altere o fluxo nos módulos centrais inspecionados. Os artefatos `*_todo.jsonl` são pendências operacionais, não marcadores de implementação incompleta.
@@ -232,12 +246,28 @@ Os itens abaixo são observações do código atual; não são afirmações de s
 
 `tests/test_pipeline.py` cobre descoberta de incidentes/eventos/RPC, enrichment GitHub/IDL/Solscan, fallback/rate, overrides, filas/precision, pools, CLI, hipóteses, simulação, economia, verificação, duplicatas, temporal, scheduler, métricas, storage, provedores e determinismo ([`tests/test_pipeline.py:54`](tests/test_pipeline.py#L54)–[`tests/test_pipeline.py:1460`](tests/test_pipeline.py#L1460)).
 
+`tests/test_config_alignment.py` cobre a inclusão de nomes do `.env.example` em
+`load_env`, precedência env/YAML/default, rejeição fail-closed de fontes
+desconhecidas e uso da ordem configurada no runtime.
+
+`tests/test_postgres_integration.py` cobre paridade JSONL/SQLite/Postgres quando
+`DATABASE_URL` e `psycopg2` estão disponíveis; caso contrário o teste faz skip
+explícito, sem simular uma integração real.
+
+`tests/test_fork_smoke.py` cobre o executor local com resultado mockado
+verificado e o fallback sem validator, preservando o estado candidato e
+`simulation_not_verified`.
+
 ### Lacunas de teste observáveis
 
 - Não foi encontrado teste que execute uma exploração real ou uma transação em mainnet; os testes de fork são locais/mocados e a suíte não é prova on-chain.
 - A cobertura é extensa para os gates e cascata, mas não substitui revisão de integração com endpoints reais Solscan/Otter/IDL, disponibilidade dos binários locais ou layouts reais de todos os pools.
 - `PostgresStorage` tem implementação, mas a suíte indicada verifica principalmente paridade JSONL/SQLite; não foi encontrado teste de integração PostgreSQL real.
-- Não foi encontrado teste que prove equivalência completa entre todos os nomes em `.env.example`, `load_env` e `config.yaml`.
-- Não foi encontrado teste adversarial para cada combinação possível de fonte contraditória, freshness temporal e schema de payload de cada provedor; os campos desconhecidos devem continuar sendo tratados como não verificados.
+- A integração Postgres real é condicional ao ambiente: sem `DATABASE_URL` ou
+  `psycopg2`, o teste é explicitamente pulado; isso não é evidência de que um
+  servidor Postgres esteja disponível.
+- A suíte cobre freshness temporal inválida e payload desconhecido de provedor
+  como `unverified`; isso não substitui testes contra todos os schemas reais de
+  provedores externos.
 
 Este documento descreve também a implementação incremental do executor local e seus testes; não descreve verificação on-chain.

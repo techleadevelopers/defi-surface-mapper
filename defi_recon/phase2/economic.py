@@ -58,7 +58,7 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
             validation_flags.get(key) is False
             for key in ("units_valid", "slippage_valid", "costs_valid", "state_match")):
         verification_complete = False
-    invariant_verified = state in {"verified_invariant", "economic_impact_confirmed"}
+    invariant_verified = state in {"verified_invariant", "economic_impact_confirmed", "confirmed"}
     result_state = "verified_invariant" if invariant_verified else "candidate"
     if (invariant_verified and verification_complete is not False and reproduction and
             net is not None and net > 0 and artificial is False):
