@@ -15,6 +15,42 @@ from typing import Any, Callable
 from .kamino import _b58decode
 
 
+def _openrouter_exception(exc: Exception, *, hypotheses: bool = False) -> dict[str, Any]:
+    """Return provider diagnostics without exposing credentials or request data."""
+    result: dict[str, Any] = {"status": "unavailable", "error": "openrouter_request_failed"}
+    if isinstance(exc, urllib.error.HTTPError):
+        result["error"] = "openrouter_http_error"
+        result["http_status"] = int(exc.code)
+        try:
+            raw = exc.read(2048).decode("utf-8", errors="replace")
+            payload = json.loads(raw)
+            provider = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(provider, dict):
+                result["provider_error"] = {key: provider.get(key) for key in ("code", "type", "message")
+                                             if provider.get(key) is not None}
+        except (OSError, ValueError):
+            pass
+    elif isinstance(exc, urllib.error.URLError):
+        result["provider_error"] = str(getattr(exc, "reason", "network_error"))[:240]
+    else:
+        result["provider_error"] = type(exc).__name__
+    if hypotheses:
+        result["hypotheses"] = []
+    return result
+
+
+def _openrouter_response_error(response: Any, *, hypotheses: bool = False) -> dict[str, Any] | None:
+    if not isinstance(response, dict) or not isinstance(response.get("error"), dict):
+        return None
+    provider = response["error"]
+    result: dict[str, Any] = {"status": "unavailable", "error": "openrouter_provider_error",
+                              "provider_error": {key: provider.get(key) for key in ("code", "type", "message")
+                                                 if provider.get(key) is not None}}
+    if hypotheses:
+        result["hypotheses"] = []
+    return result
+
+
 def _concrete_pubkey(value: Any) -> bool:
     if not isinstance(value, str) or value.startswith(("<", "TODO", "PLACEHOLDER")):
         return False
@@ -203,8 +239,11 @@ def generate_executable_p3(*, descriptive: dict[str, Any], idl: dict[str, Any],
         try:
             with urllib.request.urlopen(request, timeout=float(env.get("OPENROUTER_TIMEOUT_S") or 60)) as response:
                 response = json.loads(response.read().decode())
-        except (OSError, ValueError, urllib.error.URLError):
-            return {"status": "unavailable", "error": "openrouter_request_failed"}
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            return _openrouter_exception(exc)
+    provider_error = _openrouter_response_error(response)
+    if provider_error:
+        return provider_error
     try:
         content = response["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
@@ -261,8 +300,11 @@ def generate_executable_p3_batch(*, descriptive: dict[str, Any], idl: dict[str, 
                                               headers=headers, method="POST")
             with urllib.request.urlopen(request, timeout=float(env.get("OPENROUTER_TIMEOUT_S") or 60)) as raw:
                 response = json.loads(raw.read().decode())
-    except (OSError, ValueError, urllib.error.URLError, TypeError):
-        return {"status": "unavailable", "error": "openrouter_request_failed"}
+    except (OSError, ValueError, urllib.error.URLError, TypeError) as exc:
+        return _openrouter_exception(exc)
+    provider_error = _openrouter_response_error(response)
+    if provider_error:
+        return provider_error
     try:
         content = response["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
@@ -322,8 +364,11 @@ def generate_security_hypotheses(*, idl: dict[str, Any],
             with urllib.request.urlopen(request, timeout=float(env.get("OPENROUTER_TIMEOUT_S") or 60)) as raw:
                 response = json.loads(raw.read().decode())
         parsed = _json_object(response["choices"][0]["message"]["content"])
-    except (OSError, ValueError, urllib.error.URLError, TypeError, KeyError, IndexError):
-        return {"status": "unavailable", "error": "openrouter_request_failed", "hypotheses": []}
+    except (OSError, ValueError, urllib.error.URLError, TypeError, KeyError, IndexError) as exc:
+        return _openrouter_exception(exc, hypotheses=True)
+    provider_error = _openrouter_response_error(response, hypotheses=True)
+    if provider_error:
+        return provider_error
     raw_items = parsed.get("hypotheses") if isinstance(parsed, dict) else None
     if not isinstance(raw_items, list) or not raw_items or len(raw_items) > maximum:
         return {"status": "invalid", "error": "hypothesis_schema_invalid", "hypotheses": []}
