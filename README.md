@@ -718,3 +718,42 @@ fork slot, and how fees, slippage, and capital are measured. If that research
 is not available, the required behavior is: `sequência real de <protocolo>
 requer pesquisa; o operador fornece o script` — no simulated instruction or
 economic result may be invented.
+
+### Modo A: script real fornecido pelo operador
+
+No Modo A, o operador escreve `scripts/<protocol>_<architecture>.py` a partir
+da pesquisa do protocolo. O script deve executar as instruções reais no
+validator local usando `DEFI_RECON_FORK_RPC_URL` e escrever o resultado em
+`DEFI_RECON_SIMULATION_RESULT_PATH` com `data_source=operator_script` e
+`reference_only=false`. Os campos `observed_state`, `simulation_evidence` e
+`independent_validation` escritos pelo script são declarações auxiliares; não
+são aceitos como prova independente. O executor coleta snapshots RPC antes e
+depois e só permite promoção quando a observação independente, evidência
+rastreável, validação recalculada e modelo completo de custos são consistentes.
+Campo ausente ou contradição mantém o finding como `candidate`.
+
+### Modo C: auditoria e intelligence de evidência
+
+Quando não existe pesquisa suficiente (Modo B) nem script real (Modo A), o
+resultado permanece `candidate` e o operador pode consultar
+`AUDIT_HARDCODES.md` para a auditoria de placeholders, stubs e dados sintéticos
+do runtime. O P2 também pode ser executado sobre as fontes disponíveis:
+artefatos recebem hash estável, cópias correlacionadas são deduplicadas,
+conflitos são preservados e mudanças temporais de autoridade/bytecode marcam a
+necessidade de reavaliação. Essa inteligência melhora a qualidade e a
+proveniência da evidência, mas não cria observação no fork, validação
+independente ou impacto econômico confirmado.
+
+### Pesquisa de protocolo e Modo B
+
+Use `override research add` para registrar IDL, source, invariante e exploit em
+`research/<protocol>_<architecture>.json`. Caminhos locais existentes e URLs
+são aceitos como referências. Com pesquisa completa, a ferramenta gera
+`scripts/<protocol>_<architecture>.py` com `data_source=operator_script` e
+`reference_only=false`.
+
+O arquivo gerado é um runner fail-closed: não inventa instruções Anchor/IDL.
+`execute_real_sequence()` deve ser preenchida com as instruções reais, contas
+clonadas, observações RPC e custos econômicos antes de qualquer promoção. Se a
+pesquisa for insuficiente, nenhum script é gerado e o registro informa:
+`pesquisa insuficiente para <protocolo>; operador fornece o script (modo A)`.

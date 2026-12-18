@@ -21,6 +21,41 @@ def add_args(path, **kwargs):
     return SimpleNamespace(**values)
 
 
+def research_args(**kwargs):
+    values = dict(override_cmd="research", research_cmd="add", protocol="pumpfun",
+                  architecture="launchpad", idl=None, source=None, invariant=None,
+                  exploit=None, research_out=None, script_out=None, json=True)
+    values.update(kwargs)
+    return SimpleNamespace(**values)
+
+
+def test_research_add_insufficient_is_fail_closed(tmp_path):
+    result = cli.cmd_override(research_args(
+        protocol="kamino", research_out=str(tmp_path / "kamino.json")), {}, {})
+    assert result["status"] == "insufficient"
+    assert "pesquisa insuficiente para kamino" in result["reason"]
+    assert result["generated_script"] is None
+    assert not (tmp_path / "scripts" / "kamino_lending_cdp.py").exists()
+
+
+def test_research_add_complete_generates_operator_runner(tmp_path):
+    idl = tmp_path / "program.json"
+    source = tmp_path / "program.rs"
+    idl.write_text("{}", encoding="utf-8")
+    source.write_text("// researched source", encoding="utf-8")
+    script = tmp_path / "scripts" / "pumpfun_launchpad.py"
+    result = cli.cmd_override(research_args(
+        idl=str(idl), source=str(source), invariant="cap <= limit",
+        exploit="sequence bypasses cap", research_out=str(tmp_path / "research.json"),
+        script_out=str(script)), {}, {})
+    assert result["status"] == "complete"
+    assert result["data_source"] == "operator_script"
+    assert result["reference_only"] is False
+    generated = script.read_text(encoding="utf-8")
+    assert "execute_real_sequence" in generated
+    assert "data_source" in generated
+
+
 def test_override_add_json_contract_and_idempotent_merge(tmp_path, capsys):
     path = tmp_path / "manual_overrides.jsonl"
     first = cli.cmd_override(add_args(path, protocol="Kamino", program_id=[KEY]), {}, {})

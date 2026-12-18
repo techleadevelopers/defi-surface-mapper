@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from ..evidence import evidence_source, is_usable_evidence
+from ..evidence import evidence_intelligence, evidence_source, is_usable_evidence
 
 
 DEFAULT_PRECISION = {
@@ -166,6 +166,7 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
             program_items.extend(program.get("deployment_evidence") or [])
     program_items = [item for item in program_items if _usable_evidence(item)]
     direct_evidence = evidence_items + search_items + [item for item in program_items]
+    evidence_intel = evidence_intelligence(direct_evidence)
     direct_sources = set()
     for item in direct_evidence:
         origin = _canonical_origin(_source_name(item))
@@ -224,7 +225,8 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
                           (0.15 if program_items else 0) +
                           (0.10 if structured_enrichment else 0) +
                           (0.05 if manual_basis else 0) +
-                          (0.2 if onchain_confirmed else 0))
+                          (0.2 if onchain_confirmed else 0) +
+                          (0.05 if evidence_intel["independent_artifact_count"] >= 2 else 0))
 
     evidence_basis = {
         "direct": sorted(direct_sources),
@@ -236,6 +238,7 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
                  "oracle_risk": round(oracle_risk, 3), "state_freshness": round(state_freshness, 3),
                  "accounting_risk": round(accounting_risk, 3), "verifiability": round(verifiability, 3),
                  "evidence_quality": round(evidence_quality, 3),
+                 "evidence_intelligence": evidence_intel,
                  "explicit_hypothesis": 1.0 if explicit_hypothesis else 0.0,
                  "local_simulation": 1.0 if local_simulation else 0.0}
     score = round(100 * (0.18 * exposure + 0.18 * attack_surface + 0.16 * oracle_risk +
@@ -260,5 +263,6 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
     return {"precision_score": max(0, min(100, score)), "precision_breakdown": breakdown,
             "gates": gates, "gates_passed": gates_passed, "confidence": confidence,
             "evidence_basis": evidence_basis,
+            "evidence_intelligence": evidence_intel,
             "evidence_origins": {"direct": sorted(direct_sources),
                                  "inferred": ["manual_override"] if manual_basis else []}}

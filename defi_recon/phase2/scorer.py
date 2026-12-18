@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..evidence import evidence_source, is_usable_evidence
-from ..models import FindingRecord, SimulationResult
+from ..models import FindingRecord, SimulationResult, verification_level_for_simulation
 from ..phase1.source_intel import build_documented_vulnerabilities
 from .economic import assess_economic_impact
 from .state import transition_state
@@ -233,6 +233,7 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
                       "artificial_conditions": getattr(sim, "artificial_conditions", None),
                       "verification_complete": verification_complete}
     economic = assess_economic_impact(economic_input, record)
+    verification_level, verification_level_reason = verification_level_for_simulation(sim)
     evidence_basis, evidence_origins = _record_evidence_provenance(record)
     evidence_gate = next((gate for gate in precision_gates
                           if isinstance(gate, dict) and gate.get("name") == "evidence_quality"), None)
@@ -315,6 +316,9 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
                             "contradictions": bool(contradictions)},
         evidence_basis=evidence_basis,
         evidence_origins=evidence_origins,
+        evidence_intelligence=record.get("evidence_intelligence") or {},
         fork_accounts=list(record.get("fork_accounts") or sim.cloned_accounts or []),
         fork_accounts_reason=record.get("fork_accounts_reason"),
+        verification_level=verification_level,
+        verification_level_reason=verification_level_reason,
     )
