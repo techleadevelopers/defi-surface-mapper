@@ -173,7 +173,10 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
     blocking_reasons = []
     if not invariant_ready:
         blocking_reasons.append("hypothesis_incomplete")
-    if caps_block is not False:
+    # An inconclusive run has not reached a cap assertion at all.  Keep the
+    # reason focused on the missing execution/observations; only a verified
+    # run with unknown/blocked cap proof gets the cap-specific blocker.
+    if caps_block is not False and getattr(sim, "status", "inconclusive") == "verified":
         blocking_reasons.append("caps_not_proven_bypassed")
     if not simulation_verified:
         blocking_reasons.append("simulation_not_verified")
