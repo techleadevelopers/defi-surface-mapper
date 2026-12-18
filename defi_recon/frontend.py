@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from .report import finding_report
+
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = ROOT / "frontend"
@@ -93,6 +95,8 @@ def analyze(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             "protocol": protocol,
             "program_ids": [program_id],
             "architecture": architecture,
+            "repo_url": repo_url,
+            "idl_url": source_url,
         }, ensure_ascii=False) + "\n", encoding="utf-8")
         recon_path = work / "recon.jsonl"
         recon = _run_cli(["recon", "--input", str(input_path),
@@ -107,13 +111,15 @@ def analyze(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
                        "--out", str(verify_path), "--json"]
         verify_args.append("--dry-run" if dry_run else "--no-dry-run")
         verify = _run_cli(verify_args, ROOT)
+        finding_records = _jsonl(verify_path)
         result = {
             "ok": verify["ok"],
             "stage": "verify" if verify["ok"] else "verify_failed",
             "input": {"program_id": program_id, "protocol": protocol,
                       "architecture": architecture, "dry_run": dry_run},
             "recon": _jsonl(recon_path),
-            "findings": _jsonl(verify_path),
+            "findings": finding_records,
+            "report": finding_report(finding_records[0]) if finding_records else None,
             "runtime": {"recon": recon, "verify": verify},
             "fallback_policy": "B -> A -> C",
         }
