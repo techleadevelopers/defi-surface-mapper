@@ -28,6 +28,7 @@ def _canonical_evidence_origin(value: Any) -> str | None:
 def _record_evidence_provenance(record: dict[str, Any]) -> tuple[str | None, list[str]]:
     """Return finding-level provenance; hypotheses are never evidence origins."""
     origins: set[str] = set()
+    inferred_only: set[str] = set()
     basis_payload = record.get("evidence_origins") or {}
     if isinstance(basis_payload, dict):
         direct_values = basis_payload.get("direct") or []
@@ -57,6 +58,10 @@ def _record_evidence_provenance(record: dict[str, Any]) -> tuple[str | None, lis
         if status in _EVIDENCE_FAILURES:
             continue
         origin = _canonical_evidence_origin(item.get("source") or item.get("provider") or item.get("method"))
+        if origin == "github" and item.get("official_candidate") is False:
+            origins.add(origin)
+            inferred_only.add(origin)
+            continue
         if origin and origin != "manual_override":
             origins.add(origin)
         if item.get("official_candidate") is True:
@@ -72,10 +77,14 @@ def _record_evidence_provenance(record: dict[str, Any]) -> tuple[str | None, lis
             if status in _EVIDENCE_FAILURES:
                 continue
             origin = _canonical_evidence_origin(item.get("source") or item.get("provider") or item.get("method"))
+            if origin == "github" and item.get("official_candidate") is False:
+                origins.add(origin)
+                inferred_only.add(origin)
+                continue
             if origin and origin != "manual_override":
                 origins.add(origin)
 
-    direct = origins - {"manual_override"}
+    direct = origins - {"manual_override"} - inferred_only
     inferred_marker = False
     if isinstance(record.get("evidence_basis"), dict):
         inferred_marker = bool(record["evidence_basis"].get("inferred"))

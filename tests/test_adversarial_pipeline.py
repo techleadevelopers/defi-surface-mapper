@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import json
+import base64
 import os
 import sys
 
@@ -319,6 +320,126 @@ def test_github_all_tokens_rate_limited_does_not_block_independent_idl(monkeypat
         "Rate Protocol", {"GITHUB_TOKEN": "T1,T2", "SOLANA_IDLS_URL": "https://idl.test/catalog"})
     assert result["id"] == program_id
     assert result["resolution_source"] == "idl_catalog"
+
+
+def test_direct_cascade_provenance_is_recorded_for_otter_solscan_and_idl(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    program_id = "11111111111111111111111111111111"
+    monkeypatch.setattr(source_intel, "derive_otter_verify_pda", lambda value: "PDA111")
+    monkeypatch.setattr(source_intel, "_rpc", lambda *args: {
+        "result": {"value": {"data": [base64.b64encode(
+            b"https://github.com/official/protocol 0123456789abcdef0123456789abcdef01234567"
+        ).decode(), "base64"]}}
+    })
+    result = source_intel.resolve_rpc_program_cascade(program_id, {"SOLANA_RPC_URL": "https://rpc"})
+    assert result["evidence_basis"]["direct"] == ["otter_verify_pda"]
+    assert result["evidence_origins"]["direct"] == ["otter_verify_pda"]
+
+    monkeypatch.setattr(source_intel, "derive_otter_verify_pda", lambda value: None)
+    monkeypatch.setattr(source_intel, "_onchain_cascade_request", lambda *args: (
+        {"verified": True, "external_url": "https://github.com/official/protocol"}, {"status": "ok"}
+    ))
+    result = source_intel.resolve_rpc_program_cascade(
+        program_id, {"SOLSCAN_VERIFICATION_URL": "https://solscan.test/{program_id}"})
+    assert result["evidence_origins"]["direct"] == ["solscan_verification"]
+
+    monkeypatch.setattr(source_intel, "_onchain_cascade_request", lambda *args: (
+        None, {"status": "unavailable", "reason": "timeout"}))
+    monkeypatch.setattr(source_intel, "_lookup_idl_by_program", lambda *args: {
+        "resolution_source": "idl_catalog", "idl": {"program_id": program_id},
+        "search_evidence": [{"source": "idl_catalog", "status": "ok"}],
+    })
+    result = source_intel.resolve_rpc_program_cascade(
+        program_id, {"SOLANA_IDLS_URL": "https://idl.test/catalog"})
+    assert result["evidence_basis"]["direct"] == ["idl_catalog"]
+
+
+def test_explicit_third_party_github_never_counts_as_direct():
+    result = score_precision({
+        "architecture": "lending_cdp", "resolution": "resolved",
+        "resolution_source": "github", "programs": [{"program_id": "P"}],
+        "risk_surface": {"oracle": "oracle", "reproduction_method": "local fork",
+                          "refutation_criterion": "invariant holds"},
+        "hypothesis_invariant": "collateral_valuation_consistent == True",
+        "search_evidence": [{"source": "github", "status": "ok",
+                             "official_candidate": False, "repo": "third-party/tools"}],
+    }, {})
+    assert result["evidence_basis"]["direct"] == []
+    assert result["precision_breakdown"]["evidence_quality"] < 0.5
+
+
+def test_finding_keeps_third_party_github_inferred():
+    from defi_recon.phase2.scorer import _record_evidence_provenance
+    basis, origins = _record_evidence_provenance({
+        "architecture": "amm", "resolution_source": "github",
+        "search_evidence": [{"source": "github", "status": "ok",
+                             "official_candidate": False}],
+    })
+    assert basis == "inferred"
+    assert origins == ["github"]
+
+
+def test_cascade_duplicate_sources_are_deduplicated_and_hypothesis_is_ignored(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    record = {"architecture": "amm", "risk_surface": {"pool_reserves": ["P"]},
+              "evidence_basis": {"direct": ["idl_catalog"], "inferred": []},
+              "evidence_origins": {"direct": ["idl_catalog", "idl_catalog"], "inferred": []}}
+    source_intel._merge_evidence_provenance(record, [
+        {"source": "idl_catalog", "status": "ok"},
+        {"source": "idl_catalog", "status": "ok"},
+        {"source": "hypothesis", "status": "ok"},
+    ])
+    assert record["evidence_origins"]["direct"] == ["idl_catalog"]
+    assert "hypothesis" not in record["evidence_origins"]["direct"]
+
+
+def test_configured_fallback_order_is_respected_and_all_fail_is_explicit(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    program_id = "11111111111111111111111111111111"
+    calls = []
+    monkeypatch.setattr(source_intel, "derive_otter_verify_pda", lambda value: calls.append("otter") or "PDA")
+    monkeypatch.setattr(source_intel, "_onchain_cascade_request", lambda url, *args: (
+        calls.append("solscan") or ({"verified": True, "external_url": "https://github.com/official/protocol"}, {"status": "ok"})
+    ))
+    result = source_intel.resolve_rpc_program_cascade(program_id, {
+        "SOLSCAN_VERIFICATION_URL": "https://solscan.test/{program_id}",
+        "ENRICHMENT_FALLBACK_ORDER": "solscan_verification,otter_pda,idl_catalog",
+    })
+    assert result["resolution_source"] == "solscan_verification"
+    assert calls == ["solscan"]
+
+    monkeypatch.setattr(source_intel, "_onchain_cascade_request", lambda *args: (None, {
+        "status": "unavailable", "reason": "timeout"}))
+    result = source_intel.resolve_rpc_program_cascade(program_id, {
+        "SOLSCAN_VERIFICATION_URL": "https://solscan.test/{program_id}",
+        "SOLANA_IDLS_URL": "https://idl.test/catalog",
+        "ENRICHMENT_FALLBACK_ORDER": "solscan_verification,idl_catalog",
+    })
+    assert result["resolution_source"] == "none"
+    assert result["resolution_reason"] == "all_fallbacks_failed"
+    assert result["search_evidence"]
+
+
+def test_github_rate_continues_to_direct_program_cascade(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    program_id = "11111111111111111111111111111111"
+    monkeypatch.setattr(source_intel, "_resolve_protocol_identity", lambda *args, **kwargs: {
+        "reason": "github_rate_limited",
+        "search_evidence": [{"source": "github", "status": "github_rate_limited",
+                             "retry_after": 52, "token_index": 0}],
+    })
+    monkeypatch.setattr(source_intel, "_onchain_cascade_request", lambda *args: (
+        {"verified": True, "external_url": "https://github.com/official/protocol"}, {"status": "ok"}
+    ))
+    result = source_intel.enrich_unresolved_candidate(
+        {"protocol": "Rate Protocol", "resolution": "unresolved",
+         "provenance": [{"extraction": "protocol_name_only"}]},
+        {"PROTOCOL_PROGRAM_IDS": f"rate protocol={program_id}",
+         "SOLSCAN_VERIFICATION_URL": "https://solscan.test/{program_id}"},
+        github_only=True)
+    assert result["resolution_source"] == "solscan_verification"
+    assert result["evidence_basis"]["direct"] == ["solscan_verification"]
+    assert any(item.get("status") == "github_rate_limited" for item in result["search_evidence"])
 
 
 def test_local_simulation_requires_coherent_verified_result(tmp_path, monkeypatch):

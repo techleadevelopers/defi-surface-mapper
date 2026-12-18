@@ -1,4 +1,16 @@
 phase1:
+  enrichment:
+    fallback_order:
+      - github_repo_search
+      - github_code_search
+      - solscan_verification
+      - otter_pda
+      - idl_catalog
+      - solscan_idl
+      - metaplex
+      - protocol_program_ids
+      - manual_override
+    continue_on_rate_limit: true
   discovery:
     source: all
     sources:
