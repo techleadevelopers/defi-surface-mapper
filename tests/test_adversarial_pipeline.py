@@ -442,6 +442,34 @@ def test_github_rate_continues_to_direct_program_cascade(monkeypatch):
     assert any(item.get("status") == "github_rate_limited" for item in result["search_evidence"])
 
 
+def test_github_cache_keeps_distinct_normalized_queries_independent(monkeypatch):
+    from defi_recon.phase1 import source_intel
+
+    class Response:
+        status_code = 200
+        headers = {}
+        def raise_for_status(self):
+            return None
+        def json(self):
+            if self.url.endswith("/repositories"):
+                return {"items": [{"full_name": "acme/cache", "score": 1}]}
+            return {"incomplete_results": True, "total_count": 1, "items": []}
+
+    def get(url, **kwargs):
+        response = Response()
+        response.url = url
+        return response
+
+    monkeypatch.setattr(source_intel.requests, "get", get)
+    first = source_intel.resolve_protocol_identity(
+        "cache-incomplete", {"GITHUB_TOKEN": "cache-token", "GITHUB_CODE_SEARCH_MAX": "1"})
+    second = source_intel.resolve_protocol_identity(
+        "cache-rate", {"GITHUB_TOKEN": "cache-token", "GITHUB_CODE_SEARCH_MAX": "1"})
+    assert first["reason"] == "github_search_inconclusive"
+    assert second["reason"] == "github_search_inconclusive"
+    assert first["search_evidence"][0]["query"] != second["search_evidence"][0]["query"]
+
+
 def test_local_simulation_requires_coherent_verified_result(tmp_path, monkeypatch):
     from defi_recon.phase2 import fork_sim
     result_path = tmp_path / "simulation_result.json"
