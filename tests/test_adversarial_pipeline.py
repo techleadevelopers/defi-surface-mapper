@@ -206,14 +206,15 @@ def test_precision_evidence_and_verifiability_are_deterministic():
 
 def test_verify_rescores_stale_precision_after_enrichment():
     from defi_recon import cli
+    program_id = "11111111111111111111111111111111"
     case = {
         "id": "enriched", "architecture": "lending_cdp", "resolution": "resolved",
-        "resolution_source": "solscan", "programs": [{"program_id": "P"}],
+        "resolution_source": "solscan", "programs": [{"program_id": program_id}],
         "mints": [{"mint": "M"}], "fork_accounts": ["P"],
         "risk_surface": {"oracle": "oracle", "reproduction_method": "local fork",
                          "refutation_criterion": "invariant holds"},
         "evidence": [{"source": "rpc", "status": "ok"}],
-        "search_evidence": [{"source": "solscan", "status": "ok", "program_id": "P"}],
+        "search_evidence": [{"source": "solscan", "status": "ok", "program_id": program_id}],
         "gates_passed": False,
         "precision_gates": [{"name": "evidence_quality", "passed": False}],
     }
@@ -227,8 +228,8 @@ def test_verify_finding_inherits_enrichment_provenance_without_hypothesis_source
     case = {
         "id": "enriched-provenance", "architecture": "amm", "resolution": "resolved",
         "resolution_source": "github", "search_evidence": [
-            {"source": "github", "status": "ok"},
-            {"source": "github", "status": "ok"},
+            {"source": "github", "status": "ok", "repo_url": "https://github.com/official/protocol"},
+            {"source": "github", "status": "ok", "repo_url": "https://github.com/official/protocol"},
             {"source": "hypothesis", "status": "ok"},
         ], "risk_surface": {"liquidity_accounting_consistent": False,
                              "reproduction_method": "local fork",
@@ -377,7 +378,7 @@ def test_finding_keeps_third_party_github_inferred():
     basis, origins = _record_evidence_provenance({
         "architecture": "amm", "resolution_source": "github",
         "search_evidence": [{"source": "github", "status": "ok",
-                             "official_candidate": False}],
+                             "official_candidate": False, "repo": "third-party/tools"}],
     })
     assert basis == "inferred"
     assert origins == ["github"]
@@ -613,6 +614,98 @@ def test_success_status_with_useful_payload_becomes_direct():
     record = {}
     source_intel._merge_evidence_provenance(record, evidence)
     assert record["evidence_basis"]["direct"] == ["idl_catalog"]
+
+
+def test_placeholder_program_id_is_rejected_before_cascade_and_not_leaked(monkeypatch):
+    from defi_recon.phase1 import source_intel
+
+    called = []
+    monkeypatch.setattr(source_intel, "resolve_rpc_program_cascade",
+                        lambda *args, **kwargs: called.append(args) or {})
+    result = source_intel.enrich_unresolved_candidate({
+        "protocol": "Allbridge", "resolution": "unresolved",
+        "provenance": {"program_id": "PROGRAM_ID_ALLBRIDGE_AQUI"},
+    }, {"SOLANA_RPC_URL": "https://rpc"})
+    assert result["resolution"] == "unresolved"
+    assert result["resolution_reason"] == "invalid_program_id"
+    assert called == []
+    assert all("PROGRAM_ID_ALLBRIDGE_AQUI" not in json.dumps(item)
+               for item in result["search_evidence"])
+
+
+def test_verify_invalid_program_id_skips_search_and_marks_unresolved():
+    from defi_recon import cli
+
+    case = {
+        "id": "PROGRAM_ID_ALLBRIDGE_AQUI", "kind": "program",
+        "resolution": "resolved", "programs": [{"program_id": "PROGRAM_ID_ALLBRIDGE_AQUI"}],
+        "search_evidence": [{"source": "solscan_verification", "program_id": "PROGRAM_ID_ALLBRIDGE_AQUI",
+                              "status": "http_404"}],
+    }
+    rec, finding = cli._verify_case(case, {}, {}, dry_run=True)
+    assert rec["resolution"] == "unresolved"
+    assert rec["resolution_reason"] == "invalid_program_id"
+    assert rec["search_evidence"] == [{"source": "program_id_validation",
+                                        "status": "invalid_program_id"}]
+    assert "PROGRAM_ID_ALLBRIDGE_AQUI" not in json.dumps(finding.to_dict())
+
+
+def test_discovery_rejects_placeholder_without_rpc_request(monkeypatch):
+    from defi_recon.phase1 import discovery
+
+    monkeypatch.setattr(discovery, "_rpc_call",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(
+                            AssertionError("invalid program id reached RPC")))
+    result = discovery.discover_from_rpc_program("https://rpc", "PROGRAM_ID_ALLBRIDGE_AQUI")
+    assert result[0]["resolution_reason"] == "invalid_program_id"
+    assert result[0]["search_evidence"] == [{"source": "program_id_validation",
+                                               "status": "invalid_program_id"}]
+
+
+def test_finding_provenance_matches_failed_recon_evidence_gate():
+    from defi_recon import cli
+
+    case = {
+        "id": "failed-evidence", "architecture": "lending_cdp", "resolution": "resolved",
+        "resolution_source": "solscan_verification", "programs": [{
+            "program_id": "11111111111111111111111111111111"}],
+        "risk_surface": {"oracle": "oracle", "reproduction_method": "local fork",
+                         "refutation_criterion": "invariant holds"},
+        "hypothesis_invariant": "collateral_valuation_consistent == True",
+        "search_evidence": [
+            {"source": "solscan_verification", "status": "http_404", "program_id": "P"},
+            {"source": "solscan_idl", "status": "http_401", "program_id": "P"},
+            {"source": "idl_catalog", "status": "not_configured"},
+            {"source": "otter_verify_pda", "status": "empty"},
+        ],
+        "evidence_origins": {"direct": [], "inferred": ["manual_override"]},
+    }
+    rec, finding = cli._verify_case(case, {}, {}, dry_run=True)
+    assert rec["evidence_basis"]["direct"] == []
+    assert finding.evidence_basis != "direct"
+    assert finding.evidence_origins == []
+    assert "precision_gate:evidence_quality" in finding.verification_gates["blocking_reasons"]
+
+
+def test_finding_provenance_matches_successful_recon_evidence_gate():
+    from defi_recon import cli
+
+    program_id = "11111111111111111111111111111111"
+    case = {
+        "id": "successful-evidence", "architecture": "lending_cdp", "resolution": "resolved",
+        "resolution_source": "idl_catalog", "programs": [{"program_id": program_id}],
+        "risk_surface": {"oracle": "oracle", "reproduction_method": "local fork",
+                         "refutation_criterion": "invariant holds"},
+        "hypothesis_invariant": "collateral_valuation_consistent == True",
+        "search_evidence": [{"source": "idl_catalog", "status": "ok",
+                              "program_id": program_id, "idl": {"instructions": []}}],
+        "evidence_origins": {"direct": ["idl_catalog"], "inferred": []},
+    }
+    rec, finding = cli._verify_case(case, {}, {}, dry_run=True)
+    assert rec["evidence_basis"]["direct"] == ["idl_catalog"]
+    assert finding.evidence_basis == "direct"
+    assert finding.evidence_origins == ["idl_catalog"]
+    assert "precision_gate:evidence_quality" not in finding.verification_gates["blocking_reasons"]
 
 
 def test_github_rate_continues_to_direct_program_cascade(monkeypatch):

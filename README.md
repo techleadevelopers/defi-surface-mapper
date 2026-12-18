@@ -342,6 +342,13 @@ field recognized by the resolver) and include a name/protocol matching the
 candidate. A configured URL returning 404, timeout, or another error is
 recorded in `search_evidence` and does not stop later sources.
 
+Program IDs must be real Solana base58 addresses with 32-44 characters
+(`1-9A-HJ-NP-Za-km-z`). Placeholders such as
+`PROGRAM_ID_ALLBRIDGE_AQUI`, EVM `0x...` values, or strings outside this
+format are rejected before any RPC/enrichment. The candidate remains
+`unresolved` with `resolution_reason: invalid_program_id` and is not sent to
+the search cascade.
+
 Solscan authentication is opt-in: set `SOLSCAN_API_KEY`; requests use the
 `token` header by default, configurable with `SOLSCAN_AUTH_HEADER`. These
 headers are sent only to the configured Solscan URLs. The official Solscan V2

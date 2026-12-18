@@ -22,7 +22,7 @@ except ImportError:
 from .phase1.discovery import run_discovery
 from .phase1.entity_resolver import build_entity, resolve_relationships, resolve_pool_account
 from .phase1.source_intel import (attach_source_intel, enrich_unresolved_candidate,
-                                  resolve_rpc_program_cascade)
+                                  is_valid_solana_address, resolve_rpc_program_cascade)
 from .phase1.architecture import classify_architecture
 from .phase1.risk_surface import extract_risk_surface
 from .phase1.graph import build_dependency_graph
@@ -51,6 +51,58 @@ def _validate_solana_address(value: str, field: str) -> str:
     if not SOLANA_BASE58_RE.fullmatch(value):
         raise ValueError(f"{field} must be a valid Solana base58 address (32-44 characters)")
     return value
+
+
+def _sanitize_invalid_program_ids(candidate: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Drop untrusted program placeholders before enrichment or verification."""
+    result = dict(candidate)
+    invalid = False
+    programs = []
+    for item in result.get("programs", []) or []:
+        if not isinstance(item, dict):
+            continue
+        program_id = item.get("program_id") or item.get("id")
+        if program_id and not is_valid_solana_address(program_id):
+            invalid = True
+            continue
+        programs.append(item)
+    if "programs" in result:
+        result["programs"] = programs
+    provenance = result.get("provenance")
+    if isinstance(provenance, list):
+        cleaned = []
+        for item in provenance:
+            if not isinstance(item, dict):
+                cleaned.append(item)
+                continue
+            item = dict(item)
+            for key in ("program_id", "owner"):
+                if item.get(key) and not is_valid_solana_address(item[key]):
+                    invalid = True
+                    item.pop(key, None)
+            cleaned.append(item)
+        result["provenance"] = cleaned
+    elif isinstance(provenance, dict):
+        item = dict(provenance)
+        for key in ("program_id", "owner"):
+            if item.get(key) and not is_valid_solana_address(item[key]):
+                invalid = True
+                item.pop(key, None)
+        result["provenance"] = item
+    for item in result.get("search_evidence", []) or []:
+        if isinstance(item, dict):
+            for key in ("program_id", "owner"):
+                if item.get(key) and not is_valid_solana_address(item[key]):
+                    invalid = True
+    if result.get("kind") == "program" and result.get("id") and not is_valid_solana_address(result["id"]):
+        invalid = True
+        result.pop("id", None)
+    if invalid:
+        result["resolution"] = "unresolved"
+        result["resolution_reason"] = "invalid_program_id"
+        result["search_evidence"] = [{"source": "program_id_validation",
+                                       "status": "invalid_program_id"}]
+    return result, invalid
 
 
 def _override_entity_status(record: dict[str, Any]) -> dict[str, Any]:
@@ -500,6 +552,7 @@ def cmd_recon(args, cfg, env):
     cands = _apply_manual_overrides(cands, getattr(args, "manual_overrides", "manual_overrides.jsonl"), quiet=json_mode)
     records = []
     for c in cands:
+        c, invalid_program_id = _sanitize_invalid_program_ids(c)
         is_pool_provider = str(c.get("source", "")).startswith("pool_provider:")
         runtime_rpc = c.get("discovery_source_mode") == "rpc"
         temporal_cfg = cfg.get("phase1", {}).get("temporal", {})
@@ -518,7 +571,8 @@ def cmd_recon(args, cfg, env):
                 if previous_snapshot else []
             c["state_freshness"] = c["temporal_state"]["state_freshness"]
         pool_resolution = None
-        if c.get("resolution") == "unresolved" and not is_pool_provider and not runtime_rpc:
+        if (c.get("resolution") == "unresolved" and not invalid_program_id and
+                not is_pool_provider and not runtime_rpc):
             c = enrich_unresolved_candidate(c, source_env)
         mints = [c["id"]] if c.get("kind") == "mint" else [
             item.get("mint") or item.get("id") for item in c.get("mints", [])
@@ -550,7 +604,7 @@ def cmd_recon(args, cfg, env):
         programs = ([{"id": p.get("id") or p.get("program_id"), "label": p.get("label")}
                      for p in (c.get("programs") or []) if isinstance(p, dict) and
                      (p.get("id") or p.get("program_id"))] or
-                    ([{"id": c["id"], "label": None}] if c.get("kind") == "program"
+                    ([{"id": c.get("id"), "label": None}] if c.get("kind") == "program" and c.get("id")
                     else [{"id": owner, "label": None}] if owner else [])
                     )
         if is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved":
@@ -643,7 +697,13 @@ def _write_github_manual_todo(records: list[Any], path: str = "github_manual.tod
 
 
 def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
-    rec = _normalize_case(case)
+    sanitized_case, invalid_program_id = _sanitize_invalid_program_ids(case)
+    rec = _normalize_case(sanitized_case)
+    if invalid_program_id:
+        rec["resolution"] = "unresolved"
+        rec["resolution_reason"] = "invalid_program_id"
+        rec["search_evidence"] = [{"source": "program_id_validation",
+                                    "status": "invalid_program_id"}]
     # Recon files may have been scored before manual enrichment. Re-score the
     # complete current record so stale failed gates cannot survive an override;
     # the scorer itself remains fail-closed and deterministic.

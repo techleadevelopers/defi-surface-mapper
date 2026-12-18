@@ -138,7 +138,7 @@ def test_recon_accepts_multiple_candidate_files(tmp_path, monkeypatch):
                         (captured.setdefault("records", records), len(records))[1])
     cli.cmd_recon(SimpleNamespace(input=[str(first), str(second)], out="recon.jsonl"),
                   {"phase1": {"risk_queue": {"threshold": 1}, "scoring": {}}}, {})
-    assert [record.id for record in captured["records"]] == ["incident-id", "mint-id"]
+    assert [record.id for record in captured["records"]] == ["unknown", "mint-id"]
 
 
 def test_unresolved_enrichment_resolves_solscan_reference():
@@ -923,8 +923,9 @@ def test_source_statuses_and_deployment_failure():
 def test_discovery_rpc_provenance(monkeypatch):
     from defi_recon.phase1 import discovery
     monkeypatch.setattr(discovery, "_rpc_call", lambda *args: {"result": [{"pubkey": "POOL"}]})
-    result = discover_from_rpc_program("rpc", "P")
-    assert result[0]["provenance"]["owner"] == "P"
+    program_id = "11111111111111111111111111111111"
+    result = discover_from_rpc_program("rpc", program_id)
+    assert result[0]["provenance"]["owner"] == program_id
 
 
 def test_open_recon_launchpad_preserves_source_slot_and_separates_inventory(monkeypatch):

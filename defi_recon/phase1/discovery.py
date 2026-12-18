@@ -10,6 +10,8 @@ import os
 import base64
 from typing import Any
 
+from .source_intel import is_valid_solana_address
+
 try:
     import requests
 except ImportError:  # pragma: no cover
@@ -207,6 +209,11 @@ def discover_from_dune(query_id: str, api_key: str) -> list[dict]:
 
 def discover_from_launchpad(rpc_url: str, program_id: str, limit: int = 100) -> list[dict]:
     """List accounts of a known launchpad program (read-only)."""
+    if not is_valid_solana_address(program_id):
+        return [{"kind": "program", "source": "launchpad", "resolution": "unresolved",
+                 "resolution_reason": "invalid_program_id",
+                 "search_evidence": [{"source": "program_id_validation",
+                                      "status": "invalid_program_id"}]}]
     try:
         res = _rpc_call(rpc_url, "getProgramAccounts", [program_id, {
             "encoding": "base64", "dataSlice": {"offset": 0, "length": 0},
@@ -248,6 +255,11 @@ def discover_from_rpc_program(rpc_url: str, program_id: str, limit: int = 100) -
     not require a preconfigured token list.  Account ownership is retained as
     provenance so callers can decide how strongly to classify a candidate.
     """
+    if not is_valid_solana_address(program_id):
+        return [{"kind": "program", "source": "rpc", "resolution": "unresolved",
+                 "resolution_reason": "invalid_program_id",
+                 "search_evidence": [{"source": "program_id_validation",
+                                      "status": "invalid_program_id"}]}]
     raydium_v4 = program_id == "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8"
     config = {"encoding": "base64", "filters": [{"dataSize": 752}],
               "withContext": True} if raydium_v4 else {
