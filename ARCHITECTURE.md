@@ -198,10 +198,13 @@ Templates estruturados são condicionais: `lending_cdp` usa consistência de val
 - requer `SOLANA_TEST_VALIDATOR_BIN`/bin configurado ou Surfpool habilitado e disponível;
 - inicia validator com `--reset --url mainnet-beta --clone ...`;
 - exige `fork_accounts` e usa `simulation_script` fornecido ou o template seguro resolvido pela arquitetura;
-- executa o script localmente, lê `simulation_result.json` e preserva comando, script, contas e caminho;
+- executa o script em subprocesso com ambiente sanitizado, timeout configurável e limites de recursos best-effort, lê `simulation_result.json` e preserva comando, script, hash/versão, contas e caminho;
+- rejeita path traversal, caminhos fora dos diretórios permitidos e symlinks; valida schema e falha fechado em qualquer erro;
 - só aceita status `verified` se `reproduction` e `invariant_violated` forem booleanos verdadeiros; caso contrário retorna `inconclusive`.
 
 Os templates existentes são selecionados por arquitetura em `simulation_templates.py`, incluindo lending/CDP, AMM, stake/LST, bridge e launchpad ([`simulation_templates.py:10`](defi_recon/phase2/simulation_templates.py#L10)). O código de `fork_sim.py` não implementa sozinho uma exploração ou cria resultado econômico: o script e o JSON de resultado precisam existir. Falha, timeout, validator indisponível, contas ausentes, script ausente ou resultado inválido não confirmam.
+
+O boundary do subprocesso remove credenciais do ambiente herdado, usa `FORK_SCRIPT_TIMEOUT_S` (default 60s), `FORK_SCRIPT_MEMORY_MB` (default 512 MB; best-effort em POSIX), valida o caminho do resultado antes de iniciar o validator e registra `simulation_script_sha256`/`simulation_script_version`. O schema aceita somente status `verified`/`inconclusive`, booleanos estritos para reprodução/invariante e números finitos ou `null` para valores econômicos. Qualquer violação permanece `inconclusive`.
 
 ## 8. Storage
 
@@ -225,7 +228,7 @@ Os itens abaixo são observações do código atual; não são afirmações de s
 4. `.env.example` é verificado por teste contra `load_env()`; variáveis cujo default estrutural é YAML continuam documentadas como override de ambiente ([`cli.py`](defi_recon/cli.py), `tests/test_config_alignment.py`).
 5. `SOLANA_IDLS_URL` não tem default hardcoded; vazio gera `not_configured` e nenhuma requisição. O operador deve apontar explicitamente para um catálogo compatível ([`source_intel.py`](defi_recon/phase1/source_intel.py)).
 6. A diferença entre `resolve_rpc_program_cascade` e `attach_source_intel` é uma separação de execução documentada, não uma promessa de loop uniforme ([`source_intel.py`](defi_recon/phase1/source_intel.py)).
-7. O executor genérico agora resolve automaticamente o template por arquitetura quando não há `simulation_script`, mas os templates ainda são stubs seguros: sem sequência específica do protocolo eles produzem `inconclusive`. Não há simulação on-chain automática ([`simulation_templates.py:10`](defi_recon/phase2/simulation_templates.py#L10), [`fork_sim.py:29`](defi_recon/phase2/fork_sim.py#L29), [`fork_sim.py:69`](defi_recon/phase2/fork_sim.py#L69)).
+7. O executor resolve primeiro um `simulation_script` explícito, depois procura `scripts/<protocol>_<architecture>.py` na raiz do repositório e, por fim, usa o template seguro por arquitetura. O repositório inclui `scripts/pumpfun_launchpad.py` como fixture determinística de referência: ela valida o contrato local com valores sintéticos e não representa exploração real. Os demais protocolos continuam inconclusivos sem sequência fornecida; não há simulação on-chain automática ([`simulation_templates.py:10`](defi_recon/phase2/simulation_templates.py#L10), [`fork_sim.py:29`](defi_recon/phase2/fork_sim.py#L29), [`scripts/pumpfun_launchpad.py`](scripts/pumpfun_launchpad.py)).
 8. `confirmed` permanece aceito apenas como estado legado/deprecated para
    compatibilidade de consumidores antigos. O fluxo principal emite
    `economic_impact_confirmed`, e ambos exigem invariante, reprodução,

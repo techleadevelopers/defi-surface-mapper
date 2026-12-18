@@ -173,6 +173,8 @@ class SimulationResult:
     cloned_accounts: list[str] = field(default_factory=list)
     validator_command: list[str] = field(default_factory=list)
     simulation_script: Optional[str] = None
+    simulation_script_sha256: Optional[str] = None
+    simulation_script_version: Optional[str] = None
     result_path: Optional[str] = None
     economic_validation: dict[str, Any] = field(default_factory=dict)
 
