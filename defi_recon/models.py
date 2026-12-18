@@ -233,6 +233,15 @@ class FindingRecord:
     hypothesis: str
     architecture: str = "unknown"
     program_ids: list[str] = field(default_factory=list)
+    risk_surface: dict[str, Any] = field(default_factory=dict)
+    contract_analysis: dict[str, Any] = field(default_factory=dict)
+    source_snapshot: dict[str, Any] = field(default_factory=dict)
+    idl_metadata: dict[str, Any] = field(default_factory=dict)
+    repo_url: Optional[str] = None
+    source_repo_url: Optional[str] = None
+    idl_url: Optional[str] = None
+    idl_repo_url: Optional[str] = None
+    artifact_source: Optional[str] = None
     evidence: list[dict[str, Any]] = field(default_factory=list)
     simulation: SimulationResult = field(default_factory=SimulationResult)
     data_source: Optional[str] = None

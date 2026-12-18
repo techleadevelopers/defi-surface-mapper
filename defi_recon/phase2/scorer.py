@@ -282,7 +282,23 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         program_ids=list(dict.fromkeys(
             [item.get("program_id") or item.get("id") for item in record.get("programs", [])
              if isinstance(item, dict) and (item.get("program_id") or item.get("id"))] +
-            [item for item in (record.get("program_ids") or []) if isinstance(item, str) and item])),
+             [item for item in (record.get("program_ids") or []) if isinstance(item, str) and item])),
+        risk_surface=dict(record.get("risk_surface") or {}),
+        contract_analysis=dict(record.get("contract_analysis") or {}),
+        source_snapshot=dict(record.get("source_snapshot") or {}),
+        idl_metadata={
+            "loaded": bool(isinstance(record.get("idl"), dict) and record.get("idl")),
+            "instruction_count": len((record.get("idl") or {}).get("instructions", []))
+                if isinstance(record.get("idl"), dict) else 0,
+            "account_count": len((record.get("idl") or {}).get("accounts", []))
+                if isinstance(record.get("idl"), dict) else 0,
+            "source": record.get("artifact_source"),
+        },
+        repo_url=record.get("repo_url"),
+        source_repo_url=record.get("source_repo_url"),
+        idl_url=record.get("idl_url"),
+        idl_repo_url=record.get("idl_repo_url"),
+        artifact_source=record.get("artifact_source"),
         evidence=evidence,
         simulation=sim,
         limits_bypassed=(caps_block is False),

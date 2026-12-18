@@ -762,6 +762,30 @@ def test_finalize_finding_dry_run():
     assert f.severity == "critical"  # real Accretion citation confirms the historical exploit
 
 
+def test_finding_preserves_recon_artifacts_and_risk_surface():
+    rec = {
+        "id": "HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn",
+        "architecture": "stablecoin",
+        "program_ids": ["HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn"],
+        "risk_surface": {"cache_window": "epoch", "price_sources": ["live", "stored"],
+                         "stale_pricing": True},
+        "contract_analysis": {"instruction_count": 76, "status": "available"},
+        "source_snapshot": {"status": "available", "files": []},
+        "idl": {"instructions": [{"name": "mint_stablecoin_lst"}]},
+        "artifact_source": "official_github_idl",
+        "repo_url": "https://github.com/hylo-so/sdk",
+        "source_repo_url": "https://github.com/hylo-so/sdk",
+        "idl_repo_url": "https://crates.io/crates/hylo-idl/2.6.4",
+    }
+    finding = finalize_finding(rec, [], [], SimulationResult(fork="dry_run"), None, {})
+    data = finding.to_dict()
+    assert data["risk_surface"]["cache_window"] == "epoch"
+    assert data["contract_analysis"]["instruction_count"] == 76
+    assert data["idl_metadata"]["loaded"] is True
+    assert data["idl_metadata"]["instruction_count"] == 1
+    assert data["idl_repo_url"].endswith("hylo-idl/2.6.4")
+
+
 def test_simulation_result_json_marks_positive_pnl_exploitable(tmp_path, monkeypatch):
     import defi_recon.phase2.fork_sim as fork_sim
     result_path = tmp_path / "simulation_result.json"
