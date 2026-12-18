@@ -16,7 +16,7 @@ def _has_observable_cap_evidence(simulation: Any) -> bool:
     if not isinstance(independent, dict) or independent.get("passed") is not True:
         return False
     observable_keys = {"cap_before", "cap_after", "cap_value", "amount", "state_diff",
-                       "post_state", "account", "accounts", "transaction"}
+                       "post_state", "account", "accounts", "transaction", "cap_exceeded"}
     return bool(observable_keys & set(observed))
 
 

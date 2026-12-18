@@ -13,6 +13,8 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,152 @@ _SAFE_ENV_NAMES = {
 
 def _strict_bool(value: Any) -> bool:
     return value if isinstance(value, bool) else False
+
+
+def _fork_rpc_url(cfg: dict, env: dict) -> str:
+    """Return a local fork RPC endpoint; never fall back to mainnet RPC."""
+    return str(env.get("FORK_RPC_URL") or cfg.get("phase2", {}).get("fork", {}).get(
+        "rpc_url") or "http://127.0.0.1:8899")
+
+
+def _rpc_call(rpc_url: str, method: str, params: list[Any], timeout: float = 2.0) -> Any:
+    request = urllib.request.Request(
+        rpc_url,
+        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
+                         "params": params}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+    if not isinstance(payload, dict) or payload.get("error") is not None:
+        return None
+    return payload.get("result")
+
+
+def _read_fork_state(rpc_url: str, accounts: list[str], slot_reference: int | None = None) -> dict[str, Any]:
+    """Read only executor-visible account state from the local fork."""
+    if not accounts:
+        return {}
+    slot = _rpc_call(rpc_url, "getSlot", [{"commitment": "processed"}])
+    if not isinstance(slot, int):
+        return {}
+    states: dict[str, Any] = {}
+    for account in accounts:
+        info = _rpc_call(rpc_url, "getAccountInfo",
+                         [account, {"encoding": "base64", "commitment": "processed"}])
+        balance = _rpc_call(rpc_url, "getBalance",
+                            [account, {"commitment": "processed"}])
+        token_balance = _rpc_call(rpc_url, "getTokenAccountBalance",
+                                  [account, {"commitment": "processed"}])
+        if not isinstance(info, dict) and not isinstance(balance, dict):
+            continue
+        value = info.get("value") if isinstance(info, dict) else None
+        item: dict[str, Any] = {"slot": slot}
+        if isinstance(balance, dict) and isinstance(balance.get("value"), int):
+            item["lamports"] = balance["value"]
+        if isinstance(token_balance, dict) and isinstance(token_balance.get("value"), dict):
+            token_value = token_balance["value"]
+            if isinstance(token_value.get("amount"), str):
+                item["token_amount"] = token_value["amount"]
+            if isinstance(token_value.get("decimals"), int):
+                item["token_decimals"] = token_value["decimals"]
+            item["account_type"] = "token_account"
+        if isinstance(value, dict):
+            item["exists"] = value is not None
+            if value is not None:
+                item["account_type"] = "program" if value.get("executable", False) else "account"
+                if isinstance(value.get("owner"), str):
+                    item["owner"] = value["owner"]
+                item["executable"] = bool(value.get("executable", False))
+                data = value.get("data")
+                if isinstance(data, list) and data and isinstance(data[0], str):
+                    item["data_sha256"] = hashlib.sha256(data[0].encode("utf-8")).hexdigest()
+        if "account_type" not in item:
+            item["account_type"] = "account"
+        states[account] = item
+    if not states:
+        return {}
+    return {"slot": slot, "slot_reference": slot_reference, "accounts": states}
+
+
+def _observed_diff(before: dict[str, Any], after: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    if not before or not after:
+        return {}, []
+    before_accounts = before.get("accounts", {})
+    after_accounts = after.get("accounts", {})
+    diff: dict[str, Any] = {}
+    evidence: list[dict[str, Any]] = []
+    for account in sorted(set(before_accounts) | set(after_accounts)):
+        old = before_accounts.get(account, {})
+        new = after_accounts.get(account, {})
+        changed = {key: {"before": old.get(key), "after": new.get(key)}
+                   for key in sorted(set(old) | set(new))
+                   if old.get(key) != new.get(key)}
+        if changed:
+            diff[account] = changed
+            evidence.append({"account": account, "slot": after.get("slot"), "diff": changed})
+    observed = {"slot": after.get("slot"), "slot_reference": after.get("slot_reference"),
+                "before": before_accounts, "after": after_accounts, "diff": diff,
+                "provenance": {"source": "executor_fork_rpc",
+                                "snapshots": ["before", "after"],
+                                "methods": ["getSlot", "getAccountInfo", "getBalance",
+                                            "getTokenAccountBalance"],
+                                "accounts": sorted(set(before_accounts) | set(after_accounts)),
+                                "before_slot": before.get("slot"),
+                                "after_slot": after.get("slot")}}
+    # Protocol-specific observer adapters may add semantic facts (for example
+    # cap_exceeded or invariant_violated).  These are accepted only from the
+    # executor's after-state, never from the simulation result JSON.
+    for key in ("cap_exceeded", "invariant_violated", "economic"):
+        if key in after:
+            observed[key] = after[key]
+    return observed, evidence
+
+
+def _independent_validation(declared: dict[str, Any], observed: dict[str, Any],
+                            economic: dict[str, Any]) -> dict[str, Any]:
+    """Validate declarations against executor observations, never against the script itself."""
+    result: dict[str, Any] = {"passed": False, "status": "missing", "fields": {},
+                              "provenance": {"source": "executor_fork_rpc",
+                                             "observed_fields": sorted(observed),
+                                             "observed_slots": [observed.get("slot_reference"),
+                                                                observed.get("slot")]}}
+    if not observed:
+        return result
+    fields = result["fields"]
+    for field, observed_key in (("caps_bypassed", "cap_exceeded"),
+                                ("invariant_violated", "invariant_violated")):
+        value = declared.get(field)
+        if value is not True:
+            fields[field] = {"status": "missing", "reason": "positive_declaration_absent"}
+            continue
+        actual = observed.get(observed_key)
+        fields[field] = {"status": "valid" if actual is True else "invalid",
+                         "declared": value, "observed": actual}
+    if "net_usd" in declared and declared.get("net_usd") is not None:
+        required = ("pnl_usd", "fees_costs_usd", "slippage_usd", "capital_usd")
+        if not all(isinstance(economic.get(key), (int, float)) and
+                   math.isfinite(float(economic[key])) for key in required):
+            fields["net_usd"] = {"status": "missing", "reason": "complete_costs_absent"}
+        else:
+            calculated = (float(economic["pnl_usd"]) - float(economic["fees_costs_usd"])
+                          - float(economic["slippage_usd"]) - float(economic["capital_usd"]))
+            fields["net_usd"] = {"status": "valid" if math.isclose(
+                calculated, float(declared["net_usd"]), rel_tol=1e-9, abs_tol=1e-9)
+                else "invalid", "declared": declared["net_usd"], "calculated": calculated}
+    required_fields = [value for value in fields.values()
+                       if value.get("reason") != "positive_declaration_absent"]
+    result["passed"] = bool(required_fields) and all(value.get("status") == "valid"
+                                                     for value in required_fields)
+    if result["passed"]:
+        result["status"] = "valid"
+    elif required_fields:
+        result["status"] = "invalid"
+    return result
 
 
 def _script_metadata(script: str | None) -> tuple[str | None, str | None]:
@@ -329,6 +477,15 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         return SimulationResult(fork="error", status="error", error="validator_failed_or_timeout",
                                 cloned_accounts=accounts, validator_command=cmd, **metadata)
 
+    slot_reference = None
+    raw_slot = env.get("FORK_SLOT") or cfg.get("phase2", {}).get("fork", {}).get("slot")
+    try:
+        slot_reference = int(raw_slot) if raw_slot not in (None, "") else None
+    except (TypeError, ValueError):
+        slot_reference = None
+    rpc_url = _fork_rpc_url(cfg, env)
+    observed_before = _read_fork_state(rpc_url, accounts, slot_reference)
+
     if not script or not os.path.exists(script):
         _stop_validator(proc)
         return SimulationResult(fork=fork_name, status="inconclusive", error="simulation_script_missing",
@@ -389,11 +546,13 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         "fees_costs_usd": sim.get("fees_costs_usd"),
         "net_usd": sim.get("net_usd"),
     }
-    observed = sim.get("observed") if isinstance(sim.get("observed"), dict) else {}
-    evidence = (sim.get("evidence") if isinstance(sim.get("evidence"), list)
-                else ([sim.get("evidence")] if isinstance(sim.get("evidence"), dict) else []))
-    independent_validation = (sim.get("independent_validation")
-                              if isinstance(sim.get("independent_validation"), dict) else {})
+    observed_after = _read_fork_state(rpc_url, accounts, slot_reference)
+    observed, evidence = _observed_diff(observed_before, observed_after)
+    # Script-provided observed/evidence channels are declarations, not executor
+    # observations.  Preserve them only as declared metadata for auditability.
+    declared["script_observed"] = sim.get("observed") if isinstance(sim.get("observed"), dict) else {}
+    declared["script_evidence"] = (sim.get("evidence") if isinstance(sim.get("evidence"), list)
+                                    else ([sim.get("evidence")] if isinstance(sim.get("evidence"), dict) else []))
     contradictions = list(observed.get("contradictions") or []) if isinstance(observed, dict) else []
     for key in ("caps_bypassed", "reproduction", "invariant_violated"):
         if key in declared and key in observed and observed.get(key) != declared.get(key):
@@ -401,6 +560,8 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
                                    "observed": observed.get(key)})
     if contradictions:
         observed["contradictions"] = contradictions
+    economic = observed.get("economic") if isinstance(observed.get("economic"), dict) else {}
+    independent_validation = _independent_validation(declared, observed, economic)
     reference_only = bool(sim.get("reference_only", case.get("reference_only", False)))
     # A verified status is an assertion about an observed fork execution.  A
     # script's declared flags, synthetic fixtures, or empty proof channels do
@@ -443,21 +604,13 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         declared=declared,
         observed=observed,
         evidence=evidence,
-        economic=sim.get("economic") if isinstance(sim.get("economic"), dict) else {
-            "pnl_usd": sim.get("pnl_usd"),
-            "fees_costs_usd": sim.get("fees_costs_usd"),
-            "net_usd": sim.get("net_usd"),
-        },
+        economic=economic,
         independent_validation=independent_validation,
         economic_validation=sim.get("economic_validation") or {},
         declared_result=declared,
         observed_state=observed,
         simulation_evidence=evidence,
-        economic_assessment=sim.get("economic") if isinstance(sim.get("economic"), dict) else {
-            "pnl_usd": sim.get("pnl_usd"),
-            "fees_costs_usd": sim.get("fees_costs_usd"),
-            "net_usd": sim.get("net_usd"),
-        },
+        economic_assessment=economic,
     )
     _stop_validator(proc)
     return result

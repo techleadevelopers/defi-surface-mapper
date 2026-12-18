@@ -35,7 +35,20 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
         pnl = None
     if fees is not None and not math.isfinite(fees):
         fees = None
-    net = (pnl - fees) if pnl is not None and fees is not None else None
+    economic_details = _value(simulation, "economic", {}) or {}
+    if not isinstance(economic_details, dict):
+        economic_details = {}
+    cost_values = {}
+    for key in ("slippage_usd", "capital_usd"):
+        value = economic_details.get(key)
+        try:
+            value = float(value) if value is not None else None
+        except (TypeError, ValueError):
+            value = None
+        cost_values[key] = value if value is not None and math.isfinite(value) else None
+    economic_complete = all(value is not None for value in cost_values.values()) and fees is not None
+    net = ((pnl - fees - cost_values["slippage_usd"] - cost_values["capital_usd"])
+           if pnl is not None and economic_complete else None)
     reproduction = _value(finding, "reproduction", None)
     if reproduction is None:
         reproduction = _value(simulation, "reproduction", None)
@@ -56,24 +69,11 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
     )
     data_source = _value(simulation, "data_source", None)
     reference_only = bool(_value(simulation, "reference_only", False))
-    observed = _value(simulation, "observed_state", None)
-    if observed is None:
-        observed = _value(simulation, "observed", {})
-    evidence = _value(simulation, "simulation_evidence", None)
-    if evidence is None:
-        evidence = _value(simulation, "evidence", [])
+    observed = _value(simulation, "observed_state", None) or _value(simulation, "observed", {})
+    evidence = _value(simulation, "simulation_evidence", None) or _value(simulation, "evidence", [])
     evidence_complete = isinstance(observed, dict) and bool(observed) and bool(evidence)
-    economic_details = _value(simulation, "economic", {}) or {}
-    if not isinstance(economic_details, dict):
-        economic_details = {}
-    economic_complete = True
-    if _value(candidate, "architecture", None) in {"lending_cdp", "cdp_stable_lst"}:
-        # Lending economics must account for capital, slippage and costs; gross
-        # PnL alone is not sufficient evidence of economic viability.
-        economic_complete = all(
-            economic_details.get(key) is not None
-            for key in ("capital_usd", "slippage_usd", "fees_costs_usd")
-        )
+    # Every promoted result needs the complete cost model.  Gross PnL minus
+    # fees is insufficient for both lending and other architectures.
     if isinstance(validation_flags, dict) and any(
             validation_flags.get(key) is False
             for key in ("units_valid", "slippage_valid", "costs_valid", "state_match")):
