@@ -6,11 +6,14 @@ scorer and the fail-closed unavailable path.
 """
 
 import json
+import hashlib
+import os
 import runpy
 from types import SimpleNamespace
 
 from defi_recon import cli
 from defi_recon.phase2.fork_sim import run_simulation
+from defi_recon.phase2.hypothesis import generate_hypotheses
 from defi_recon.phase2.scorer import finalize_finding
 
 
@@ -160,6 +163,232 @@ def test_architecture_template_without_protocol_sequence_is_inconclusive(tmp_pat
     assert result.reproduction is False
     assert result.invariant_violated is False
     assert result.cloned_accounts == ["POOL"]
+
+
+def test_protocol_reference_sequence_verifies_and_advances_economic_state(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    result_path = tmp_path / "simulation_result.json"
+
+    class Process:
+        returncode = 0
+
+        def wait(self, timeout):
+            return None
+
+        def terminate(self):
+            return None
+
+    def execute_local_script(command, **kwargs):
+        original = os.environ.copy()
+        os.environ.update(kwargs["env"])
+        try:
+            try:
+                runpy.run_path(command[1], run_name="__main__")
+            except SystemExit as exc:
+                assert exc.code in (None, 0)
+        finally:
+            os.environ.clear()
+            os.environ.update(original)
+        return type("Result", (), {"returncode": 0})()
+
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(fork_sim.subprocess, "run", execute_local_script)
+    case = {
+        "id": "pumpfun-reference",
+        "protocol": "pumpfun",
+        "architecture": "launchpad",
+        "fork_accounts": ["PUMP_PROGRAM", "LAUNCH_POOL"],
+        "risk_surface": {"pool_reserves": ["LAUNCH_POOL"]},
+        "simulation_result_path": str(result_path),
+    }
+    simulation = run_simulation(
+        case, {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator", "FORK_URL": "mainnet-beta"},
+        dry_run=False,
+    )
+    assert simulation.status == "verified", simulation
+    assert simulation.reproduction is True
+    assert simulation.invariant_violated is True
+    assert simulation.net_usd == 10.0
+    assert simulation.cloned_accounts == case["fork_accounts"]
+    assert simulation.simulation_script.endswith("scripts\\pumpfun_launchpad.py") or \
+        simulation.simulation_script.endswith("scripts/pumpfun_launchpad.py")
+    assert json.loads(result_path.read_text(encoding="utf-8"))["accounts_used"] == case["fork_accounts"]
+
+    hypotheses = generate_hypotheses(case)
+    assert hypotheses and hypotheses[0].invariant == "launch_state_consistent == True"
+    finding = finalize_finding(case, hypotheses, [], simulation, False,
+                               {"phase2": {"severity": {}}})
+    assert finding.verification_gates["simulation_verified"] is True
+    assert finding.state == "economic_impact_confirmed"
+    assert finding.economic_impact["net_usd"] == 10.0
+
+
+def test_protocol_without_reference_sequence_falls_back_inconclusive(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    class Process:
+        returncode = 0
+
+        def wait(self, timeout):
+            return None
+
+        def terminate(self):
+            return None
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(
+        fork_sim.subprocess, "run",
+        lambda command, **kwargs: (runpy.run_path(command[1]),
+                                   type("Result", (), {"returncode": 0})())[1],
+    )
+    result = run_simulation(
+        {"protocol": "unknown_protocol", "architecture": "launchpad", "fork_accounts": ["POOL"]},
+        {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, dry_run=False,
+    )
+    assert result.status == "inconclusive"
+    assert result.error == "operator_launch_pool_sequence_required"
+    assert result.reproduction is False
+    assert result.invariant_violated is False
+
+
+def test_script_security_boundary_sanitizes_environment_and_records_hash(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    result_path = tmp_path / "simulation_result.json"
+    script = tmp_path / "secure.py"
+    script.write_text(
+        "import json, os\n"
+        "json.dump({'status': 'inconclusive', 'reproduction': False, "
+        "'invariant_violated': False, 'pnl_usd': None, 'fees_costs_usd': None, "
+        "'artificial_conditions': None, 'secret_seen': bool(os.environ.get('SOLSCAN_API_KEY'))}, "
+        "open(os.environ['DEFI_RECON_SIMULATION_RESULT_PATH'], 'w'))\n"
+        "",
+        encoding="utf-8",
+    )
+
+    class Process:
+        returncode = 0
+        def wait(self, timeout):
+            return None
+        def terminate(self):
+            return None
+
+    def execute(command, **kwargs):
+        original = os.environ.copy()
+        os.environ.clear()
+        os.environ.update(kwargs["env"])
+        try:
+            runpy.run_path(command[1], run_name="__main__")
+        finally:
+            os.environ.clear()
+            os.environ.update(original)
+        return type("Result", (), {"returncode": 0})()
+
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(fork_sim.subprocess, "run", execute)
+    monkeypatch.setenv("SOLSCAN_API_KEY", "must-not-cross-boundary")
+    result = run_simulation(
+        {"fork_accounts": ["POOL"], "simulation_script": str(script),
+         "simulation_result_path": str(result_path)},
+        {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False,
+    )
+    assert result.status == "inconclusive"
+    assert result.simulation_script_sha256 == hashlib.sha256(script.read_bytes()).hexdigest()
+    assert result.simulation_script_version == "unknown"
+    assert json.loads(result_path.read_text())["secret_seen"] is False
+
+
+def test_script_timeout_fails_closed_and_preserves_metadata(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    script = tmp_path / "timeout.py"
+    script.write_text("pass\n", encoding="utf-8")
+
+    class Process:
+        returncode = 0
+        def wait(self, timeout):
+            return None
+        def terminate(self):
+            self.terminated = True
+
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(
+        fork_sim.subprocess, "run",
+        lambda *a, **k: (_ for _ in ()).throw(fork_sim.subprocess.TimeoutExpired("script", 0.01)),
+    )
+    result = run_simulation(
+        {"fork_accounts": ["POOL"], "simulation_script": str(script)},
+        {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator", "FORK_SCRIPT_TIMEOUT_S": "0.01"}, False,
+    )
+    assert result.status == "inconclusive"
+    assert result.error == "simulation_script_timeout"
+    assert result.simulation_script_sha256
+
+
+def test_result_path_traversal_is_rejected_before_script_execution(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    script = tmp_path / "path.py"
+    script.write_text("pass\n", encoding="utf-8")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not start")))
+    result = run_simulation(
+        {"fork_accounts": ["POOL"], "simulation_script": str(script),
+         "simulation_result_path": str(tmp_path / ".." / "outside.json")},
+        {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False,
+    )
+    assert result.status == "inconclusive"
+    assert result.error == "simulation_result_path_traversal"
+    assert result.simulation_script_sha256
+
+
+def test_invalid_result_schema_is_inconclusive(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    result_path = tmp_path / "simulation_result.json"
+    script = tmp_path / "invalid.py"
+    script.write_text(
+        "import json, os\n"
+        "json.dump({'status': 'verified', 'reproduction': 'yes', 'invariant_violated': True, "
+        "'pnl_usd': 'not-a-number', 'fees_costs_usd': 1, 'artificial_conditions': False}, "
+        "open(os.environ['DEFI_RECON_SIMULATION_RESULT_PATH'], 'w'))\n",
+        encoding="utf-8",
+    )
+
+    class Process:
+        returncode = 0
+        def wait(self, timeout):
+            return None
+        def terminate(self):
+            return None
+
+    def execute(command, **kwargs):
+        original = os.environ.copy()
+        os.environ.clear()
+        os.environ.update(kwargs["env"])
+        try:
+            runpy.run_path(command[1], run_name="__main__")
+        finally:
+            os.environ.clear()
+            os.environ.update(original)
+        return type("Result", (), {"returncode": 0})()
+
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(fork_sim.subprocess, "run", execute)
+    result = run_simulation(
+        {"fork_accounts": ["POOL"], "simulation_script": str(script),
+         "simulation_result_path": str(result_path)},
+        {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False,
+    )
+    assert result.status == "inconclusive"
+    assert result.error == "simulation_result_schema_invalid"
+    assert result.simulation_script_sha256
 
 
 def test_verify_from_recon_no_dry_run_forwards_local_execution(tmp_path, monkeypatch):

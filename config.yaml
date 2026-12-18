@@ -64,6 +64,8 @@ phase2:
     required: true
     clone_accounts_from_case: true
     url: mainnet-beta
+    script_timeout_s: 60
+    script_memory_mb: 512
   simulation:
     donation_sol: 25000
     flash_loan_size_sol: 322000

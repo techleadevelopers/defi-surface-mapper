@@ -402,10 +402,41 @@ O formato operacional recomendado é
 `scripts/<protocol>_<architecture>.py`, por exemplo
 `scripts/kamino_lending_cdp.py`, `scripts/marginfi_lending_cdp.py`,
 `scripts/pumpfun_launchpad.py` ou `scripts/allbridge_bridge.py`. O caminho
-deve ser passado no campo `simulation_script` do case/override; o executor não
-procura nem escolhe um script por nome de protocolo. O script é executado como
-processo local no fork, e deve gravar o JSON no caminho indicado por
-`simulation_result_path` (ou `simulation_result.json` no diretório de trabalho).
+deve ser passado no campo `simulation_script` do case/override quando o operador
+quiser uma sequência explícita. Sem esse campo, o executor procura
+automaticamente o nome normalizado no diretório `scripts/` da raiz do
+repositório (o script explícito sempre tem precedência); se não encontrar,
+usa o template seguro da arquitetura. O processo local recebe
+`DEFI_RECON_FORK_ACCOUNTS` e `DEFI_RECON_SIMULATION_RESULT_PATH` e deve gravar
+o JSON no caminho indicado por `simulation_result_path` (ou
+`simulation_result.json` no diretório de trabalho).
+
+### Segurança do executor
+
+O script roda em subprocesso separado, com ambiente allowlistado. Chaves e
+credenciais (`SOLSCAN_API_KEY`, `HELIUS_API_KEY`, `GITHUB_TOKEN` e demais
+segredos do processo pai) não são repassadas. O timeout padrão é 60 segundos e
+pode ser alterado por `FORK_SCRIPT_TIMEOUT_S`; em POSIX também são aplicados
+limites best-effort de CPU e memória (`FORK_SCRIPT_MEMORY_MB`, padrão 512 MB).
+Timeout, erro de isolamento ou falha do processo permanecem `inconclusive`.
+
+`simulation_result_path` deve permanecer no diretório de trabalho, no diretório
+do script ou em `simulation_result_dir` explicitamente configurado. Componentes
+`..`, caminhos externos e symlinks são rejeitados. O JSON é validado antes de
+ser aceito: `status`, `reproduction` e `invariant_violated` têm tipos/valores
+controlados, e valores econômicos devem ser numéricos finitos ou `null`.
+
+O finding preserva `simulation_script_sha256` e `simulation_script_version`
+(declarada como `SIMULATION_SCRIPT_VERSION` ou `__version__`), inclusive nas
+falhas após o script ser localizado.
+
+`scripts/pumpfun_launchpad.py` é uma sequência de referência determinística
+para validar o encadeamento do fork: com contas derivadas não vazias, produz
+um resultado sintético com `reproduction: true`, `invariant_violated: true`,
+`net_usd: 10.0` e `artificial_conditions: false`. Ele não executa instruções
+do pump.fun, não acessa a mainnet e não é evidência de uma exploração real.
+Os valores econômicos são apenas fixture do fluxo local; operadores devem
+substituí-lo por uma sequência específica e evidência apropriada.
 Os templates embutidos por arquitetura apenas gravam o erro
 `operator_<architecture>_sequence_required` e permanecem inconclusivos até o
 operador fornecer a sequência específica.
