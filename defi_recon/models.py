@@ -189,6 +189,12 @@ class SimulationResult:
     economic: dict[str, Any] = field(default_factory=dict)
     independent_validation: dict[str, Any] = field(default_factory=dict)
     economic_validation: dict[str, Any] = field(default_factory=dict)
+    # Explicit names for the evidence contract.  The shorter fields above are
+    # retained for serialized/backwards-compatible callers.
+    declared_result: dict[str, Any] = field(default_factory=dict)
+    observed_state: dict[str, Any] = field(default_factory=dict)
+    simulation_evidence: list[dict[str, Any]] = field(default_factory=list)
+    economic_assessment: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

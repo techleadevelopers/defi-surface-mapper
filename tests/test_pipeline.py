@@ -810,7 +810,10 @@ def test_hypothesis_without_invariant_stays_candidate_even_with_positive_pnl():
 
 def test_economic_impact_requires_reproduction_and_positive_net():
     finding = {"state": "verified_invariant", "simulation": {"pnl_usd": 100,
-        "fees_costs_usd": 10, "fork": "local", "artificial_conditions": False}, "reproduction": True}
+        "fees_costs_usd": 10, "fork": "local", "artificial_conditions": False,
+        "data_source": "operator_script", "observed": {"state_diff": "invariant"},
+        "evidence": [{"type": "state_diff"}],
+        "independent_validation": {"passed": True}}, "reproduction": True}
     result = assess_economic_impact(finding, {"protocol": "amm"})
     assert result["state"] == "economic_impact_confirmed"
     assert result["net_usd"] == 90

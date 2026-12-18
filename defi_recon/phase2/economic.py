@@ -55,6 +55,14 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
         _value(finding, "economic_validation", None) or {}
     )
     data_source = _value(simulation, "data_source", None)
+    reference_only = bool(_value(simulation, "reference_only", False))
+    observed = _value(simulation, "observed_state", None)
+    if observed is None:
+        observed = _value(simulation, "observed", {})
+    evidence = _value(simulation, "simulation_evidence", None)
+    if evidence is None:
+        evidence = _value(simulation, "evidence", [])
+    evidence_complete = isinstance(observed, dict) and bool(observed) and bool(evidence)
     economic_details = _value(simulation, "economic", {}) or {}
     if not isinstance(economic_details, dict):
         economic_details = {}
@@ -73,11 +81,11 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
     invariant_verified = state in {"verified_invariant", "economic_impact_confirmed", "confirmed"}
     result_state = "verified_invariant" if invariant_verified else "candidate"
     independent = _value(simulation, "independent_validation", {}) or {}
-    independent_passed = (not data_source or
-                          (isinstance(independent, dict) and independent.get("passed") is True))
+    independent_passed = (isinstance(independent, dict) and independent.get("passed") is True)
     if (invariant_verified and verification_complete is not False and reproduction and
             net is not None and net > 0 and artificial is False and economic_complete and
-            (not data_source or data_source != "synthetic_fixture") and independent_passed):
+            data_source != "synthetic_fixture" and not reference_only and evidence_complete and
+            independent_passed):
         result_state = "economic_impact_confirmed"
     return {
         "asset": _value(candidate, "asset", _value(candidate, "protocol", "unknown")),
@@ -90,7 +98,8 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
         "verification_complete": verification_complete,
         "state": result_state,
         "data_source": data_source,
-        "reference_only": bool(_value(simulation, "reference_only", False)),
+        "reference_only": reference_only,
+        "evidence_complete": evidence_complete,
         "economic": economic_details,
         "economic_complete": economic_complete,
         "independent_validation": independent,
