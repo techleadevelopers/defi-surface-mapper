@@ -47,6 +47,33 @@ python -m defi_recon.cli verify --case cases/hylo.json --dry-run --out findings.
 python -m defi_recon.cli storage import --from findings.jsonl --to sqlite
 ~~~
 
+### Add Solana Entity
+
+`override add` adiciona um program ID, mint ou pool Solana sem assumir dados não
+fornecidos pelo operador. Endereços são validados como base58 Solana; `0x...`
+é rejeitado. Pools só são gravados quando o parser RPC reconhece o layout e
+confirma owner e dois mints.
+
+~~~powershell
+python -m defi_recon.cli override add --protocol kamino --program-id <program_id> --out manual_overrides.jsonl --json
+python -m defi_recon.cli override add --mint <mint> --out manual_overrides.jsonl --json
+python -m defi_recon.cli override add --pool <pool_account> --out manual_overrides.jsonl --json
+python -m defi_recon.cli override list --json
+python -m defi_recon.cli override remove <id>
+~~~
+
+O registro é idempotente por ID, program ID ou mint. O override padrão usa
+`resolution_source: manual_override`, evidência `inferred` e origem
+`manual_override`; não cria fonte independente nem confirmação técnica.
+
+Com `--json`, `discover`, `recon` e `verify` produzem JSON consumível sem
+mensagens humanas no stdout. O contrato inclui `id`, `protocol`, `program_ids`,
+`mints`, `architecture`, `resolution`, `resolution_source`, `evidence_basis`,
+`evidence_origins`, `precision_score`, `precision_breakdown`, `confidence`,
+`gates_passed`, `blocking_reasons`, `risk_surface`, `state`, `queue` e
+`scheduler_priority`; findings também incluem `economic_impact` e
+`verification_gates`.
+
 discover, recon e verify permanecem compatíveis. dry-run evita fork e escritas.
 A migração de storage é explícita e não altera o JSONL de origem.
 

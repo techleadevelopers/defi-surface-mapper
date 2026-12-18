@@ -31,6 +31,8 @@ _GITHUB_TOKEN_STATES: dict[int, dict[str, float]] = {}
 _GITHUB_TOKEN_CURSOR = 0
 _INDEPENDENT_RESOLUTION_SOURCES = {"solscan_verification", "otter_verify_pda", "idl_catalog",
                                   "solscan_idl", "metaplex", "github"}
+_DIRECT_EVIDENCE_SOURCES = {"solscan_verification", "otter_verify_pda", "idl_catalog",
+                            "solscan_idl", "metaplex", "github_oficial", "github_official", "rpc"}
 
 _KNOWN_PROTOCOL_ALIASES = {
     "kamino": "kamino", "marginfi": "marginfi", "allbridge": "allbridge",
@@ -160,60 +162,144 @@ def _onchain_cascade_request(url: str, params: dict[str, Any] | None = None) -> 
         return None, {"status": "unavailable", "reason": type(exc).__name__}
 
 
+def _provenance_from_evidence(evidence: list[dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
+    """Convert successful independent source observations into provenance.
+
+    Failed lookups and hypotheses are deliberately excluded. GitHub is direct
+    only when the response explicitly identifies an official repository.
+    """
+    direct: set[str] = set()
+    inferred: set[str] = set()
+    for item in evidence:
+        if not isinstance(item, dict):
+            continue
+        source = str(item.get("source") or item.get("method") or "").strip().lower()
+        status = str(item.get("status") or "ok").strip().lower()
+        if status in {"", "none", "empty", "unavailable", "error", "failed", "inconclusive"}:
+            continue
+        if source in {"hypothesis", "reproduction", "refutation", "structured_enrichment"}:
+            continue
+        if source == "github" and item.get("official_candidate") is not True:
+            inferred.add("github")
+            continue
+        if source == "github":
+            source = "github_oficial"
+        if source in _DIRECT_EVIDENCE_SOURCES:
+            direct.add(source)
+    return {"direct": sorted(direct), "inferred": sorted(inferred)}
+
+
+def _merge_evidence_provenance(record: dict[str, Any], evidence: list[dict[str, Any]]) -> None:
+    derived = _provenance_from_evidence(evidence)
+    current_origins = record.get("evidence_origins") or {}
+    current_basis = record.get("evidence_basis") or {}
+    if not isinstance(current_origins, dict):
+        current_origins = {}
+    if not isinstance(current_basis, dict):
+        current_basis = {}
+    direct = set(current_origins.get("direct") or []) | set(derived["direct"])
+    inferred = set(current_origins.get("inferred") or []) | set(derived["inferred"])
+    if record.get("architecture") not in (None, "", "unknown") or record.get("risk_surface"):
+        inferred.add("structured_enrichment")
+    record["evidence_origins"] = {"direct": sorted(direct), "inferred": sorted(inferred)}
+    record["evidence_basis"] = {
+        "direct": sorted(set(current_basis.get("direct") or []) | direct),
+        "inferred": sorted(set(current_basis.get("inferred") or []) | inferred),
+    }
+
+
+_DEFAULT_FALLBACK_ORDER = (
+    "github_repo_search", "github_code_search", "solscan_verification", "otter_pda",
+    "idl_catalog", "solscan_idl", "metaplex", "protocol_program_ids", "manual_override")
+
+
+def _fallback_order(env: dict[str, Any]) -> list[str]:
+    raw = env.get("ENRICHMENT_FALLBACK_ORDER") or env.get("_ENRICHMENT_FALLBACK_ORDER")
+    values = [item.strip().lower() for item in str(raw or "").split(",") if item.strip()]
+    return list(dict.fromkeys(values or _DEFAULT_FALLBACK_ORDER))
+
+
 def resolve_rpc_program_cascade(program_id: str, env: dict[str, str], mint: str | None = None) -> dict[str, Any]:
-    """Resolve runtime source metadata without invoking open GitHub search."""
+    """Resolve independent runtime sources in configured failover order.
+
+    GitHub entries are intentionally skipped here: RPC/runtime discovery never
+    opens GitHub search, but continues with Solscan/Otter/IDL/Metaplex.
+    """
     evidence: list[dict[str, Any]] = []
-    pda = derive_otter_verify_pda(program_id)
     rpc_url = env.get("SOLANA_RPC_URL", "")
-    if pda and rpc_url:
-        try:
-            result = _rpc(rpc_url, "getAccountInfo", [pda, {"encoding": "base64"}])
-            value = (result.get("result") or {}).get("value") or {}
-            data = value.get("data") or []
-            raw = base64.b64decode(data[0]) if isinstance(data, list) and data else b""
-            text = raw.decode("utf-8", errors="ignore")
-            repo_url = _find_url(text)
-            commit = re.search(r"\b[0-9a-f]{40}\b", text, re.I)
-            evidence.append({"source": "otter_verify_pda", "pda": pda,
-                             "status": "ok" if value else "empty",
-                             "commit_hash": commit.group(0) if commit else None})
-            if repo_url:
-                return {"resolution_source": "otter_verify_pda", "repo_url": repo_url,
-                        "commit_hash": commit.group(0) if commit else None,
-                        "search_evidence": evidence}
-        except Exception as exc:
-            evidence.append({"source": "otter_verify_pda", "status": "unavailable",
-                             "reason": type(exc).__name__})
-    verification_url = env.get("SOLSCAN_VERIFICATION_URL", "")
-    if verification_url:
-        payload, status = _onchain_cascade_request(verification_url.format(program_id=program_id))
-        verified = _find_value(payload, ("verified", "isVerified")) if payload else False
-        repo_url = _find_url(payload) if verified is True else None
-        evidence.append({"source": "solscan_verification", "status": status["status"],
-                         "verified": bool(verified), "program_id": program_id})
-        if repo_url:
-            return {"resolution_source": "solscan_verification", "repo_url": repo_url,
-                    "search_evidence": evidence}
-    idl = _lookup_idl_by_program(program_id, env)
-    evidence.extend(idl.pop("search_evidence", []))
-    if idl.get("id") or idl.get("idl"):
-        idl["search_evidence"] = evidence
-        return idl
-    solscan_idl_url = env.get("SOLSCAN_IDL_URL", "")
-    if solscan_idl_url:
-        payload, status = _onchain_cascade_request(solscan_idl_url.format(program_id=program_id))
-        evidence.append({"source": "solscan_idl", "status": status["status"], "program_id": program_id})
-        if payload and (_find_value(payload, ("idl", "instructions", "accounts")) is not None):
-            return {"resolution_source": "solscan_idl", "idl": payload, "search_evidence": evidence}
-    if mint and rpc_url:
-        try:
-            payload = _rpc(rpc_url, "getAsset", [mint])
-            if (payload.get("result") or {}).get("content"):
-                return {"resolution_source": "metaplex", "search_evidence": evidence +
-                        [{"source": "metaplex", "mint": mint, "status": "ok"}]}
-        except Exception as exc:
-            evidence.append({"source": "metaplex", "status": "unavailable", "reason": type(exc).__name__})
-    return {"resolution_source": "none", "search_evidence": evidence}
+    direct_steps = {"solscan_verification", "otter_pda", "idl_catalog", "solscan_idl", "metaplex"}
+    for step in _fallback_order(env):
+        if step not in direct_steps:
+            continue
+        if step == "otter_pda":
+            pda = derive_otter_verify_pda(program_id)
+            if not pda or not rpc_url:
+                continue
+            try:
+                response = _rpc(rpc_url, "getAccountInfo", [pda, {"encoding": "base64"}])
+                value = (response.get("result") or {}).get("value") or {}
+                data = value.get("data") or []
+                raw = base64.b64decode(data[0]) if isinstance(data, list) and data else b""
+                text = raw.decode("utf-8", errors="ignore")
+                repo_url = _find_url(text)
+                commit = re.search(r"\b[0-9a-f]{40}\b", text, re.I)
+                evidence.append({"source": "otter_verify_pda", "pda": pda,
+                                 "status": "ok" if value else "empty",
+                                 "commit_hash": commit.group(0) if commit else None})
+                if repo_url:
+                    result = {"resolution_source": "otter_verify_pda", "repo_url": repo_url,
+                              "commit_hash": commit.group(0) if commit else None,
+                              "search_evidence": evidence}
+                    _merge_evidence_provenance(result, evidence)
+                    return result
+            except Exception as exc:
+                evidence.append({"source": "otter_verify_pda", "status": "unavailable",
+                                 "reason": type(exc).__name__})
+        elif step == "solscan_verification":
+            verification_url = env.get("SOLSCAN_VERIFICATION_URL", "")
+            if not verification_url:
+                continue
+            payload, status = _onchain_cascade_request(verification_url.format(program_id=program_id))
+            verified = _find_value(payload, ("verified", "isVerified")) if payload else False
+            repo_url = _find_url(payload) if verified is True else None
+            evidence.append({"source": "solscan_verification", "status": status["status"],
+                             "verified": bool(verified), "program_id": program_id})
+            if verified is True:
+                result = {"resolution_source": "solscan_verification", "repo_url": repo_url,
+                          "search_evidence": evidence}
+                _merge_evidence_provenance(result, evidence)
+                return result
+        elif step == "idl_catalog":
+            idl = _lookup_idl_by_program(program_id, env)
+            evidence.extend(idl.pop("search_evidence", []))
+            if idl.get("id") or idl.get("idl"):
+                idl["search_evidence"] = evidence
+                _merge_evidence_provenance(idl, evidence)
+                return idl
+        elif step == "solscan_idl":
+            solscan_idl_url = env.get("SOLSCAN_IDL_URL", "")
+            if not solscan_idl_url:
+                continue
+            payload, status = _onchain_cascade_request(solscan_idl_url.format(program_id=program_id))
+            evidence.append({"source": "solscan_idl", "status": status["status"], "program_id": program_id})
+            if payload and (_find_value(payload, ("idl", "instructions", "accounts")) is not None):
+                result = {"resolution_source": "solscan_idl", "idl": payload, "search_evidence": evidence}
+                _merge_evidence_provenance(result, evidence)
+                return result
+        elif step == "metaplex" and mint and rpc_url:
+            try:
+                payload = _rpc(rpc_url, "getAsset", [mint])
+                if (payload.get("result") or {}).get("content"):
+                    evidence.append({"source": "metaplex", "mint": mint, "status": "ok"})
+                    result = {"resolution_source": "metaplex", "search_evidence": evidence}
+                    _merge_evidence_provenance(result, evidence)
+                    return result
+            except Exception as exc:
+                evidence.append({"source": "metaplex", "status": "unavailable", "reason": type(exc).__name__})
+    result = {"resolution_source": "none", "resolution_reason": "all_fallbacks_failed",
+              "search_evidence": evidence}
+    _merge_evidence_provenance(result, evidence)
+    return result
 
 
 def _lookup_idl_by_program(program_id: str, env: dict[str, str]) -> dict[str, Any]:
@@ -872,7 +958,9 @@ def _lookup_idl_catalog(protocol: str, env: dict[str, str]) -> dict[str, Any]:
             continue
         identity = _identity_from_payload(entry)
         if identity:
-            return {"id": identity, "method": "idl_catalog", "resolution_source": "idl_catalog"}
+            return {"id": identity, "method": "idl_catalog", "resolution_source": "idl_catalog",
+                    "search_evidence": [{"source": "idl_catalog", "status": "ok",
+                                          "program_id": identity}]}
     return {"reason": "empty", "search_evidence": [{"source": "idl_catalog", "status": "empty"}]}
 
 
@@ -1020,21 +1108,23 @@ def resolve_protocol_identity(protocol: str, env: dict[str, str], github_only: b
     transient = next((item for item in reversed(evidence)
                       if item.get("status") in {"retry_later", "unavailable"} or
                       item.get("reason") in {"retry_later", "unavailable"}), None)
-    if evidence and any(item.get("incomplete_results") or item.get("total_count", 0) > 0
-                        for item in evidence if "total_count" in item):
-        return {"reason": "github_search_inconclusive", "search_evidence": evidence}
+    github_inconclusive = bool(evidence and any(
+        item.get("incomplete_results") or item.get("total_count", 0) > 0
+        for item in evidence if "total_count" in item))
     # Independent IDL lookup remains available even when GitHub search is
     # rate-limited or this discovery mode was explicitly GitHub-oriented.
     idl = _lookup_idl_catalog(protocol, env)
     if idl.get("id"):
-        return cache_identity({**idl, "search_evidence": evidence + idl.get("search_evidence", [])})
+        result = {**idl, "search_evidence": evidence + idl.get("search_evidence", [])}
+        _merge_evidence_provenance(result, result["search_evidence"])
+        return cache_identity(result)
     if github_only:
         return cache_identity({"reason": "github_rate_limited", "retry_after": rate_limited.get("retry_after"),
                                "search_evidence": evidence} if rate_limited else
                               {"reason": transient.get("status") if transient else "github_search_inconclusive",
                                "retry_after": transient.get("retry_after") if transient else None,
                                "search_evidence": evidence} if transient else
-                               {"reason": "github_search_inconclusive" if token and evidence else "",
+                               {"reason": "github_search_inconclusive" if github_inconclusive or (token and evidence) else "",
                                "search_evidence": evidence})
     rpc_url = env.get("SOLANA_RPC_URL", "")
     if rpc_url:
@@ -1066,7 +1156,7 @@ def resolve_protocol_identity(protocol: str, env: dict[str, str], github_only: b
     if not tokens:
         return cache_identity({"reason": "github_token_missing", "search_evidence": evidence,
                                "resolution_source": "none"})
-    return cache_identity({"reason": "github_search_inconclusive" if token and evidence else "",
+    return cache_identity({"reason": "github_search_inconclusive" if github_inconclusive or (token and evidence) else "",
                            "search_evidence": evidence, "resolution_source": "none"})
 
 
@@ -1129,12 +1219,15 @@ def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] |
             if item not in merged_evidence:
                 merged_evidence.append(item)
         result["search_evidence"] = merged_evidence
+        _merge_evidence_provenance(result, merged_evidence)
         if cascade.get("resolution_source") not in (None, "none"):
             result.update({key: value for key, value in cascade.items()
                            if key in {"resolution_source", "repo_url", "commit_hash", "idl"}
                            and value not in (None, "")})
+        elif cascade.get("resolution_reason"):
+            result["resolution_reason"] = cascade["resolution_reason"]
     if not identity:
-        result["resolution_reason"] = (lookup_reason if lookup_reason in {"github_rate_limited", "github_search_inconclusive", "retry_later", "unavailable"}
+        result["resolution_reason"] = (lookup_reason if lookup_reason in {"github_rate_limited", "github_search_inconclusive", "retry_later", "unavailable", "all_fallbacks_failed"}
                                         else "no_identity_in_provenance" if raw_provenance and provenance_items and
                                         not any(item.get("extraction") == "protocol_name_only"
                                                 for item in provenance_items)
@@ -1171,6 +1264,7 @@ def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dic
             prog["source_evidence"] = existing + [item for item in cascade_evidence if item not in existing]
             record["search_evidence"] = (record.get("search_evidence") or []) + [
                 item for item in cascade_evidence if item not in (record.get("search_evidence") or [])]
+            _merge_evidence_provenance(record, cascade_evidence)
         if (cascade.get("resolution_source") not in (None, "none") and
                 record.get("resolution_source") in (None, "none", "unresolved")):
             record["resolution_source"] = cascade["resolution_source"]

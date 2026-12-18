@@ -41,6 +41,174 @@ from .metrics import calculate_metrics_from_paths
 from .models import ReconRecord, RiskSurface, MintInfo, ProgramInfo, PoolInfo, AuditFinding, PublicIncident
 
 
+SOLANA_BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+
+def _validate_solana_address(value: str, field: str) -> str:
+    value = str(value or "").strip()
+    if value.lower().startswith("0x"):
+        raise ValueError(f"{field} must be a Solana base58 address; EVM 0x... values are not accepted")
+    if not SOLANA_BASE58_RE.fullmatch(value):
+        raise ValueError(f"{field} must be a valid Solana base58 address (32-44 characters)")
+    return value
+
+
+def _override_entity_status(record: dict[str, Any]) -> dict[str, Any]:
+    """Return the stable, frontend-facing entity contract."""
+    status = dict(record)
+    status["program_ids"] = [p.get("program_id") or p.get("id") for p in record.get("programs", [])
+                             if isinstance(p, dict) and (p.get("program_id") or p.get("id"))]
+    status["mints"] = [m.get("mint") or m.get("id") for m in record.get("mints", [])
+                       if isinstance(m, dict) and (m.get("mint") or m.get("id"))]
+    origins = record.get("evidence_origins")
+    if not isinstance(origins, dict):
+        origins = {"direct": [], "inferred": ["manual_override"]}
+    status["evidence_origins"] = {
+        "direct": list(dict.fromkeys(origins.get("direct", []) or [])),
+        "inferred": list(dict.fromkeys(origins.get("inferred", []) or [])),
+    }
+    basis = record.get("evidence_basis")
+    if not isinstance(basis, dict):
+        basis = {"direct": [], "inferred": ["manual_override"]}
+    status["evidence_basis"] = {
+        "direct": list(dict.fromkeys(basis.get("direct", []) or [])),
+        "inferred": list(dict.fromkeys(basis.get("inferred", []) or [])),
+    }
+    defaults = {
+        "protocol": None, "architecture": None, "resolution": None,
+        "resolution_source": None, "precision_score": 0,
+        "precision_breakdown": {}, "confidence": "low", "gates_passed": False,
+        "risk_surface": {}, "queue": "inventory", "scheduler_priority": "P3",
+    }
+    for key, value in defaults.items():
+        status.setdefault(key, value)
+    status.setdefault("blocking_reasons", [])
+    status.setdefault("state", "candidate")
+    return status
+
+
+def _finding_json(finding: Any) -> dict[str, Any]:
+    result = finding.to_dict() if hasattr(finding, "to_dict") else dict(finding)
+    gates = result.get("verification_gates") or {}
+    result["blocking_reasons"] = list(gates.get("blocking_reasons", []) or [])
+    result.setdefault("economic_impact", {})
+    return result
+
+
+def _override_id(payload: dict[str, Any]) -> str:
+    protocol = _clean_protocol(payload.get("protocol")) or "entity"
+    slug = re.sub(r"[^a-z0-9]+", "_", protocol).strip("_") or "entity"
+    identity = {"programs": payload.get("programs", []), "mints": payload.get("mints", []),
+                "pool": payload.get("pools", [])}
+    digest = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:10]
+    return f"{slug}_{digest}"
+
+
+def _merge_override(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(old)
+    for key, value in new.items():
+        if key in {"programs", "mints", "pools"}:
+            names = {"programs": ("program_id", "id"), "mints": ("mint", "id"),
+                     "pools": ("account", "id")}[key]
+            merged[key] = _union_entities(merged.get(key, []), value, names)
+        elif value not in (None, "", [], {}):
+            merged[key] = value
+    merged["evidence_origins"] = {
+        "direct": list(dict.fromkeys((old.get("evidence_origins", {}) or {}).get("direct", []) +
+                                      (new.get("evidence_origins", {}) or {}).get("direct", []))),
+        "inferred": list(dict.fromkeys((old.get("evidence_origins", {}) or {}).get("inferred", []) +
+                                        (new.get("evidence_origins", {}) or {}).get("inferred", []))),
+    }
+    merged["evidence_basis"] = {"direct": [], "inferred": list(merged["evidence_origins"]["inferred"])}
+    if merged["evidence_origins"]["direct"]:
+        merged["evidence_basis"]["direct"] = list(merged["evidence_origins"]["direct"])
+    return merged
+
+
+def cmd_override(args, cfg, env):
+    command = getattr(args, "override_cmd", None)
+    path = getattr(args, "out", None) or "manual_overrides.jsonl"
+    records = load_jsonl(path) if os.path.exists(path) else []
+    if command == "list":
+        result = records
+        if getattr(args, "json", False):
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+        else:
+            for item in result:
+                print(f"{item.get('id')}\t{item.get('protocol', '')}")
+        return result
+    if command == "remove":
+        remaining = [item for item in records if item.get("id") != args.id]
+        if len(remaining) == len(records):
+            raise ValueError(f"override id not found: {args.id}")
+        write_jsonl(path, remaining)
+        result = {"removed": args.id}
+        if getattr(args, "json", False):
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+        return result
+    if command != "add":
+        raise ValueError("override command must be add, list, or remove")
+
+    programs = [{"program_id": _validate_solana_address(item, "program-id")} for item in (args.program_id or [])]
+    mints = [{"mint": _validate_solana_address(item, "mint")} for item in (args.mint or [])]
+    payload: dict[str, Any] = {"protocol": _clean_protocol(args.protocol), "programs": programs,
+                               "mints": mints, "resolution": "resolved",
+                               "resolution_source": "manual_override",
+                               "evidence_basis": {"direct": [], "inferred": ["manual_override"]},
+                               "evidence_origins": {"direct": [], "inferred": ["manual_override"]}}
+    if args.architecture:
+        payload["architecture"] = args.architecture
+    if args.repo:
+        payload["repo_url"] = args.repo
+    if args.risk_surface:
+        try:
+            payload["risk_surface"] = json.loads(args.risk_surface)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"risk-surface must be valid JSON: {exc.msg}") from exc
+        if not isinstance(payload["risk_surface"], dict):
+            raise ValueError("risk-surface must be a JSON object")
+    if args.pool:
+        pool = _validate_solana_address(args.pool, "pool")
+        parsed = resolve_pool_account(env.get("SOLANA_RPC_URL", ""), pool)
+        if parsed.get("status") != "resolved":
+            reason = parsed.get("reason") or parsed.get("status") or "unrecognized layout"
+            raise ValueError(f"unable to resolve pool {pool}: {reason}")
+        owner = parsed.get("owner")
+        parsed_mints = [_validate_solana_address(item, "pool mint") for item in parsed.get("mints", [])]
+        if not owner or len(parsed_mints) < 2:
+            raise ValueError("pool parser returned incomplete owner/mint data")
+        payload["pools"] = [{"account": pool, "type": "amm", "owner_program": owner}]
+        payload["programs"] = _union_entities(payload["programs"], [{"program_id": owner, "label": "amm"}], ("program_id", "id"))
+        payload["mints"] = _union_entities(payload["mints"], [{"mint": item} for item in parsed_mints], ("mint", "id"))
+        payload["architecture"] = "amm"
+        if parsed.get("vaults"):
+            payload["fork_accounts"] = [pool, owner, *parsed["mints"], *parsed["vaults"]]
+    if not payload["programs"] and not payload["mints"] and not payload.get("pools"):
+        raise ValueError("provide at least one --program-id, --mint, or resolvable --pool")
+    payload["id"] = args.id or _override_id(payload)
+    match_index = next((i for i, item in enumerate(records) if item.get("id") == payload["id"] or
+                         set(_entity_values(item, "programs", "program_id")) & set(_entity_values(payload, "programs", "program_id")) or
+                         set(_entity_values(item, "mints", "mint")) & set(_entity_values(payload, "mints", "mint"))), None)
+    if match_index is None:
+        records.append(payload)
+        result = payload
+    else:
+        payload["id"] = records[match_index].get("id") or payload["id"]
+        result = _merge_override(records[match_index], payload)
+        records[match_index] = result
+    write_jsonl(path, records)
+    output = _override_entity_status(result)
+    if getattr(args, "json", False):
+        print(json.dumps(output, ensure_ascii=False, sort_keys=True))
+    else:
+        print(f"[override] {output['id']} -> {path}")
+    return output
+
+
+def _entity_values(record: dict[str, Any], collection: str, key: str) -> list[str]:
+    return [item.get(key) for item in record.get(collection, []) if isinstance(item, dict) and item.get(key)]
+
+
 def load_config(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f) or {}
@@ -57,6 +225,7 @@ def load_env() -> dict:
         "INCIDENT_DISCOVERY_TERMS", "PROTOCOL_PROGRAM_IDS",
         "GITHUB_SEARCH_CACHE_TTL", "GITHUB_CODE_SEARCH_MAX", "SURFPOOL_BIN", "SURFPOOL_ENABLED",
         "SOLANA_IDLS_URL", "SOLSCAN_VERIFICATION_URL", "SOLSCAN_IDL_URL",
+        "ENRICHMENT_FALLBACK_ORDER",
         "INCIDENT_DEFILLAMA_ENABLED", "INCIDENT_REKT_ENABLED", "INCIDENT_GOOGLE_NEWS_ENABLED",
         "INCIDENT_GITHUB_ENABLED", "INCIDENT_HELIUS_ENABLED",
         "DEFI_RECON_STORAGE", "DEFI_RECON_SQLITE_PATH", "DATABASE_URL",
@@ -126,12 +295,13 @@ def _write_summary(records: list[Any], diagnostics: list[dict] | None = None,
     return summary
 
 
-def _limit_candidates(candidates: list[dict], max_candidate: int | None) -> list[dict]:
+def _limit_candidates(candidates: list[dict], max_candidate: int | None, quiet: bool = False) -> list[dict]:
     limit = max_candidate or 0
     if limit < 0:
         raise ValueError("max_candidate must be zero or greater")
     if limit and len(candidates) > limit:
-        print(f"[limit] processando {limit}/{len(candidates)} candidatos")
+        if not quiet:
+            print(f"[limit] processando {limit}/{len(candidates)} candidatos")
         return candidates[:limit]
     return candidates
 
@@ -169,7 +339,7 @@ def _union_entities(current: list[Any], override: list[Any], key_names: tuple[st
     return result
 
 
-def _apply_manual_overrides(candidates: list[dict], path: str | None) -> list[dict]:
+def _apply_manual_overrides(candidates: list[dict], path: str | None, quiet: bool = False) -> list[dict]:
     if not path or not os.path.exists(path):
         return candidates
     overrides = load_jsonl(path)
@@ -233,11 +403,12 @@ def _apply_manual_overrides(candidates: list[dict], path: str | None) -> list[di
         candidate["resolution_source"] = "manual_override"
         candidate["queue"] = "verify"
         candidate.pop("resolution_reason", None)
-        print(f"[manual_override] {candidate.get('id') or candidate.get('protocol')} -> resolved")
+        if not quiet:
+            print(f"[manual_override] {candidate.get('id') or candidate.get('protocol')} -> resolved")
     return candidates
 
 
-def _write_manual_todo(candidates: list[dict], path: str = "manual_overrides.todo.jsonl") -> None:
+def _write_manual_todo(candidates: list[dict], path: str = "manual_overrides.todo.jsonl", quiet: bool = False) -> None:
     pending = []
     for candidate in candidates:
         if candidate.get("resolution") == "unresolved" and (
@@ -249,7 +420,8 @@ def _write_manual_todo(candidates: list[dict], path: str = "manual_overrides.tod
                             "programs": [], "mints": []})
     if pending:
         write_jsonl(path, pending)
-        print(f"[manual_override] {len(pending)} candidatos sem resolução; preencha {path} e salve como manual_overrides.jsonl")
+        if not quiet:
+            print(f"[manual_override] {len(pending)} candidatos sem resolução; preencha {path} e salve como manual_overrides.jsonl")
 
 
 def _normalize_case(case: dict) -> dict:
@@ -299,13 +471,21 @@ def cmd_discover(args, cfg, env):
                        "new-mints": "recon_candidates_new_mints.jsonl"}
     out = args.out or default_outputs[mode]
     n = _persist_records(env, "recon", out, cands)
-    print(f"[discover] {n} candidatos -> {out}")
-    _write_summary(cands, diagnostics)
-    if not cands:
+    if getattr(args, "json", False):
+        print(json.dumps({"candidates": cands, "discovery_diagnostics": diagnostics}, ensure_ascii=False, sort_keys=True, default=str))
+    else:
+        print(f"[discover] {n} candidatos -> {out}")
+        _write_summary(cands, diagnostics)
+    if not cands and not getattr(args, "json", False):
         print(json.dumps({"discovery_diagnostics": diagnostics}, ensure_ascii=False))
 
 
 def cmd_recon(args, cfg, env):
+    json_mode = getattr(args, "json", False)
+    source_env = dict(env)
+    enrichment_cfg = cfg.get("phase1", {}).get("enrichment", {})
+    if enrichment_cfg.get("fallback_order") and not source_env.get("ENRICHMENT_FALLBACK_ORDER"):
+        source_env["_ENRICHMENT_FALLBACK_ORDER"] = ",".join(enrichment_cfg["fallback_order"])
     sources = args.input or ["recon_candidates.jsonl"]
     if isinstance(sources, str):
         sources = [sources]
@@ -315,8 +495,8 @@ def cmd_recon(args, cfg, env):
     cands = []
     for source in input_paths:
         cands.extend(load_jsonl(source))
-    cands = _limit_candidates(cands, getattr(args, "max_candidate", 0))
-    cands = _apply_manual_overrides(cands, getattr(args, "manual_overrides", "manual_overrides.jsonl"))
+    cands = _limit_candidates(cands, getattr(args, "max_candidate", 0), quiet=json_mode)
+    cands = _apply_manual_overrides(cands, getattr(args, "manual_overrides", "manual_overrides.jsonl"), quiet=json_mode)
     records = []
     for c in cands:
         is_pool_provider = str(c.get("source", "")).startswith("pool_provider:")
@@ -338,7 +518,7 @@ def cmd_recon(args, cfg, env):
             c["state_freshness"] = c["temporal_state"]["state_freshness"]
         pool_resolution = None
         if c.get("resolution") == "unresolved" and not is_pool_provider and not runtime_rpc:
-            c = enrich_unresolved_candidate(c, env)
+            c = enrich_unresolved_candidate(c, source_env)
         mints = [c["id"]] if c.get("kind") == "mint" else [
             item.get("mint") or item.get("id") for item in c.get("mints", [])
             if isinstance(item, dict) and (item.get("mint") or item.get("id"))]
@@ -362,11 +542,13 @@ def cmd_recon(args, cfg, env):
         cascade = {}
         if runtime_rpc and runtime_program and not (
                 pool_resolution and pool_resolution.get("status") == "resolved"):
-            cascade = resolve_rpc_program_cascade(runtime_program, env, mints[0] if mints else None)
+            cascade = resolve_rpc_program_cascade(runtime_program, source_env, mints[0] if mints else None)
             if cascade.get("resolution_source") not in (None, "none"):
                 c = {**c, **{key: value for key, value in cascade.items()
                              if key in {"resolution_source", "repo_url", "commit_hash", "search_evidence"}}}
-        programs = (c.get("programs") or
+        programs = ([{"id": p.get("id") or p.get("program_id"), "label": p.get("label")}
+                     for p in (c.get("programs") or []) if isinstance(p, dict) and
+                     (p.get("id") or p.get("program_id"))] or
                     ([{"id": c["id"], "label": None}] if c.get("kind") == "program"
                     else [{"id": owner, "label": None}] if owner else [])
                     )
@@ -407,6 +589,8 @@ def cmd_recon(args, cfg, env):
             "resolution_reason": c.get("resolution_reason"),
             "repo_url": c.get("repo_url") or cascade.get("repo_url"),
             "search_evidence": c.get("search_evidence") or cascade.get("search_evidence", []),
+            "evidence_basis": c.get("evidence_basis", {}),
+            "evidence_origins": c.get("evidence_origins", {}),
             "discovery_source_mode": c.get("discovery_source_mode"),
             "temporal_state": c.get("temporal_state", {}),
             "temporal_anomalies": c.get("temporal_anomalies", []),
@@ -418,7 +602,7 @@ def cmd_recon(args, cfg, env):
             template_for_architecture(c.get("architecture", "unknown")),
         }
         if not runtime_rpc and not (is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved"):
-            rec = attach_source_intel(rec, env, cfg)
+            rec = attach_source_intel(rec, source_env, cfg)
         rec["architecture"] = classify_architecture(rec)
         rec["simulation_script"] = rec.get("simulation_script") or template_for_architecture(rec["architecture"])
         rs = extract_risk_surface(rec)
@@ -431,15 +615,18 @@ def cmd_recon(args, cfg, env):
     final = apply_queue(records, cfg)
     priority_order = {"P1": 0, "P2": 1, "P3": 2}
     final.sort(key=lambda record: priority_order.get(record.scheduler_priority, 3))
-    _write_manual_todo([record.to_dict() for record in final])
-    _write_github_manual_todo(final)
+    _write_manual_todo([record.to_dict() for record in final], quiet=getattr(args, "json", False))
+    _write_github_manual_todo(final, quiet=getattr(args, "json", False))
     out = args.out or "recon.jsonl"
     n = _persist_records(env, "recon", out, final)
-    print(f"[recon] {n} registros -> {out}")
-    _write_summary(final)
+    if getattr(args, "json", False):
+        print(json.dumps({"records": [_override_entity_status(item.to_dict()) for item in final], "total": n}, ensure_ascii=False, sort_keys=True, default=str))
+    else:
+        print(f"[recon] {n} registros -> {out}")
+        _write_summary(final)
 
 
-def _write_github_manual_todo(records: list[Any], path: str = "github_manual.todo.jsonl") -> None:
+def _write_github_manual_todo(records: list[Any], path: str = "github_manual.todo.jsonl", quiet: bool = False) -> None:
     pending = []
     for record in records:
         value = record.to_dict() if hasattr(record, "to_dict") else record
@@ -481,15 +668,17 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
 
 
 def cmd_verify(args, cfg, env):
+    json_mode = getattr(args, "json", False)
     if args.from_recon:
         candidates = load_jsonl(args.from_recon)
-        candidates = _apply_manual_overrides(candidates, getattr(args, "manual_overrides", "manual_overrides.jsonl"))
-        _write_manual_todo(candidates)
+        candidates = _apply_manual_overrides(candidates, getattr(args, "manual_overrides", "manual_overrides.jsonl"), quiet=json_mode)
+        _write_manual_todo(candidates, quiet=json_mode)
         priority_order = {"P1": 0, "P2": 1, "P3": 2}
         selected = [candidate for candidate in candidates if candidate.get("queue") == "verify"]
         selected.sort(key=lambda candidate: priority_order.get(candidate.get("scheduler_priority", "P3"), 3))
-        selected = _limit_candidates(selected, getattr(args, "max_candidate", 0))
+        selected = _limit_candidates(selected, getattr(args, "max_candidate", 0), quiet=json_mode)
         used_targets = set()
+        findings = []
         for candidate_index, candidate in enumerate(selected):
             rec, finding = _verify_case(candidate, cfg, env, dry_run=True)
             target = str(rec.get("id") or "unknown")
@@ -509,9 +698,14 @@ def cmd_verify(args, cfg, env):
                 suffix += 1
             out = str(output_path)
             n = _persist_records(env, "findings", out, [finding])
-            print(f"[verify] {n} finding -> {out}")
-        print(f"[verify] {len(selected)} candidatos da fila verify processados em dry-run")
-        if not selected:
+            findings.append(_finding_json(finding))
+            if not json_mode:
+                print(f"[verify] {n} finding -> {out}")
+        if json_mode:
+            print(json.dumps({"findings": findings, "total": len(findings)}, ensure_ascii=False, sort_keys=True, default=str))
+        else:
+            print(f"[verify] {len(selected)} candidatos da fila verify processados em dry-run")
+        if not selected and not json_mode:
             unresolved = sum(1 for candidate in candidates if candidate.get("resolution") == "unresolved")
             if unresolved:
                 print(f"[verify] next: enrichment required ({unresolved} unresolved)")
@@ -526,8 +720,11 @@ def cmd_verify(args, cfg, env):
 
     out = args.out or f"findings_{rec.get('id','target')}.jsonl"
     n = _persist_records(env, "findings", out, [finding])
-    print(f"[verify] {n} finding -> {out}")
-    print(json.dumps(finding.to_dict(), indent=2, ensure_ascii=False))
+    if json_mode:
+        print(json.dumps(_finding_json(finding), ensure_ascii=False, sort_keys=True, default=str))
+    else:
+        print(f"[verify] {n} finding -> {out}")
+        print(json.dumps(finding.to_dict(), indent=2, ensure_ascii=False))
 
 
 def cmd_storage_import(args, env):
@@ -554,9 +751,24 @@ def main(argv=None):
     ap.add_argument("--config", default="config.yaml")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    d = sub.add_parser("discover"); d.add_argument("--mode", choices=("all", "incident", "new-mints"), default="all"); d.add_argument("--source", choices=("rpc", "github", "all"), default=None); d.add_argument("--out")
-    r = sub.add_parser("recon"); r.add_argument("--input", action="append"); r.add_argument("--max-candidate", type=int, default=0); r.add_argument("--manual-overrides", default="manual_overrides.jsonl"); r.add_argument("--out")
-    v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--from-recon", dest="from_recon"); v.add_argument("--max-candidate", type=int, default=0); v.add_argument("--manual-overrides", default="manual_overrides.jsonl"); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true"); v.add_argument("--surfpool", action="store_true")
+    d = sub.add_parser("discover"); d.add_argument("--mode", choices=("all", "incident", "new-mints"), default="all"); d.add_argument("--source", choices=("rpc", "github", "all"), default=None); d.add_argument("--out"); d.add_argument("--json", action="store_true")
+    r = sub.add_parser("recon"); r.add_argument("--input", action="append"); r.add_argument("--max-candidate", type=int, default=0); r.add_argument("--manual-overrides", default="manual_overrides.jsonl"); r.add_argument("--out"); r.add_argument("--json", action="store_true")
+    v = sub.add_parser("verify"); v.add_argument("--case"); v.add_argument("--from-recon", dest="from_recon"); v.add_argument("--max-candidate", type=int, default=0); v.add_argument("--manual-overrides", default="manual_overrides.jsonl"); v.add_argument("--out"); v.add_argument("--dry-run", action="store_true"); v.add_argument("--surfpool", action="store_true"); v.add_argument("--json", action="store_true")
+    o = sub.add_parser("override")
+    osub = o.add_subparsers(dest="override_cmd", required=True)
+    oa = osub.add_parser("add")
+    oa.add_argument("--protocol")
+    oa.add_argument("--program-id", action="append", default=[])
+    oa.add_argument("--mint", action="append", default=[])
+    oa.add_argument("--pool")
+    oa.add_argument("--architecture", choices=("amm", "lending_cdp", "stake_pool", "bridge", "launchpad"))
+    oa.add_argument("--repo")
+    oa.add_argument("--risk-surface")
+    oa.add_argument("--out", default="manual_overrides.jsonl")
+    oa.add_argument("--id")
+    oa.add_argument("--json", action="store_true")
+    ol = osub.add_parser("list"); ol.add_argument("--out", default="manual_overrides.jsonl"); ol.add_argument("--json", action="store_true")
+    od = osub.add_parser("remove"); od.add_argument("id"); od.add_argument("--out", default="manual_overrides.jsonl"); od.add_argument("--json", action="store_true")
     st = sub.add_parser("storage")
     sts = st.add_subparsers(dest="storage_cmd", required=True)
     imp = sts.add_parser("import")
@@ -577,6 +789,11 @@ def main(argv=None):
         cmd_recon(args, cfg, env)
     elif args.cmd == "verify":
         cmd_verify(args, cfg, env)
+    elif args.cmd == "override":
+        try:
+            cmd_override(args, cfg, env)
+        except ValueError as exc:
+            ap.error(str(exc))
     elif args.cmd == "storage" and args.storage_cmd == "import":
         cmd_storage_import(args, env)
     elif args.cmd == "metrics":

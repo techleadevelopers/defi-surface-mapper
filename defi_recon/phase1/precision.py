@@ -168,14 +168,26 @@ def score_precision(candidate: dict[str, Any], env: dict[str, Any] | None = None
             program_items.extend(program.get("deployment_evidence") or [])
     program_items = [item for item in program_items if _usable_evidence(item)]
     direct_evidence = evidence_items + search_items + [item for item in program_items]
-    direct_sources = {_canonical_origin(_source_name(item)) for item in direct_evidence
-                      if _canonical_origin(_source_name(item)) and
-                      _canonical_origin(_source_name(item)) != "manual_override"}
+    direct_sources = set()
+    for item in direct_evidence:
+        origin = _canonical_origin(_source_name(item))
+        if not origin or origin == "manual_override":
+            continue
+        # A GitHub hit is independent only when the resolver explicitly
+        # classified the repository as official. Unknown remains compatible;
+        # an explicitly third-party result can never become direct.
+        if origin == "github" and item.get("official_candidate") is False:
+            continue
+        direct_sources.add(origin)
     onchain_confirmed = ((candidate.get("onchain_observation") or {}).get("status")
                          == "confirmed_onchain")
     resolution_source = str(candidate.get("resolution_source") or "").strip().lower()
     independent_resolution = bool(resolution_source and
                                    resolution_source not in (_MANUAL_SOURCES | {"none", ""}))
+    if resolution_source == "github" and not any(
+            isinstance(item, dict) and item.get("official_candidate") is True
+            for item in search_items):
+        independent_resolution = False
     if independent_resolution:
         canonical_resolution = _canonical_origin(resolution_source)
         if canonical_resolution:
