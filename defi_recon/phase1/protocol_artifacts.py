@@ -84,6 +84,24 @@ CATALOG: dict[str, dict[str, Any]] = {
             "price_sources": ["live", "stored"],
             "stale_pricing": True,
         },
+        # Research supplied by the operator is carried as a manifest. It is
+        # intentionally not an executable transaction sequence: concrete
+        # accounts, args, and local-fork evidence are still required below.
+        "p3_research": {
+            "status": "supplied",
+            "invariant": "live and epoch-stored collateral prices must remain consistent",
+            "sequence": [
+                "donate SOL to change the live rate",
+                "sell hyloSOL using the live rate",
+                "rebuy through xSOL using the stored epoch rate",
+                "burn/redeem hyUSD through the Earn Pool",
+            ],
+            "required_evidence": [
+                "concrete_accounts_and_args", "local_fork_transaction",
+                "observed_state_before_after", "independent_validation", "net_usd",
+            ],
+            "source": "operator_supplied_research",
+        },
         # This is deliberately a placeholder claim until an independent
         # citation is supplied; it can be displayed but cannot promote a
         # finding or increase verification confidence.
@@ -266,6 +284,8 @@ def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) ->
         result["risk_surface"] = merged_surface
     if entry.get("documented_vulnerabilities"):
         result["documented_vulnerabilities"] = list(result.get("documented_vulnerabilities") or []) + entry["documented_vulnerabilities"]
+    if entry.get("p3_research"):
+        result.setdefault("p3_research", entry["p3_research"])
     target_program = next((value for value in program_ids if value), None)
     reference_slot = _reference_slot(env)
     cached_idl, cache_evidence = load_cached_idl(target_program, reference_slot, env) if target_program else (None, None)

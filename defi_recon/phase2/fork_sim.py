@@ -611,7 +611,8 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
             autonomous_result = execute_plan(case, autonomous_plan,
                                              rpc_url=rpc_url,
                                              fork_accounts=accounts,
-                                             validator_process=proc)
+                                             validator_process=proc,
+                                             env=env)
         except Exception:
             autonomous_result = None
         if autonomous_result is not None:

@@ -418,6 +418,9 @@ def load_env() -> dict:
         "INCIDENT_DISCOVERY_TERMS", "PROTOCOL_PROGRAM_IDS",
         "GITHUB_SEARCH_CACHE_TTL", "GITHUB_CODE_SEARCH_MAX", "SURFPOOL_BIN", "SURFPOOL_ENABLED",
         "SOLANA_IDLS_URL", "SOLSCAN_VERIFICATION_URL", "SOLSCAN_IDL_URL",
+        "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "OPENROUTER_MODEL",
+        "OPENROUTER_HTTP_REFERER", "OPENROUTER_TITLE", "OPENROUTER_TIMEOUT_S",
+        "OPENROUTER_MAX_TOKENS", "OPENROUTER_TEMPERATURE",
         "FORK_SLOT", "IDL_CACHE_DIR", "IDL_CACHE_TTL", "IDL_VERIFY_BIN", "IDL_DRIFT_BIN",
         "SOLSCAN_API_KEY", "SOLSCAN_AUTH_HEADER",
         "ENRICHMENT_FALLBACK_ORDER",
@@ -427,7 +430,13 @@ def load_env() -> dict:
         "TEMPORAL_ENABLED", "TEMPORAL_SLOT_RANGE", "TEMPORAL_LOOKBACK_SLOTS",
         "PRECISION_VERIFY_THRESHOLD", "PRECISION_EVIDENCE_QUALITY_MIN", "PRECISION_VERIFIABILITY_MIN",
     ) + tuple(f"SOLANA_RPC_URL_{i}" for i in range(1, 8))
-    return {k: os.environ.get(k, "") for k in keys}
+    values = {k: os.environ.get(k, "") for k in keys}
+    # Colab/notebook environments may contain an empty variable inherited from
+    # a prior cell. Empty values must not disable safe local defaults.
+    values["DEFI_RECON_STORAGE"] = values["DEFI_RECON_STORAGE"] or "jsonl"
+    values["DEFI_RECON_SQLITE_PATH"] = values["DEFI_RECON_SQLITE_PATH"] or "defi_recon.db"
+    values["DRY_RUN"] = values["DRY_RUN"] or "true"
+    return values
 
 
 def _persist_records(env: dict[str, str], collection: str, out: str, records: list[Any]) -> int:
@@ -848,6 +857,7 @@ def cmd_recon(args, cfg, env):
             "relationships": ent.get("relationships", []),
             "discovery_provenance": c.get("provenance", []),
             "documented_vulnerabilities": c.get("documented_vulnerabilities", []),
+            "p3_research": c.get("p3_research") or {},
             "candidate_kind": c.get("kind"),
             "discovered_slot": c.get("slot"),
             "architecture": c.get("architecture", "unknown"),
@@ -1143,6 +1153,11 @@ def cmd_autonomous(args, cfg, env):
                               if value is not None and value != {}}}
     # Keep all existing enrichment, IDL loading, planning, state resolution and
     # fail-closed verification gates. The command is only an input adapter.
+    # Nested commands have standalone JSON output. Autonomous must emit one
+    # target-scoped document, never a batch/report from the working directory.
+    import contextlib
+    import io
+
     with tempfile.TemporaryDirectory(prefix="defi-recon-autonomous-") as directory:
         root = Path(directory)
         input_path, recon_path, finding_path = root / "input.jsonl", root / "recon.jsonl", root / "findings.jsonl"
@@ -1151,13 +1166,20 @@ def cmd_autonomous(args, cfg, env):
         overrides.write_text(json.dumps({"id": program_id, "program_ids": [program_id],
                                          "architecture": architecture, "protocol": args.protocol,
                                          "repo_url": args.repo_url}, ensure_ascii=False) + "\n", encoding="utf-8")
-        cmd_recon(argparse.Namespace(input=[str(input_path)], max_candidate=0,
-                                     manual_overrides=str(overrides), out=str(recon_path), json=True), cfg, env)
-        cmd_verify(argparse.Namespace(from_recon=str(recon_path), case=None, max_candidate=0,
-                                      manual_overrides=str(overrides), out=str(finding_path),
-                                      dry_run=args.dry_run, no_dry_run=(not args.dry_run),
-                                      surfpool=args.surfpool, json=True), cfg, env)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cmd_recon(argparse.Namespace(input=[str(input_path)], max_candidate=0,
+                                         manual_overrides=str(overrides), out=str(recon_path), json=True), cfg, env)
+            cmd_verify(argparse.Namespace(from_recon=str(recon_path), case=None, max_candidate=0,
+                                          manual_overrides=str(overrides), out=str(finding_path),
+                                          dry_run=args.dry_run, no_dry_run=(not args.dry_run),
+                                          surfpool=args.surfpool, json=True), cfg, env)
         findings = load_jsonl(str(finding_path))
+    # Defensive target isolation: stale batch artifacts must never be returned
+    # as the result of this invocation.
+    findings = [finding for finding in findings
+                if finding.get("protocol_id") == program_id
+                or program_id in (finding.get("program_ids") or [])
+                or finding.get("id") == program_id]
     output = {"input": case, "findings": findings, "fallback_policy": "B -> A -> C"}
     print(json.dumps(output, ensure_ascii=False, sort_keys=True, indent=None))
 
