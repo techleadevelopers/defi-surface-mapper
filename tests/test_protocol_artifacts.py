@@ -61,6 +61,23 @@ def test_unknown_program_does_not_invent_artifacts(monkeypatch):
     assert "repo_url" not in result
 
 
+def test_explicit_repo_missing_idl_is_reported_without_invention(monkeypatch):
+    class _MissingRepo:
+        def get(self, url, **kwargs):
+            return _Response(b"", status_code=404)
+
+    monkeypatch.setattr(protocol_artifacts, "requests", _MissingRepo())
+    result = protocol_artifacts.enrich_protocol_artifacts({
+        "program_ids": ["5ocnV1qiCgaQR8Jb8xWnVbApfaygJ8tNoZfgPwsgx9kx"],
+        "protocol": "sanctum", "architecture": "token_contract",
+        "repo_url": "https://github.com/igneous-labs/sanctum-sdk",
+    }, {})
+    assert "idl" not in result
+    assert result["idl_resolution_status"] == "repo_unavailable"
+    assert result["artifact_blocking_reasons"] == ["repo_unavailable"]
+    assert all(item["status"] == "http_404" for item in result["search_evidence"])
+
+
 def test_hylo_catalog_loads_crate_idl_and_preserves_source_vs_idl(monkeypatch):
     payload = json.dumps({"address": "HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn",
                           "instructions": [{"name": "mint_stablecoin_lst"}]}).encode()

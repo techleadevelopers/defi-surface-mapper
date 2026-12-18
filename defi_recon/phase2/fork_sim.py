@@ -545,6 +545,10 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
             verification_level_reason="real_protocol_sequence_required",
             autonomous_mode="ANALYSIS_READY", ai_enabled=False,
             ai_disabled_reason=str(case.get("ai_disabled_reason") or "ai_disabled"),
+            ai_security_analysis=dict(case.get("ai_security_analysis") or {}),
+            ai_generation=dict(case.get("ai_generation") or {}),
+            p3_executable=dict(case.get("p3_executable") or {}),
+            p3_executables=list(case.get("p3_executables") or []),
         )
     if dry_run:
         return SimulationResult(fork="dry_run", status="dry_run", verification_level="recon_only",

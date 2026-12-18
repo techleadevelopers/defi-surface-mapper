@@ -254,6 +254,8 @@ class FindingRecord:
     idl_url: Optional[str] = None
     idl_repo_url: Optional[str] = None
     artifact_source: Optional[str] = None
+    idl_resolution_status: Optional[str] = None
+    artifact_blocking_reasons: list[str] = field(default_factory=list)
     deployment_binding: dict[str, Any] = field(default_factory=dict)
     p3_research: dict[str, Any] = field(default_factory=dict)
     p3_executable: dict[str, Any] = field(default_factory=dict)
