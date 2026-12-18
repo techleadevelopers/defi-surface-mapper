@@ -117,6 +117,7 @@ class ReconRecord:
     protocol: Optional[str] = None
     resolution: Optional[str] = None
     resolution_source: Optional[str] = None
+    resolution_evidence: bool = False
     resolution_reason: Optional[str] = None
     repo_url: Optional[str] = None
     search_evidence: list[dict[str, Any]] = field(default_factory=list)
@@ -214,6 +215,8 @@ class FindingRecord:
     hypothesis_quality: float = 0.0
     economic_impact: dict[str, Any] = field(default_factory=dict)
     verification_gates: dict[str, Any] = field(default_factory=dict)
+    evidence_basis: Optional[str] = None
+    evidence_origins: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

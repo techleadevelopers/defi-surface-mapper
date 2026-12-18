@@ -9,6 +9,14 @@ _ROOT = Path(__file__).with_name("simulation_templates")
 
 def template_for_architecture(architecture: str) -> str | None:
     normalized = (architecture or "").lower()
-    name = "amm.py" if normalized == "amm" else "lst.py" if normalized in {"lst", "stake_pool"} else None
+    name = {
+        "amm": "amm.py",
+        "lst": "lst.py",
+        "stake_pool": "lst.py",
+        "lending_cdp": "lending_cdp.py",
+        "cdp_stable_lst": "lending_cdp.py",
+        "bridge": "bridge.py",
+        "launchpad": "launchpad.py",
+    }.get(normalized)
     path = _ROOT / name if name else None
     return str(path) if path and path.exists() else None

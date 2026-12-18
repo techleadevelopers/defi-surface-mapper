@@ -97,6 +97,7 @@ def apply_queue(records: list[dict[str, Any]], cfg: dict) -> list[ReconRecord]:
             protocol=rec.get("protocol"),
             resolution=rec.get("resolution"),
             resolution_source=rec.get("resolution_source"),
+            resolution_evidence=bool(rec.get("resolution_evidence", False)),
             resolution_reason=rec.get("resolution_reason"),
             repo_url=rec.get("repo_url"),
             search_evidence=rec.get("search_evidence", []),

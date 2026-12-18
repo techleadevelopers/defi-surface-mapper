@@ -29,6 +29,8 @@ _GITHUB_RATE_STATE = {"window_start": 0.0, "requests": 0, "blocked_until": 0.0,
                       "requester": None}
 _GITHUB_TOKEN_STATES: dict[int, dict[str, float]] = {}
 _GITHUB_TOKEN_CURSOR = 0
+_INDEPENDENT_RESOLUTION_SOURCES = {"solscan_verification", "otter_verify_pda", "idl_catalog",
+                                  "solscan_idl", "metaplex", "github"}
 
 _KNOWN_PROTOCOL_ALIASES = {
     "kamino": "kamino", "marginfi": "marginfi", "allbridge": "allbridge",
@@ -852,13 +854,13 @@ def _lookup_idl_catalog(protocol: str, env: dict[str, str]) -> dict[str, Any]:
     if requests is None:
         return {"reason": "unavailable"}
     url = env.get("SOLANA_IDLS_URL") or "https://raw.githubusercontent.com/solana-idls/catalog/main/catalog.json"
-    response, error = _github_request(url, {}, {}, 20)
-    if error:
-        return error
-    try:
-        payload = response.json() or {}
-    except Exception:
-        return {"reason": "unavailable"}
+    # IDL catalog is an independent source. Do not consume GitHub token
+    # budget or inherit GitHub rate-limit state while querying it.
+    response, status = _onchain_cascade_request(url)
+    if status.get("status") != "ok":
+        return {"reason": status.get("reason", "unavailable"),
+                "search_evidence": [{"source": "idl_catalog", **status}]}
+    payload = response or {}
     entries = payload.get("items", payload) if isinstance(payload, dict) else payload
     if isinstance(entries, dict):
         entries = list(entries.values())
@@ -871,11 +873,21 @@ def _lookup_idl_catalog(protocol: str, env: dict[str, str]) -> dict[str, Any]:
         identity = _identity_from_payload(entry)
         if identity:
             return {"id": identity, "method": "idl_catalog", "resolution_source": "idl_catalog"}
-    return {"reason": "empty"}
+    return {"reason": "empty", "search_evidence": [{"source": "idl_catalog", "status": "empty"}]}
+
+
+def _github_repo_candidate_is_third_party(repo: str, protocol: str) -> bool:
+    """Reject common derivative/tool repositories as protocol identity proof."""
+    text = str(repo or "").lower().replace("_", "-")
+    protocol_name = re.sub(r"[^a-z0-9]+", "-", str(protocol or "").lower()).strip("-")
+    derivative_markers = ("rebalancer", "-tools", "-tool", "-sdk", "-bot", "-scanner",
+                          "-fork", "-clone", "-indexer")
+    return any(marker in text for marker in derivative_markers) and protocol_name in text
 
 
 def _github_search(query: str, token: str, ttl: int, evidence: list[dict[str, Any]],
-                   cache_key: str | None = None, rate_limit: int = 30) -> dict[str, Any]:
+                   cache_key: str | None = None, rate_limit: int = 30,
+                   protocol: str = "") -> dict[str, Any]:
     cache_key = cache_key or query
     cached = _GITHUB_SEARCH_CACHE.get(cache_key)
     if cached and time.monotonic() - cached[0] < ttl:
@@ -912,17 +924,20 @@ def _github_search(query: str, token: str, ttl: int, evidence: list[dict[str, An
         try:
             payload = response.json() or {}
             items = payload.get("items") or []
+            repository = (items[0].get("repository") or {}).get("full_name") if items else None
+            third_party = _github_repo_candidate_is_third_party(repository, protocol)
             evidence_item = {"query": query, "token_index": token_index,
-                             "repo": (items[0].get("repository") or {}).get("full_name") if items else None,
+                             "repo": repository,
                              "path": items[0].get("path") if items else None,
                              "score": items[0].get("score") if items else None,
+                             "official_candidate": not third_party,
                              "incomplete_results": bool(payload.get("incomplete_results")),
                              "total_count": payload.get("total_count", 0)}
             evidence.append(evidence_item)
             if payload.get("incomplete_results") or (payload.get("total_count", 0) > 0 and not items):
                 result = {"reason": "github_search_inconclusive"}
             else:
-                identity = _identity_from_payload(items)
+                identity = None if third_party else _identity_from_payload(items)
                 result = ({"id": identity, "method": "github_code_search",
                            "resolution_source": "github"}
                           if identity and items else {"reason": "github_search_inconclusive" if items else "empty"})
@@ -979,7 +994,9 @@ def resolve_protocol_identity(protocol: str, env: dict[str, str], github_only: b
             repositories = (response.json() or {}).get("items", [])
         except Exception:
             repositories = []
-        repo_names = [item.get("full_name") for item in repositories if item.get("full_name")]
+        repo_names = [item.get("full_name") for item in repositories
+                      if item.get("full_name") and
+                      not _github_repo_candidate_is_third_party(item.get("full_name"), protocol)]
         evidence.extend({"query": f"{protocol} solana", "token_index": token_index,
                          "repo": item.get("full_name"), "path": None,
                          "score": item.get("score")} for item in repositories[:3])
@@ -993,7 +1010,8 @@ def resolve_protocol_identity(protocol: str, env: dict[str, str], github_only: b
     queries.append(f'"{protocol}" language:rust solana in:file')
     for query in queries[:budget]:
         result = _github_search(query, token, ttl, evidence,
-                                cache_key=f"{protocol.lower()}:{query}", rate_limit=rate_limit)
+                                cache_key=f"{protocol.lower()}:{query}", rate_limit=rate_limit,
+                                protocol=protocol)
         if result.get("id"):
             return cache_identity({**result, "search_evidence": evidence})
     rate_limited = next((item for item in reversed(evidence)
@@ -1005,6 +1023,11 @@ def resolve_protocol_identity(protocol: str, env: dict[str, str], github_only: b
     if evidence and any(item.get("incomplete_results") or item.get("total_count", 0) > 0
                         for item in evidence if "total_count" in item):
         return {"reason": "github_search_inconclusive", "search_evidence": evidence}
+    # Independent IDL lookup remains available even when GitHub search is
+    # rate-limited or this discovery mode was explicitly GitHub-oriented.
+    idl = _lookup_idl_catalog(protocol, env)
+    if idl.get("id"):
+        return cache_identity({**idl, "search_evidence": evidence + idl.get("search_evidence", [])})
     if github_only:
         return cache_identity({"reason": "github_rate_limited", "retry_after": rate_limited.get("retry_after"),
                                "search_evidence": evidence} if rate_limited else
@@ -1013,9 +1036,6 @@ def resolve_protocol_identity(protocol: str, env: dict[str, str], github_only: b
                                "search_evidence": evidence} if transient else
                                {"reason": "github_search_inconclusive" if token and evidence else "",
                                "search_evidence": evidence})
-    idl = _lookup_idl_catalog(protocol, env)
-    if idl.get("id"):
-        return cache_identity({**idl, "search_evidence": evidence})
     rpc_url = env.get("SOLANA_RPC_URL", "")
     if rpc_url:
         try:
@@ -1097,6 +1117,22 @@ def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] |
                 mappings[name.strip().lower()] = value.strip()
         identity = mappings.get(str(result.get("protocol", "")).lower())
         method = "protocol_map" if identity else method
+    if identity and env:
+        # Once a program id is known, query independent on-chain/source
+        # registries even if GitHub was rate-limited or returned candidates.
+        cascade = resolve_rpc_program_cascade(str(identity), env,
+                                              next((item.get("mint") for item in provenance_items
+                                                    if item.get("mint")), None))
+        cascade_evidence = cascade.get("search_evidence") or []
+        merged_evidence = []
+        for item in [*(result.get("search_evidence") or []), *cascade_evidence]:
+            if item not in merged_evidence:
+                merged_evidence.append(item)
+        result["search_evidence"] = merged_evidence
+        if cascade.get("resolution_source") not in (None, "none"):
+            result.update({key: value for key, value in cascade.items()
+                           if key in {"resolution_source", "repo_url", "commit_hash", "idl"}
+                           and value not in (None, "")})
     if not identity:
         result["resolution_reason"] = (lookup_reason if lookup_reason in {"github_rate_limited", "github_search_inconclusive", "retry_later", "unavailable"}
                                         else "no_identity_in_provenance" if raw_provenance and provenance_items and
@@ -1111,20 +1147,38 @@ def enrich_unresolved_candidate(candidate: dict[str, Any], env: dict[str, str] |
               else {**raw_provenance, **evidence})
     result.update({"kind": kind, "id": identity, "resolution": "resolved",
                    "reference": result.get("reference") or provenance_reference,
-                   "resolution_source": lookup.get("resolution_source") if 'lookup' in locals() else method,
+                   "resolution_source": result.get("resolution_source") or
+                   (lookup.get("resolution_source") if 'lookup' in locals() else method),
                    "provenance": merged, "architecture": result.get("architecture", "financial"),
                    "fork_accounts": list(dict.fromkeys((result.get("fork_accounts") or []) + [identity])),
                    "risk_surface": result.get("risk_surface") or
                    {"inference": "protocol identity resolved; financial surface requires verification"}})
+    declared_origins = result.get("evidence_origins") or {}
+    declared_direct = declared_origins.get("direct", []) if isinstance(declared_origins, dict) else []
+    result["resolution_evidence"] = (result.get("resolution_source") in _INDEPENDENT_RESOLUTION_SOURCES or
+                                      bool(declared_direct))
     result.pop("resolution_reason", None)
     return result
 
 
 def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dict | None = None) -> dict[str, Any]:
     for prog in record.get("programs", []):
+        program_id = prog.get("program_id") or prog.get("id", "")
+        cascade = resolve_rpc_program_cascade(program_id, env, None) if program_id else {}
+        cascade_evidence = cascade.get("search_evidence") or []
+        if cascade_evidence:
+            existing = prog.get("source_evidence") or []
+            prog["source_evidence"] = existing + [item for item in cascade_evidence if item not in existing]
+            record["search_evidence"] = (record.get("search_evidence") or []) + [
+                item for item in cascade_evidence if item not in (record.get("search_evidence") or [])]
+        if (cascade.get("resolution_source") not in (None, "none") and
+                record.get("resolution_source") in (None, "none", "unresolved")):
+            record["resolution_source"] = cascade["resolution_source"]
+            record["resolution_evidence"] = True
         result = inspect_public_source(prog.get("repo_url"), prog.get("program_id") or prog.get("id", ""), env)
         prog["source_status"] = result["status"]
-        prog["source_evidence"] = result["evidence"]
+        prog["source_evidence"] = result["evidence"] + [
+            item for item in cascade_evidence if item not in result["evidence"]]
         prog["deployment_evidence"] = ([result["deployment"]]
                                         if result.get("deployment") else [])
         prog["source_available"] = (True if result["status"] == "available"

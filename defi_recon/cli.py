@@ -204,6 +204,26 @@ def _apply_manual_overrides(candidates: list[dict], path: str | None) -> list[di
                 continue
             merged_surface[key] = value
         candidate["risk_surface"] = merged_surface
+        # An operator may explicitly attest to a source, but an override with
+        # no provenance remains inferred/manual_override by default. Merge
+        # provenance monotonically so a weaker override cannot erase direct
+        # enrichment already collected.
+        override_origins = match.get("evidence_origins")
+        current_origins = candidate.get("evidence_origins")
+        if override_origins is not None or current_origins is not None:
+            def _origin_values(value: Any, key: str) -> list[Any]:
+                if isinstance(value, dict):
+                    value = value.get(key) or []
+                if isinstance(value, list):
+                    return value
+                return [value] if value not in (None, "") else []
+            merged_origins = {}
+            for key in ("direct", "inferred"):
+                merged_origins[key] = list(dict.fromkeys(
+                    _origin_values(current_origins, key) + _origin_values(override_origins, key)))
+            candidate["evidence_origins"] = merged_origins
+        if match.get("evidence_basis") is not None and not candidate.get("evidence_basis"):
+            candidate["evidence_basis"] = match["evidence_basis"]
         if match.get("fork_accounts"):
             candidate["fork_accounts"] = list(dict.fromkeys(
                 (candidate.get("fork_accounts") or []) + match["fork_accounts"]))
@@ -241,6 +261,26 @@ def _normalize_case(case: dict) -> dict:
     rec["audit"] = [AuditFinding(**a).__dict__ if isinstance(a, dict) else a for a in case.get("audit", [])]
     rec["public_incidents"] = [PublicIncident(**i).__dict__ if isinstance(i, dict) else i for i in case.get("public_incidents", [])]
     return rec
+
+
+def _known_fork_accounts(candidate: dict, entity: dict) -> list[str]:
+    """Collect explicitly identified accounts; never synthesize addresses."""
+    values = list(candidate.get("fork_accounts") or [])
+    for collection, key in ((entity.get("programs", []), "program_id"),
+                            (entity.get("mints", []), "mint"),
+                            (entity.get("pools", []), "account")):
+        values.extend(item.get(key) for item in collection
+                      if isinstance(item, dict) and item.get(key))
+    risk = candidate.get("risk_surface") or {}
+    for key in ("oracle_account", "pool_account", "vault_account", "attestation_account"):
+        value = risk.get(key)
+        if isinstance(value, str) and value:
+            values.append(value)
+    for key in ("oracle_accounts", "vault_accounts", "attestation_accounts"):
+        value = risk.get(key) or []
+        if isinstance(value, list):
+            values.extend(item for item in value if isinstance(item, str) and item)
+    return list(dict.fromkeys(value for value in values if isinstance(value, str) and value))
 
 
 def cmd_discover(args, cfg, env):
@@ -359,10 +399,11 @@ def cmd_recon(args, cfg, env):
             "discovered_slot": c.get("slot"),
             "architecture": c.get("architecture", "unknown"),
             "risk_surface": c.get("risk_surface", {}),
-            "fork_accounts": c.get("fork_accounts", []),
+            "fork_accounts": _known_fork_accounts(c, ent),
             "protocol": c.get("protocol"),
             "resolution": c.get("resolution"),
             "resolution_source": c.get("resolution_source") or (pool_resolution or {}).get("resolution_source"),
+            "resolution_evidence": bool(c.get("resolution_evidence", False)),
             "resolution_reason": c.get("resolution_reason"),
             "repo_url": c.get("repo_url") or cascade.get("repo_url"),
             "search_evidence": c.get("search_evidence") or cascade.get("search_evidence", []),
@@ -372,7 +413,7 @@ def cmd_recon(args, cfg, env):
             "state_freshness": c.get("state_freshness", {}),
             "low_confidence": bool(c.get("low_confidence", False)),
             "discovery_diagnostics": c.get("discovery_diagnostics", []),
-            "fork_accounts": c.get("fork_accounts", []),
+            "fork_accounts": _known_fork_accounts(c, ent),
             "simulation_script": c.get("simulation_script") or
             template_for_architecture(c.get("architecture", "unknown")),
         }
@@ -426,6 +467,10 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     hs = generate_hypotheses(rec)
     ev = analyze_static(rec, hs)
     sim = run_simulation(rec, cfg, env, dry_run=dry_run)
+    # Verifiability must include the result of this actual local execution;
+    # an earlier recon-time score cannot be reused for that gate.
+    rec["simulation"] = dict(sim.__dict__)
+    rec.update(score_precision(rec, cfg))
     caps = check_caps(rec)
     finding = finalize_finding(rec, hs, ev, sim, caps, cfg)
     finding.verification = verify_finding(rec, finding.evidence, env)

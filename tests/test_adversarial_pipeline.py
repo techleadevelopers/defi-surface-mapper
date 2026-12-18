@@ -105,7 +105,7 @@ def test_missing_fork_accounts_is_inconclusive_and_preserves_context(monkeypatch
     assert result.status == "inconclusive"
     assert result.error == "fork_accounts_missing"
     assert result.cloned_accounts == []
-    assert result.validator_command == ["validator", "--reset"]
+    assert result.validator_command[:4] == ["validator", "--reset", "--url", "mainnet-beta"]
 
 
 def test_string_false_does_not_enable_surfpool(monkeypatch):
@@ -216,6 +216,160 @@ def test_verify_rescores_stale_precision_after_enrichment():
     rec, finding = cli._verify_case(case, {}, {}, dry_run=True)
     assert rec["gates_passed"] is True
     assert "precision_gates_failed" not in finding.verification_gates["blocking_reasons"]
+
+
+def test_verify_finding_inherits_enrichment_provenance_without_hypothesis_sources():
+    from defi_recon import cli
+    case = {
+        "id": "enriched-provenance", "architecture": "amm", "resolution": "resolved",
+        "resolution_source": "github", "search_evidence": [
+            {"source": "github", "status": "ok"},
+            {"source": "github", "status": "ok"},
+            {"source": "hypothesis", "status": "ok"},
+        ], "risk_surface": {"liquidity_accounting_consistent": False,
+                             "reproduction_method": "local fork",
+                             "refutation_criterion": "invariant holds"},
+        "evidence_origins": {"direct": ["github", "github"],
+                             "inferred": ["structured_enrichment"]},
+    }
+    _, finding = cli._verify_case(case, {}, {}, dry_run=True)
+    assert finding.evidence_basis == "direct"
+    assert finding.evidence_origins == ["github"]
+    assert "hypothesis" not in finding.evidence_origins
+    assert "structured_enrichment" not in finding.evidence_origins
+
+
+def test_verify_manual_only_provenance_is_inferred_not_independent():
+    from defi_recon import cli
+    case = {
+        "id": "manual-provenance", "architecture": "lending_cdp", "resolution": "resolved",
+        "resolution_source": "manual_override",
+        "risk_surface": {"oracle": "oracle", "reproduction_method": "local fork",
+                         "refutation_criterion": "invariant holds"},
+        "evidence_origins": {"inferred": ["manual_override", "manual_override"]},
+    }
+    _, finding = cli._verify_case(case, {}, {}, dry_run=True)
+    assert finding.evidence_basis == "inferred"
+    assert finding.evidence_origins == ["manual_override"]
+
+
+def test_known_program_uses_independent_cascade_when_github_is_rate_limited(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    program_id = "11111111111111111111111111111111"
+    monkeypatch.setattr(source_intel, "_resolve_protocol_identity",
+                        lambda *args, **kwargs: {
+                            "reason": "github_rate_limited",
+                            "search_evidence": [{"source": "github", "status": "github_rate_limited"}],
+                        })
+    monkeypatch.setattr(source_intel, "resolve_rpc_program_cascade",
+                        lambda *args, **kwargs: {
+                            "resolution_source": "idl_catalog",
+                            "search_evidence": [{"source": "idl_catalog", "status": "ok",
+                                                  "program_id": program_id}],
+                        })
+    result = source_intel.enrich_unresolved_candidate({
+        "protocol": "Known Protocol", "resolution": "unresolved",
+        "provenance": [{"extraction": "protocol_name_only"}],
+    }, {"PROTOCOL_PROGRAM_IDS": f"known protocol={program_id}"}, github_only=True)
+    assert result["resolution"] == "resolved"
+    assert result["resolution_source"] == "idl_catalog"
+    assert any(item.get("source") == "idl_catalog" for item in result["search_evidence"])
+
+
+def test_third_party_github_repository_does_not_resolve_identity(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    class Response:
+        status_code = 200
+        headers = {}
+        def raise_for_status(self):
+            return None
+        def json(self):
+            if self.url.endswith("/repositories"):
+                return {"items": [{"full_name": "Kamino-Finance/Kamino-Meteora-DLMM-Rebalancer"}]}
+            return {"incomplete_results": False, "total_count": 1,
+                    "items": [{"program_id": "11111111111111111111111111111111",
+                               "repository": {"full_name": "Kamino-Finance/Kamino-Meteora-DLMM-Rebalancer"}}]}
+    def get(url, **kwargs):
+        response = Response()
+        response.url = url
+        return response
+    monkeypatch.setattr(source_intel.requests, "get", get)
+    result = source_intel.resolve_protocol_identity(
+        "kamino", {"GITHUB_TOKEN": "token", "GITHUB_CODE_SEARCH_MAX": "1"})
+    assert "id" not in result
+    assert result["reason"] in {"github_search_inconclusive", "empty"}
+
+
+def test_github_all_tokens_rate_limited_does_not_block_independent_idl(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    program_id = "11111111111111111111111111111111"
+    monkeypatch.setattr(source_intel, "_github_request",
+                        lambda *args, **kwargs: (None, {"reason": "github_rate_limited",
+                                                        "retry_after": 52,
+                                                        "rate_limit_reset": "future"}))
+    class Response:
+        status_code = 200
+        headers = {}
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return {"items": [{"name": "Rate Protocol", "program_id": program_id}]}
+    monkeypatch.setattr(source_intel.requests, "get", lambda *args, **kwargs: Response())
+    result = source_intel.resolve_protocol_identity(
+        "Rate Protocol", {"GITHUB_TOKEN": "T1,T2", "SOLANA_IDLS_URL": "https://idl.test/catalog"})
+    assert result["id"] == program_id
+    assert result["resolution_source"] == "idl_catalog"
+
+
+def test_local_simulation_requires_coherent_verified_result(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+    result_path = tmp_path / "simulation_result.json"
+    script = tmp_path / "simulate.py"
+    script.write_text("pass", encoding="utf-8")
+    result_path.write_text(json.dumps({
+        "status": "verified", "reproduction": True, "invariant_violated": True,
+        "artificial_conditions": False, "pnl_usd": 10, "fees_costs_usd": 2,
+    }), encoding="utf-8")
+    class Process:
+        returncode = 0
+        def wait(self, timeout):
+            return None
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *args, **kwargs: Process())
+    monkeypatch.setattr(fork_sim.subprocess, "run",
+                        lambda *args, **kwargs: type("Result", (), {"returncode": 0})())
+    result = fork_sim.run_simulation({
+        "fork_accounts": ["POOL", "ORACLE"], "simulation_script": str(script),
+        "simulation_result_path": str(result_path),
+    }, {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
+    assert result.status == "verified"
+    assert result.reproduction is True
+    assert result.invariant_violated is True
+    assert result.validator_command[:4] == ["validator", "--reset", "--url", "mainnet-beta"]
+    assert result.cloned_accounts == ["POOL", "ORACLE"]
+
+
+def test_verified_status_without_invariant_or_reproduction_is_inconclusive(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+    result_path = tmp_path / "simulation_result.json"
+    script = tmp_path / "simulate.py"
+    script.write_text("pass", encoding="utf-8")
+    result_path.write_text(json.dumps({"status": "verified", "reproduction": True,
+                                       "invariant_violated": False}), encoding="utf-8")
+    class Process:
+        returncode = 0
+        def wait(self, timeout):
+            return None
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *args, **kwargs: Process())
+    monkeypatch.setattr(fork_sim.subprocess, "run",
+                        lambda *args, **kwargs: type("Result", (), {"returncode": 0})())
+    result = fork_sim.run_simulation({"fork_accounts": ["POOL"],
+                                      "simulation_script": str(script),
+                                      "simulation_result_path": str(result_path)}, {},
+                                     {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
+    assert result.status == "inconclusive"
+    assert result.error == "simulation_result_incomplete"
 
 
 def test_unavailable_state_freshness_cannot_become_high_confidence():
