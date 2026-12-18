@@ -21,7 +21,8 @@ from .kamino import (ASSOCIATED_TOKEN_PROGRAM_ID, SYSTEM_PROGRAM_ID, TOKEN_PROGR
                      _b58decode, _b58encode, _find_program_address,
                      get_associated_token_address)
 from .autonomous_sequence import register_adapter
-from .p3_generator import generate_executable_p3, parse_executable_p3, _concrete_pubkey
+from .p3_generator import (generate_executable_p3, generate_executable_p3_batch,
+                            parse_executable_p3, _concrete_pubkey)
 
 
 HYLO_PROGRAM_ID = "HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn"
@@ -351,6 +352,8 @@ class HyloExecution:
     economic_assessment: dict[str, Any] = field(default_factory=dict)
     artificial_conditions: bool = True
     p3_executable: dict[str, Any] = field(default_factory=dict)
+    exploit_results: list[dict[str, Any]] = field(default_factory=list)
+    p3_executables: list[dict[str, Any]] = field(default_factory=list)
 
 
 class HyloForkExecutor:
@@ -361,6 +364,7 @@ class HyloForkExecutor:
                  airdrop: Callable[..., Any] | None = None,
                  liquidity_provider: Callable[..., bool] | None = None,
                  sender: Callable[..., Any] | None = None,
+                 fork_reset: Callable[..., bool] | None = None,
                  independent_validator: Callable[..., dict[str, Any]] | None = None,
                  economic_calculator: Callable[..., dict[str, Any]] | None = None):
         self.rpc_url = rpc_url
@@ -369,6 +373,7 @@ class HyloForkExecutor:
         self.instruction_builder = instruction_builder
         self.signer, self.airdrop = signer, airdrop
         self.liquidity_provider, self.sender = liquidity_provider, sender
+        self.fork_reset = fork_reset
         self.independent_validator = independent_validator
         self.economic_calculator = economic_calculator
 
@@ -449,6 +454,52 @@ class HyloForkExecutor:
         except Exception:
             return HyloExecution(error="local_sequence_failed")
 
+    def execute_many(self, case: dict[str, Any], resolution: HyloResolution,
+                     manifests: list[dict[str, Any]]) -> HyloExecution:
+        """Execute independent candidates, requiring a clean fork per candidate."""
+        if not isinstance(manifests, list) or not manifests:
+            return HyloExecution(error="p3_batch_missing")
+        if len(manifests) > 1 and not callable(self.fork_reset):
+            results = [{"status": "candidate", "fallback_used": "C",
+                        "verification_level": "synthetic_simulation",
+                        "error": "fork_reset_missing", "p3_executable": manifest}
+                       for manifest in manifests]
+            return HyloExecution(error="fork_reset_missing", exploit_results=results,
+                                 p3_executables=manifests, p3_executable=manifests[0])
+        results: list[dict[str, Any]] = []
+        for index, manifest in enumerate(manifests):
+            if index and callable(self.fork_reset):
+                try:
+                    if not self.fork_reset(self.rpc_url, index, manifest):
+                        results.append({"status": "candidate", "fallback_used": "C",
+                                        "verification_level": "synthetic_simulation",
+                                        "error": "fork_reset_failed", "p3_executable": manifest})
+                        continue
+                except Exception:
+                    results.append({"status": "candidate", "fallback_used": "C",
+                                    "verification_level": "synthetic_simulation",
+                                    "error": "fork_reset_failed", "p3_executable": manifest})
+                    continue
+            item = self.execute({**case, "p3_research": manifest,
+                                 "p3_executable": manifest}, resolution)
+            results.append(item.__dict__)
+        verified = [item for item in results if item.get("status") == "verified"]
+        total_net = sum(item.get("economic_assessment", {}).get("net_usd", 0)
+                        for item in verified if isinstance(item.get("economic_assessment"), dict)
+                        and isinstance(item.get("economic_assessment", {}).get("net_usd"), (int, float)))
+        first = next((item for item in verified), results[0])
+        return HyloExecution(
+            status="verified" if verified else "candidate", fallback_used="B" if verified else "C",
+            verification_level="real_verification" if verified else "synthetic_simulation",
+            error=None if verified else "no_exploit_independently_verified",
+            observed_state=first.get("observed_state", {}),
+            simulation_evidence=first.get("simulation_evidence", []),
+            independent_validation=first.get("independent_validation", {}),
+            economic_assessment={"net_usd": total_net, "validated_count": len(verified),
+                                 "candidate_count": len(results)},
+            artificial_conditions=not bool(verified), exploit_results=results,
+            p3_executables=manifests, p3_executable=first.get("p3_executable", manifests[0]))
+
 
 def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | None = None,
                   env: dict[str, str] | None = None, **_: Any) -> dict[str, Any]:
@@ -467,14 +518,16 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
     if not resolution.resolved:
         return {"status": "inconclusive", "error": "real_protocol_sequence_required",
                 "resolution": resolution.__dict__}
+    executables = case.get("p3_executables")
     executable = case.get("p3_executable")
-    if not isinstance(executable, dict):
+    if not isinstance(executables, list) and not isinstance(executable, dict):
         # The model may propose a sequence, but it cannot bypass the resolver,
         # the parser, or the local executor. Missing API configuration is C.
-        generated = generate_executable_p3(
+        generated = generate_executable_p3_batch(
             descriptive=case.get("p3_research") if isinstance(case.get("p3_research"), dict) else {},
             idl=spec.get("idl") or case.get("idl") or {},
             risk_surface=case.get("risk_surface") or {},
+            contract_analysis=case.get("contract_analysis") or {},
             accounts={role: item.get("address") for role, item in resolution.accounts.items()
                       if isinstance(item, dict) and item.get("address")},
             env=env or {},
@@ -482,8 +535,9 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
         if generated.get("status") != "ready":
             return {"status": "inconclusive", "error": generated.get("error") or "p3_generation_failed",
                     "p3_generator": generated}
-        executable = generated["p3"]
-        case = {**case, "p3_research": executable, "p3_executable": executable}
+        executables = generated["exploits"]
+    if not isinstance(executables, list):
+        executables = [executable]
     builder = case.get("instruction_builder")
     if not builder:
         def builder(**kwargs):
@@ -495,10 +549,10 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
                                 instruction_builder=builder,
                                 signer=case.get("signer"), airdrop=case.get("airdrop"),
                                 liquidity_provider=case.get("liquidity_provider"), sender=case.get("sender"),
+                                fork_reset=case.get("fork_reset"),
                                 independent_validator=case.get("independent_validator"),
                                 economic_calculator=case.get("economic_calculator"))
-    result = executor.execute(case, resolution)
-    result.p3_executable = executable
+    result = executor.execute_many(case, resolution, executables)
     return result.__dict__
 
 
