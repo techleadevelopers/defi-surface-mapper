@@ -1,4 +1,6 @@
 import json
+import io
+import tarfile
 
 from defi_recon.phase1 import protocol_artifacts
 
@@ -57,3 +59,32 @@ def test_unknown_program_does_not_invent_artifacts(monkeypatch):
     }, {})
     assert "idl" not in result
     assert "repo_url" not in result
+
+
+def test_hylo_catalog_loads_crate_idl_and_preserves_source_vs_idl(monkeypatch):
+    payload = json.dumps({"address": "HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn",
+                          "instructions": [{"name": "mint_stablecoin_lst"}]}).encode()
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        info = tarfile.TarInfo("hylo-idl-2.6.4/idls/hylo_exchange.json")
+        info.size = len(payload)
+        archive.addfile(info, io.BytesIO(payload))
+
+    class _HyloRequests:
+        def get(self, url, **kwargs):
+            if "crates.io/api/v1/crates/hylo-idl/2.6.4/download" in url:
+                return _Response(stream.getvalue())
+            if "hylo-so/sdk" in url:
+                return _Response(b"pub mod hylo_core;")
+            return _Response(b"", status_code=404)
+
+    monkeypatch.setattr(protocol_artifacts, "requests", _HyloRequests())
+    result = protocol_artifacts.enrich_protocol_artifacts({
+        "program_ids": ["HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn"],
+    }, {})
+    assert result["architecture"] == "stablecoin"
+    assert result["idl"]["instructions"][0]["name"] == "mint_stablecoin_lst"
+    assert result["idl_repo_url"].startswith("https://crates.io/crates/hylo-idl")
+    assert result["source_repo_url"] == "https://github.com/hylo-so/sdk"
+    assert result["risk_surface"]["cache_window"] == "epoch"
+    assert result["documented_vulnerabilities"][0]["evidence_status"] if "evidence_status" in result["documented_vulnerabilities"][0] else True

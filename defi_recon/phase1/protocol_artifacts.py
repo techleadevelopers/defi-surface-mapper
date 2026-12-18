@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import tarfile
 from typing import Any
 
 try:
@@ -60,6 +62,36 @@ CATALOG: dict[str, dict[str, Any]] = {
                 "target/idl/whirlpool.json",
             )),
         ),
+    },
+    "HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn": {
+        "protocol": "hylo", "architecture": "stablecoin",
+        "repo_url": "https://github.com/hylo-so/sdk",
+        "source_repo_url": "https://github.com/hylo-so/sdk",
+        "source_paths": (
+            "hylo-core/src/lib.rs", "hylo-core/src/earn_pool_math.rs",
+            "hylo-idl/src/lib.rs", "hylo-idl/src/exchange.rs",
+            "hylo-idl/src/earn_pool.rs", "hylo-idl/src/router.rs",
+        ),
+        # hylo-idl publishes generated Anchor JSON in the crate package while
+        # the SDK remains the source/intelligence repository.
+        "idl_crates": (("hylo-idl", "2.6.4", ("idls/hylo_exchange.json",)),),
+        "risk_surface_hints": {
+            "cache_window": "epoch",
+            "price_sources": ["live", "stored"],
+            "stale_pricing": True,
+        },
+        # This is deliberately a placeholder claim until an independent
+        # citation is supplied; it can be displayed but cannot promote a
+        # finding or increase verification confidence.
+        "documented_vulnerabilities": [{
+            "source": "operator_claim", "title":
+                "Hylo stale-price/cache-window incident (11/12/2026): live vs stored price gap",
+            "date": "2026-12-11", "incident_date": "2026-12-11",
+            "exploited_in_incident": True, "severity_at_reporting": "high",
+            "severity_current": "high", "amount_usd": 9860000,
+            "flash_loans": 11, "duration_seconds": 12,
+            "donation_sol": 25000, "price_gap_pct": 13,
+        }],
     },
 }
 
@@ -130,13 +162,13 @@ def _fetch_idl_from_repositories(
     return None, None, None, evidence
 
 
-def _fetch_source_snapshot(repo_url: str, env: dict[str, str]) -> dict[str, Any]:
+def _fetch_source_snapshot(repo_url: str, env: dict[str, str], paths: tuple[str, ...] | None = None) -> dict[str, Any]:
     parts = _repo_parts(repo_url)
     if not parts:
         return {"status": "unavailable", "files": []}
     owner, repo = parts
-    files = ("Anchor.toml", "Cargo.toml", "README.md", "src/lib.rs",
-             f"programs/{repo}/src/lib.rs")
+    files = paths or ("Anchor.toml", "Cargo.toml", "README.md", "src/lib.rs",
+                      f"programs/{repo}/src/lib.rs")
     found = []
     for branch in ("main", "master"):
         for path in files:
@@ -150,6 +182,42 @@ def _fetch_source_snapshot(repo_url: str, env: dict[str, str]) -> dict[str, Any]
                           "sha256": hashlib.sha256(raw).hexdigest(),
                           "content": raw.decode("utf-8", "replace")})
     return {"status": "available" if found else "unavailable", "files": found}
+
+
+def _fetch_idl_crate(crate: str, version: str, paths: tuple[str, ...], env: dict[str, str]):
+    """Fetch generated JSON IDLs from a crates.io package without trusting source prose."""
+    if requests is None:
+        return None, None, [{"source": "protocol_idl", "status": "requests_unavailable"}]
+    url = f"https://crates.io/api/v1/crates/{crate}/{version}/download"
+    try:
+        response = requests.get(url, headers={"User-Agent": "defi-recon"}, timeout=30)
+        if response.status_code != 200:
+            return None, None, [{"source": "protocol_idl", "status": f"http_{response.status_code}", "url": url}]
+        archive = tarfile.open(fileobj=io.BytesIO(response.content), mode="r:gz")
+    except Exception as exc:
+        return None, None, [{"source": "protocol_idl", "status": type(exc).__name__, "url": url}]
+    import json
+    evidence = []
+    wanted = set(paths)
+    for member in archive.getmembers():
+        name = member.name.split("/", 1)[-1]
+        if name not in wanted:
+            continue
+        handle = archive.extractfile(member)
+        if handle is None:
+            continue
+        raw = handle.read()
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            evidence.append({"source": "protocol_idl", "status": "invalid_json", "path": name})
+            continue
+        if isinstance(value, dict) and isinstance(value.get("instructions"), list):
+            return value, f"{url}#{name}", evidence + [{
+                "source": "protocol_idl", "status": "ok", "url": url,
+                "path": name, "sha256": hashlib.sha256(raw).hexdigest(),
+            }]
+    return None, None, evidence or [{"source": "protocol_idl", "status": "path_not_found", "url": url}]
 
 
 def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
@@ -170,11 +238,27 @@ def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) ->
     result.setdefault("repo_url", entry["repo_url"])
     source_repo_url = str(entry.get("source_repo_url") or result["repo_url"])
     result.setdefault("source_repo_url", source_repo_url)
+    if entry.get("risk_surface_hints"):
+        merged_surface = dict(entry["risk_surface_hints"])
+        merged_surface.update(result.get("risk_surface") or {})
+        result["risk_surface"] = merged_surface
+    if entry.get("documented_vulnerabilities"):
+        result["documented_vulnerabilities"] = list(result.get("documented_vulnerabilities") or []) + entry["documented_vulnerabilities"]
     if isinstance(result.get("idl"), dict) and result["idl"].get("instructions"):
         result.setdefault("source_snapshot", _fetch_source_snapshot(source_repo_url, env))
         return result
     repositories = entry.get("idl_repos")
-    if repositories:
+    crates = entry.get("idl_crates")
+    if crates:
+        idl = url = idl_repo_url = None
+        evidence = []
+        for crate, version, paths in crates:
+            idl, url, attempts = _fetch_idl_crate(crate, version, paths, env)
+            evidence.extend(attempts)
+            if idl:
+                idl_repo_url = f"https://crates.io/crates/{crate}/{version}"
+                break
+    elif repositories:
         idl, url, idl_repo_url, evidence = _fetch_idl_from_repositories(repositories, env)
     else:
         idl, url, evidence = _fetch_idl(result["repo_url"], entry["idl_paths"], env)
@@ -188,5 +272,5 @@ def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) ->
     # Source evidence is independent from IDL availability. This preserves a
     # useful source snapshot while still leaving the planner fail-closed when
     # no usable IDL was found.
-    result["source_snapshot"] = _fetch_source_snapshot(source_repo_url, env)
+    result["source_snapshot"] = _fetch_source_snapshot(source_repo_url, env, entry.get("source_paths"))
     return result

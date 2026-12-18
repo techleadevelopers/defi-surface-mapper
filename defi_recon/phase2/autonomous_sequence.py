@@ -32,7 +32,29 @@ _STAGES = {
         "remove": ("remove_liquidity", "decrease_liquidity", "decrease_liquidity_v2",
                    "close_position", "withdraw", "burn_lp"),
     },
+    "stablecoin": {
+        "mint_burn": ("mint_stablecoin_lst", "mint_stablecoin_exo", "mint_stablecoin_usdc",
+                       "mint_levercoin_lst", "mint_levercoin_exo", "redeem_stablecoin_lst",
+                       "redeem_stablecoin_exo", "redeem_levercoin_lst", "redeem_levercoin_exo",
+                       "burn", "redeem"),
+        "authority_admin": ("initialize_protocol", "initialize_mints", "propose_address_update",
+                            "accept_address_update", "accept_address_proposal", "update_authority"),
+        "freeze_pause": ("pause_protocol", "pause_exo_pair", "pause_lst_pair", "pause_usdc_pair",
+                          "freeze", "blacklist", "unpause_protocol"),
+        "fees_taxes": ("update_levercoin_fees", "update_exo_levercoin_fees", "update_lst_swap_fee",
+                        "update_usdc_mint_fee", "update_usdc_redeem_fee", "withdraw_fees"),
+        "upgrades": ("upgrade", "propose_upgrade", "accept_upgrade"),
+        "oracle_price": ("update_lst_prices", "price_update", "update_prices", "set_price"),
+        "collateral": ("register_exo", "register_lst", "convert_lst_pair", "convert_exo_pair",
+                       "swap_lst_to_lst", "swap_lst_usdc", "swap_exo_usdc"),
+        "flash_liquidity": ("flash_loan", "borrow", "repay", "harvest_borrow_rate"),
+    },
 }
+
+_OPTIONAL_STAGES = {"stablecoin": {
+    "authority_admin", "freeze_pause", "fees_taxes", "upgrades", "oracle_price",
+    "collateral", "flash_liquidity",
+}}
 
 
 @dataclass(frozen=True)
@@ -135,6 +157,11 @@ def _find_instruction(instructions: list[IDLInstruction], aliases: tuple[str, ..
 def build_sequence_plan(case: dict[str, Any], hypothesis: Any = None) -> SequencePlan:
     architecture = _norm(case.get("architecture"))
     stages = _STAGES.get(architecture)
+    if architecture in {"token", "token_contract", "meme"}:
+        stages = _STAGES["stablecoin"]
+        architecture_for_optional = "stablecoin"
+    else:
+        architecture_for_optional = architecture
     idl, source = extract_idl(case)
     if not stages:
         return SequencePlan("insufficient", architecture, case.get("protocol"), source,
@@ -157,11 +184,13 @@ def build_sequence_plan(case: dict[str, Any], hypothesis: Any = None) -> Sequenc
                       "index": instruction.index, "accounts": instruction.accounts,
                       "args": instruction.args, "pda_seeds": instruction.pda_seeds,
                       "source": source})
-    if missing:
+    required_missing = [stage for stage in missing if stage not in _OPTIONAL_STAGES.get(architecture_for_optional, set())]
+    if required_missing:
         return SequencePlan("insufficient", architecture, case.get("protocol"), source,
-                            steps=steps, missing=missing,
+                            steps=steps, missing=required_missing,
                             reason="real_protocol_sequence_required")
-    return SequencePlan("ready", architecture, case.get("protocol"), source, steps=steps)
+    return SequencePlan("ready", architecture, case.get("protocol"), source,
+                        steps=steps, missing=missing)
 
 
 _ADAPTERS: dict[str, Callable[..., dict[str, Any]]] = {}
