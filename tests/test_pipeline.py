@@ -778,7 +778,11 @@ def test_simulation_result_json_marks_positive_pnl_exploitable(tmp_path, monkeyp
         result_path.write_text(json.dumps({"status": "verified", "reproduction": True,
                                            "invariant_violated": True, "fees_costs_usd": 1.5,
                                            "artificial_conditions": False, "pnl_usd": 12.5,
-                                           "pool_impact_pct": 15}),
+                                               "pool_impact_pct": 15,
+                                               "observed": {"cap_after": 0, "state_diff": {"invariant": "violated"}},
+                                               "evidence": [{"type": "state_diff", "account": "pool"}],
+                                               "independent_validation": {"passed": True},
+                                               "economic": {"pnl_usd": 12.5, "fees_costs_usd": 1.5, "net_usd": 11.0}}),
                                encoding="utf-8")
     monkeypatch.setattr(fork_sim.subprocess, "run", run_script)
     sim = run_simulation({"fork_accounts": ["pool"], "simulation_script": str(script),

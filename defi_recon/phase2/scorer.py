@@ -181,6 +181,14 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         blocking_reasons.append("contradictory_evidence")
     if primary.get("counter_evidence"):
         blocking_reasons.append("counter_evidence_present")
+    observed = getattr(sim, "observed", {}) or {}
+    if isinstance(observed, dict) and observed.get("contradictions"):
+        blocking_reasons.append("contradictory_simulation_observation")
+    independent_validation = getattr(sim, "independent_validation", {}) or {}
+    if getattr(sim, "data_source", None) and (
+            not isinstance(independent_validation, dict) or
+            independent_validation.get("passed") is not True):
+        blocking_reasons.append("independent_validation_missing")
     precision_gates = record.get("gates") or record.get("precision_gates") or []
     failed_precision_names = {
         gate.get("name") for gate in precision_gates
@@ -281,6 +289,8 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         refutation_criterion=refutation,
         hypothesis_quality=quality if invariant_ready else 0.0,
         economic_impact=economic,
+        data_source=getattr(sim, "data_source", None),
+        reference_only=bool(getattr(sim, "reference_only", False)),
         verification_gates={"passed": technical_exploitability and economic_viability,
                             "evidence_confidence": not evidence_quality_failed,
                             "technical_exploitability": technical_exploitability,

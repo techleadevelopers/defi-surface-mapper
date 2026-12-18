@@ -54,14 +54,30 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
         _value(simulation, "economic_validation", None) or
         _value(finding, "economic_validation", None) or {}
     )
+    data_source = _value(simulation, "data_source", None)
+    economic_details = _value(simulation, "economic", {}) or {}
+    if not isinstance(economic_details, dict):
+        economic_details = {}
+    economic_complete = True
+    if _value(candidate, "architecture", None) in {"lending_cdp", "cdp_stable_lst"}:
+        # Lending economics must account for capital, slippage and costs; gross
+        # PnL alone is not sufficient evidence of economic viability.
+        economic_complete = all(
+            economic_details.get(key) is not None
+            for key in ("capital_usd", "slippage_usd", "fees_costs_usd")
+        )
     if isinstance(validation_flags, dict) and any(
             validation_flags.get(key) is False
             for key in ("units_valid", "slippage_valid", "costs_valid", "state_match")):
         verification_complete = False
     invariant_verified = state in {"verified_invariant", "economic_impact_confirmed", "confirmed"}
     result_state = "verified_invariant" if invariant_verified else "candidate"
+    independent = _value(simulation, "independent_validation", {}) or {}
+    independent_passed = (not data_source or
+                          (isinstance(independent, dict) and independent.get("passed") is True))
     if (invariant_verified and verification_complete is not False and reproduction and
-            net is not None and net > 0 and artificial is False):
+            net is not None and net > 0 and artificial is False and economic_complete and
+            (not data_source or data_source != "synthetic_fixture") and independent_passed):
         result_state = "economic_impact_confirmed"
     return {
         "asset": _value(candidate, "asset", _value(candidate, "protocol", "unknown")),
@@ -73,4 +89,9 @@ def assess_economic_impact(finding: Any, candidate: Any) -> dict[str, Any]:
         "artificial_conditions": artificial,
         "verification_complete": verification_complete,
         "state": result_state,
+        "data_source": data_source,
+        "reference_only": bool(_value(simulation, "reference_only", False)),
+        "economic": economic_details,
+        "economic_complete": economic_complete,
+        "independent_validation": independent,
     }

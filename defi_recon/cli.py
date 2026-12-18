@@ -247,15 +247,20 @@ def cmd_override(args, cfg, env):
         [item.get("program_id") or item.get("id") for item in payload.get("programs", [])
          if isinstance(item, dict) and (item.get("program_id") or item.get("id"))]))
     payload["id"] = args.id or _override_id(payload)
-    match_index = next((i for i, item in enumerate(records) if item.get("id") == payload["id"] or
-                         set(_entity_values(item, "programs", "program_id")) & set(_entity_values(payload, "programs", "program_id")) or
-                         set(_entity_values(item, "mints", "mint")) & set(_entity_values(payload, "mints", "mint"))), None)
-    if match_index is None:
+    match_indices = [i for i, item in enumerate(records) if item.get("id") == payload["id"] or
+                     set(_entity_values(item, "programs", "program_id")) & set(_entity_values(payload, "programs", "program_id")) or
+                     set(_entity_values(item, "mints", "mint")) & set(_entity_values(payload, "mints", "mint"))]
+    if not match_indices:
         records.append(payload)
         result = payload
     else:
+        match_index = match_indices[0]
         payload["id"] = records[match_index].get("id") or payload["id"]
-        result = _merge_override(records[match_index], payload)
+        result = records[match_index]
+        for duplicate_index in reversed(match_indices[1:]):
+            result = _merge_override(result, records[duplicate_index])
+            del records[duplicate_index]
+        result = _merge_override(result, payload)
         records[match_index] = result
     write_jsonl(path, records)
     output = _override_entity_status(result)
@@ -267,7 +272,12 @@ def cmd_override(args, cfg, env):
 
 
 def _entity_values(record: dict[str, Any], collection: str, key: str) -> list[str]:
-    return [item.get(key) for item in record.get(collection, []) if isinstance(item, dict) and item.get(key)]
+    values = [item.get(key) for item in record.get(collection, [])
+              if isinstance(item, dict) and item.get(key)]
+    if collection == "programs" and key == "program_id":
+        values.extend(item for item in (record.get("program_ids") or [])
+                      if isinstance(item, str) and item)
+    return list(dict.fromkeys(values))
 
 
 def load_config(path: str) -> dict:
@@ -370,6 +380,42 @@ def _limit_candidates(candidates: list[dict], max_candidate: int | None, quiet: 
             print(f"[limit] processando {limit}/{len(candidates)} candidatos")
         return candidates[:limit]
     return candidates
+
+
+def _candidate_identity(candidate: dict[str, Any]) -> tuple:
+    candidate_id = candidate.get("id")
+    if candidate_id not in (None, "", "unknown"):
+        return ("id", str(candidate_id))
+
+    def values(collection: str, keys: tuple[str, ...]) -> tuple[str, ...]:
+        found = []
+        for item in candidate.get(collection, []) or []:
+            if isinstance(item, str):
+                found.append(item)
+            elif isinstance(item, dict):
+                value = next((item.get(key) for key in keys if item.get(key)), None)
+                if value:
+                    found.append(str(value))
+        return tuple(sorted(set(found)))
+
+    return ("content", _clean_protocol(candidate.get("protocol")),
+            tuple(sorted(set(values("programs", ("program_id", "id"))) |
+                         {str(item) for item in (candidate.get("program_ids") or [])
+                          if isinstance(item, str) and item})),
+            values("mints", ("mint", "id")),
+            values("pools", ("account", "id")))
+
+
+def _dedupe_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    result = []
+    seen = set()
+    for candidate in candidates:
+        identity = _candidate_identity(candidate)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        result.append(candidate)
+    return result
 
 
 def _clean_protocol(value: Any) -> str:
@@ -592,6 +638,7 @@ def cmd_recon(args, cfg, env):
         cands.extend(load_jsonl(source))
     cands = _limit_candidates(cands, getattr(args, "max_candidate", 0), quiet=json_mode)
     cands = _apply_manual_overrides(cands, getattr(args, "manual_overrides", "manual_overrides.jsonl"), quiet=json_mode)
+    cands = _dedupe_candidates(cands)
     records = []
     for c in cands:
         c, invalid_program_id = _sanitize_invalid_program_ids(c)
@@ -793,6 +840,7 @@ def cmd_verify(args, cfg, env):
     if args.from_recon:
         candidates = load_jsonl(args.from_recon)
         candidates = _apply_manual_overrides(candidates, getattr(args, "manual_overrides", "manual_overrides.jsonl"), quiet=json_mode)
+        candidates = _dedupe_candidates(candidates)
         _write_manual_todo(candidates, quiet=json_mode)
         priority_order = {"P1": 0, "P2": 1, "P3": 2}
         selected = [candidate for candidate in candidates if candidate.get("queue") == "verify"]
@@ -815,12 +863,6 @@ def cmd_verify(args, cfg, env):
             used_targets.add(target)
             safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", target).strip("._") or "target"
             out = f"findings_{safe_id}.jsonl"
-            output_path = Path(out)
-            suffix = 2
-            while output_path.exists():
-                output_path = output_path.with_name(f"{output_path.stem}_{suffix}{output_path.suffix}")
-                suffix += 1
-            out = str(output_path)
             n = _persist_records(env, "findings", out, [finding])
             findings.append(_finding_json(finding))
             if not json_mode:

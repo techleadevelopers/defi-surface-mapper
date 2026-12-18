@@ -181,6 +181,13 @@ class SimulationResult:
     script_hash: Optional[str] = None
     script_version: Optional[str] = None
     result_path: Optional[str] = None
+    data_source: Optional[str] = None
+    reference_only: bool = False
+    declared: dict[str, Any] = field(default_factory=dict)
+    observed: dict[str, Any] = field(default_factory=dict)
+    evidence: list[dict[str, Any]] = field(default_factory=list)
+    economic: dict[str, Any] = field(default_factory=dict)
+    independent_validation: dict[str, Any] = field(default_factory=dict)
     economic_validation: dict[str, Any] = field(default_factory=dict)
 
 
@@ -210,6 +217,8 @@ class FindingRecord:
     program_ids: list[str] = field(default_factory=list)
     evidence: list[dict[str, Any]] = field(default_factory=list)
     simulation: SimulationResult = field(default_factory=SimulationResult)
+    data_source: Optional[str] = None
+    reference_only: bool = False
     limits_bypassed: Optional[bool] = None
     severity: str = "info"
     exploitable: bool = False
