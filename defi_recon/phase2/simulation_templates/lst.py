@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 
 Path("simulation_result.json").write_text(json.dumps({
-    "pnl_usd": 0.0, "pool_impact_pct": 0.0,
-    "note": "replace with a local donation/redeem cache simulation"
+    "status": "inconclusive", "reproduction": False,
+    "invariant_violated": False, "artificial_conditions": None,
+    "pnl_usd": None, "fees_costs_usd": None,
+    "error": "operator_stake_pool_donate_redeem_sequence_required",
 }), encoding="utf-8")

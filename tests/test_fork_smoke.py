@@ -6,6 +6,7 @@ scorer and the fail-closed unavailable path.
 """
 
 import json
+import runpy
 from types import SimpleNamespace
 
 from defi_recon import cli
@@ -128,6 +129,37 @@ def test_local_fork_smoke_without_validator_fails_closed():
     assert finding.state == "candidate"
     assert "simulation_not_verified" in finding.verification_gates["blocking_reasons"]
     assert finding.exploitable is False
+
+
+def test_architecture_template_without_protocol_sequence_is_inconclusive(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    class Process:
+        returncode = 0
+
+        def wait(self, timeout):
+            return None
+
+        def terminate(self):
+            return None
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(
+        fork_sim.subprocess, "run",
+        lambda command, **kwargs: (runpy.run_path(command[1]),
+                                   type("Result", (), {"returncode": 0})())[1],
+    )
+    result = run_simulation(
+        {"architecture": "launchpad", "fork_accounts": ["POOL"]},
+        {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, dry_run=False,
+    )
+    assert result.status == "inconclusive"
+    assert result.error == "operator_launch_pool_sequence_required"
+    assert result.reproduction is False
+    assert result.invariant_violated is False
+    assert result.cloned_accounts == ["POOL"]
 
 
 def test_verify_from_recon_no_dry_run_forwards_local_execution(tmp_path, monkeypatch):

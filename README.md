@@ -398,6 +398,18 @@ Somente `status: verified` junto com `reproduction: true` e
 resultado ausente/inválido ou sequência não implementada permanece
 `inconclusive`.
 
+O formato operacional recomendado é
+`scripts/<protocol>_<architecture>.py`, por exemplo
+`scripts/kamino_lending_cdp.py`, `scripts/marginfi_lending_cdp.py`,
+`scripts/pumpfun_launchpad.py` ou `scripts/allbridge_bridge.py`. O caminho
+deve ser passado no campo `simulation_script` do case/override; o executor não
+procura nem escolhe um script por nome de protocolo. O script é executado como
+processo local no fork, e deve gravar o JSON no caminho indicado por
+`simulation_result_path` (ou `simulation_result.json` no diretório de trabalho).
+Os templates embutidos por arquitetura apenas gravam o erro
+`operator_<architecture>_sequence_required` e permanecem inconclusivos até o
+operador fornecer a sequência específica.
+
 ### Estados de verificação
 
 `candidate` é o estado inicial. `verified_invariant` significa que a
