@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ..models import SimulationResult, verification_level_for_simulation
+from .autonomous_sequence import build_sequence_plan, execute_plan
 from .simulation_templates import template_for_architecture
 
 
@@ -500,6 +501,7 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         [item for item in (case.get("fork_accounts") or []) if isinstance(item, str) and item] +
         _case_program_ids(case)))
     script = simulation_script_for_case(case)
+    autonomous_plan = build_sequence_plan(case)
     script_sha256, script_version = _script_metadata(script)
     data_source = _data_source_for_case(case, script)
     job_dir: Path | None = None
@@ -533,6 +535,7 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
                      else [str(script)] if script else []),
         "result_path": result_path,
         "data_source": data_source,
+        "autonomous_sequence_plan": autonomous_plan.to_dict(),
     }
     if path_error:
         if job_dir:
@@ -602,20 +605,40 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         return SimulationResult(fork=fork_name, status="inconclusive", error="simulation_script_missing",
                                  cloned_accounts=accounts, validator_command=cmd, **metadata)
 
+    autonomous_result = None
+    if autonomous_plan.status == "ready":
+        try:
+            autonomous_result = execute_plan(case, autonomous_plan,
+                                             rpc_url=rpc_url,
+                                             fork_accounts=accounts,
+                                             validator_process=proc)
+        except Exception:
+            autonomous_result = None
+        if autonomous_result is not None:
+            data_source = "operator_script"
+            metadata["data_source"] = data_source
+            metadata["command"] = ["autonomous_sequence", str(case.get("protocol") or "unknown")]
+            Path(result_path).write_text(json.dumps(autonomous_result, ensure_ascii=False) + "\n",
+                                         encoding="utf-8")
+
     try:
-        command = [sys.executable, script] if str(script).lower().endswith(".py") else [script]
-        run_kwargs: dict[str, Any] = {
-            "timeout": timeout_s,
-            "check": False,
-            "env": _sanitized_child_env(accounts, result_path, case, rpc_url),
-            "cwd": str(job_dir or Path(script).resolve().parent),
-        }
-        preexec = _resource_preexec(timeout_s, memory_mb)
-        if preexec is not None:
-            run_kwargs["preexec_fn"] = preexec
-            run_kwargs["start_new_session"] = True
-        script_result = subprocess.run(command, **run_kwargs)
-        if getattr(script_result, "returncode", 0) != 0:
+        command = ([sys.executable, script] if str(script).lower().endswith(".py") else [script]) \
+            if autonomous_result is None else None
+        if autonomous_result is not None:
+            script_result = None
+        else:
+            run_kwargs: dict[str, Any] = {
+                "timeout": timeout_s,
+                "check": False,
+                "env": _sanitized_child_env(accounts, result_path, case, rpc_url),
+                "cwd": str(job_dir or Path(script).resolve().parent),
+            }
+            preexec = _resource_preexec(timeout_s, memory_mb)
+            if preexec is not None:
+                run_kwargs["preexec_fn"] = preexec
+                run_kwargs["start_new_session"] = True
+            script_result = subprocess.run(command, **run_kwargs)
+        if script_result is not None and getattr(script_result, "returncode", 0) != 0:
             _stop_validator(proc)
             if job_dir:
                 shutil.rmtree(job_dir, ignore_errors=True)
