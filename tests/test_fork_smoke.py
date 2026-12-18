@@ -19,6 +19,16 @@ from defi_recon.phase2.hypothesis import generate_hypotheses
 from defi_recon.phase2.scorer import finalize_finding
 
 
+def _runpy_in_cwd(command, kwargs):
+    original = os.getcwd()
+    try:
+        os.chdir(kwargs["cwd"])
+        runpy.run_path(command[1])
+    finally:
+        os.chdir(original)
+    return type("Result", (), {"returncode": 0})()
+
+
 def test_local_fork_smoke_verified_result_advances_state(tmp_path, monkeypatch):
     result_path = tmp_path / "simulation_result.json"
     script = tmp_path / "run_case.py"
@@ -104,6 +114,33 @@ def test_local_fork_smoke_verified_result_advances_state(tmp_path, monkeypatch):
     assert finding.state == "economic_impact_confirmed"
     assert finding.economic_impact["net_usd"] == 10
     assert finding.fork_accounts == ["POOL", "ORACLE"]
+    assert simulation.data_source == "operator_script"
+    assert finding.verification_level == "real_verification"
+    assert finding.verification_level_reason == "operator_script_observed"
+
+
+def test_operator_script_without_executor_proof_remains_candidate():
+    from defi_recon.models import SimulationResult
+    from defi_recon.phase2.cap_check import check_caps
+
+    simulation = SimulationResult(
+        fork="local", status="verified", reproduction=True,
+        invariant_violated=True, caps_bypassed=True,
+        data_source="operator_script", simulation_script="operator_sequence.py",
+        artificial_conditions=False, pnl_usd=20.0, fees_costs_usd=2.0,
+        economic={"pnl_usd": 20.0, "fees_costs_usd": 2.0,
+                  "slippage_usd": 1.0, "capital_usd": 5.0},
+        independent_validation={}, observed={}, evidence=[],
+    )
+    case = {"id": "operator-missing-proof", "architecture": "amm",
+            "risk_surface": {}}
+    finding = finalize_finding(case, generate_hypotheses(case), [], simulation,
+                               check_caps(case, simulation), {"phase2": {"severity": {}}})
+    assert finding.state == "candidate"
+    assert finding.verification_level != "real_verification"
+    assert "observed_state_missing" in finding.verification_gates["blocking_reasons"]
+    assert "simulation_evidence_missing" in finding.verification_gates["blocking_reasons"]
+    assert "independent_validation_missing" in finding.verification_gates["blocking_reasons"]
 
 
 def test_local_fork_missing_script_is_inconclusive_with_context(monkeypatch):
@@ -172,8 +209,7 @@ def test_architecture_template_without_protocol_sequence_is_inconclusive(tmp_pat
     monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
     monkeypatch.setattr(
         fork_sim.subprocess, "run",
-        lambda command, **kwargs: (runpy.run_path(command[1]),
-                                   type("Result", (), {"returncode": 0})())[1],
+        lambda command, **kwargs: _runpy_in_cwd(command, kwargs),
     )
     result = run_simulation(
         {"architecture": "launchpad", "fork_accounts": ["POOL"]},
@@ -395,9 +431,10 @@ def test_executor_observation_and_independent_validation_can_promote():
 
     simulation = SimulationResult(
         fork="local", status="verified", reproduction=True,
-        invariant_violated=True, caps_bypassed=True, pnl_usd=20,
-        fees_costs_usd=2, data_source="operator_script",
-        artificial_conditions=False,
+            invariant_violated=True, caps_bypassed=True, pnl_usd=20,
+            fees_costs_usd=2, data_source="operator_script",
+            simulation_script="operator_sequence.py",
+            artificial_conditions=False,
         observed={"cap_exceeded": True, "invariant_violated": True},
         evidence=[{"account": "POOL", "slot": 11, "diff": {"lamports": {"before": 1, "after": 2}}}],
         independent_validation={"passed": True, "status": "valid"},
@@ -410,6 +447,8 @@ def test_executor_observation_and_independent_validation_can_promote():
                                check_caps(case, simulation), {"phase2": {"severity": {}}})
     assert finding.state == "economic_impact_confirmed", (finding.economic_impact,
                                                             finding.verification_gates)
+    assert finding.verification_level == "real_verification"
+    assert finding.verification_level_reason == "operator_script_observed"
     assert finding.economic_impact["net_usd"] == 12
 
 
@@ -452,6 +491,43 @@ def test_executor_observation_is_idempotent_without_duplicate_evidence():
     evidence = first[1][0]
     assert set(("account", "slot", "before", "after", "diff", "criterion")) <= set(evidence)
     assert evidence["criterion"] == "executor_state_diff"
+
+
+def test_identical_snapshots_produce_no_evidence():
+    from defi_recon.phase2.fork_sim import _observed_diff
+
+    snapshot = {"slot": 10, "slot_reference": 10,
+                "accounts": {"POOL": {"lamports": 100}}}
+    observed, evidence = _observed_diff(snapshot, snapshot)
+    assert observed["diff"] == {}
+    assert evidence == []
+
+
+def test_inconsistent_slots_fail_closed():
+    from defi_recon.phase2.fork_sim import _observed_diff
+
+    before = {"slot": 11, "accounts": {"POOL": {"lamports": 100}}}
+    after = {"slot": 10, "accounts": {"POOL": {"lamports": 90}}}
+    assert _observed_diff(before, after) == ({}, [])
+
+
+def test_evidence_that_does_not_match_observed_state_cannot_validate():
+    from defi_recon.phase2.fork_sim import _independent_validation
+
+    observed = {
+        "slot": 12,
+        "before": {"POOL": {"lamports": 100}},
+        "after": {"POOL": {"lamports": 90}},
+        "diff": {"POOL": {"lamports": {"before": 100, "after": 90}}},
+        "invariant_violated": True,
+    }
+    forged = [{"account": "POOL", "slot": 12,
+               "before": {"lamports": 100}, "after": {"lamports": 1},
+               "diff": {"lamports": {"before": 100, "after": 1}},
+               "criterion": "executor_state_diff"}]
+    result = _independent_validation({"invariant_violated": True}, observed, {}, forged)
+    assert result["passed"] is False
+    assert result["provenance"]["evidence_status"] == "missing_or_invalid"
 
 
 def test_script_supplied_evidence_is_not_independent_proof():
@@ -573,6 +649,22 @@ def test_synthetic_lending_fixture_is_not_economic_confirmation():
     assert finding.state == "verified_invariant"
     assert finding.data_source == "synthetic_fixture"
     assert finding.economic_impact["data_source"] == "synthetic_fixture"
+    assert finding.verification_level == "synthetic_simulation"
+    assert finding.verification_level_reason == "synthetic_fixture_not_promoted"
+
+
+def test_dry_run_is_recon_only_and_never_promotes():
+    from defi_recon.models import SimulationResult
+
+    simulation = SimulationResult(fork="dry_run", status="dry_run",
+                                  verification_level="recon_only",
+                                  verification_level_reason="dry_run")
+    case = {"id": "recon-only", "architecture": "amm", "risk_surface": {}}
+    finding = finalize_finding(case, generate_hypotheses(case), [], simulation,
+                               False, {"phase2": {"severity": {}}})
+    assert finding.verification_level == "recon_only"
+    assert finding.verification_level_reason == "dry_run"
+    assert finding.state == "candidate"
 
 
 def test_real_data_source_is_rejected_by_local_executor():
@@ -600,8 +692,7 @@ def test_protocol_without_reference_sequence_falls_back_inconclusive(tmp_path, m
     monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
     monkeypatch.setattr(
         fork_sim.subprocess, "run",
-        lambda command, **kwargs: (runpy.run_path(command[1]),
-                                   type("Result", (), {"returncode": 0})())[1],
+        lambda command, **kwargs: _runpy_in_cwd(command, kwargs),
     )
     result = run_simulation(
         {"protocol": "unknown_protocol", "architecture": "launchpad", "fork_accounts": ["POOL"]},
@@ -687,6 +778,40 @@ def test_script_timeout_fails_closed_and_preserves_metadata(tmp_path, monkeypatc
     assert result.status == "inconclusive"
     assert result.error == "simulation_script_timeout"
     assert result.simulation_script_sha256
+
+
+def test_default_result_paths_are_isolated_between_jobs(tmp_path, monkeypatch):
+    from defi_recon.phase2 import fork_sim
+
+    script = tmp_path / "job.py"
+    script.write_text("pass\n", encoding="utf-8")
+
+    class Process:
+        returncode = 0
+        def wait(self, timeout):
+            return None
+        def terminate(self):
+            return None
+
+    snapshot = {"slot": 1, "accounts": {"POOL": {"lamports": 1}}}
+    monkeypatch.setattr(fork_sim.shutil, "which", lambda _: "validator")
+    monkeypatch.setattr(fork_sim.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(fork_sim, "_read_fork_state", lambda *a, **k: dict(snapshot))
+
+    def execute(_command, **kwargs):
+        Path(kwargs["env"]["DEFI_RECON_SIMULATION_RESULT_PATH"]).write_text(
+            json.dumps({"status": "inconclusive", "reproduction": False,
+                        "invariant_violated": False, "pnl_usd": None,
+                        "fees_costs_usd": None}), encoding="utf-8")
+        return type("Result", (), {"returncode": 0})()
+
+    monkeypatch.setattr(fork_sim.subprocess, "run", execute)
+    case = {"fork_accounts": ["POOL"], "simulation_script": str(script)}
+    first = run_simulation(case, {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
+    second = run_simulation(case, {}, {"SOLANA_TEST_VALIDATOR_BIN": "validator"}, False)
+    assert first.result_path != second.result_path
+    assert not Path(first.result_path).exists()
+    assert not Path(second.result_path).exists()
 
 
 def test_result_path_traversal_is_rejected_before_script_execution(tmp_path, monkeypatch):

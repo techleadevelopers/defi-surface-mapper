@@ -13,6 +13,7 @@ from ..phase1.source_intel import (
     incident_provider_log,
     search_incidents,
 )
+from ..evidence import evidence_intelligence
 
 try:
     import requests
@@ -219,6 +220,21 @@ def verify_finding(record: dict[str, Any], evidence: list[dict[str, Any]],
     """
     verification: list[dict[str, Any]] = []
     env = env or {}
+    # P2 is provenance analysis.  It may improve evidence quality and expose
+    # conflicts, but it is intentionally separate from phase-2 promotion.
+    intelligence = evidence_intelligence(
+        [item for item in (record.get("search_evidence") or [])
+         if isinstance(item, dict)] +
+        [item for item in evidence if isinstance(item, dict)]
+    )
+    anomalies = record.get("temporal_anomalies") or []
+    intelligence["reassessment_required"] = any(
+        isinstance(item, dict) and item.get("type") in {
+            "upgrade_authority_changed", "bytecode_changed", "program_changed",
+        }
+        for item in anomalies
+    )
+    record["evidence_intelligence"] = intelligence
     if env:
         term = record.get("protocol_id") or record.get("id") or ""
         provider_results = search_incidents(term, config=record.get("config"), env=env)

@@ -13,13 +13,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 from pathlib import Path
 from typing import Any
 
-from ..models import SimulationResult
+from ..models import SimulationResult, verification_level_for_simulation
 from .simulation_templates import template_for_architecture
 
 
@@ -146,6 +147,10 @@ def _executor_economic_assessment(economic: dict[str, Any]) -> dict[str, Any]:
 def _observed_diff(before: dict[str, Any], after: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     if not before or not after:
         return {}, []
+    before_slot = before.get("slot")
+    after_slot = after.get("slot")
+    if not isinstance(before_slot, int) or not isinstance(after_slot, int) or after_slot < before_slot:
+        return {}, []
     before_accounts = before.get("accounts", {})
     after_accounts = after.get("accounts", {})
     diff: dict[str, Any] = {}
@@ -205,6 +210,12 @@ def _independent_validation(declared: dict[str, Any], observed: dict[str, Any],
         and isinstance(item.get("after"), dict)
         and isinstance(item.get("diff"), dict)
         and isinstance(item.get("criterion"), str)
+        and item.get("slot") == observed.get("slot")
+        and item.get("account") in observed.get("before", {})
+        and item.get("account") in observed.get("after", {})
+        and item.get("before") == observed.get("before", {}).get(item.get("account"))
+        and item.get("after") == observed.get("after", {}).get(item.get("account"))
+        and item.get("diff") == observed.get("diff", {}).get(item.get("account"))
         for item in evidence
     )
     result["provenance"]["evidence_status"] = "valid" if evidence_valid else "missing_or_invalid"
@@ -252,8 +263,10 @@ def _script_metadata(script: str | None) -> tuple[str | None, str | None]:
     return digest, match.group(1).decode("utf-8", "replace") if match else "unknown"
 
 
-def _data_source_for_case(case: dict[str, Any], script: str | None) -> str:
+def _data_source_for_case(case: dict[str, Any], script: str | None) -> str | None:
     """Classify provenance without treating a local script as real-chain data."""
+    if not script:
+        return None
     explicit = case.get("data_source")
     if explicit in {"synthetic_fixture", "operator_script", "real"}:
         return explicit
@@ -475,11 +488,13 @@ def _stop_validator(proc: Any) -> None:
 
 def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) -> SimulationResult:
     if dry_run:
-        return SimulationResult(fork="dry_run", status="dry_run")
+        return SimulationResult(fork="dry_run", status="dry_run", verification_level="recon_only",
+                                verification_level_reason="dry_run")
     if case.get("data_source") == "real":
         return SimulationResult(fork="inconclusive", status="inconclusive",
                                 error="real_data_source_not_allowed_in_local_fork",
-                                data_source="real")
+                                data_source="real", verification_level="recon_only",
+                                verification_level_reason="real_data_source_not_allowed_in_local_fork")
 
     accounts = list(dict.fromkeys(
         [item for item in (case.get("fork_accounts") or []) if isinstance(item, str) and item] +
@@ -487,8 +502,16 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
     script = simulation_script_for_case(case)
     script_sha256, script_version = _script_metadata(script)
     data_source = _data_source_for_case(case, script)
-    raw_result_path = case.get("simulation_result_path") or "simulation_result.json"
-    result_path_obj, path_error = _validate_result_path(raw_result_path, script, case)
+    job_dir: Path | None = None
+    if case.get("simulation_result_path"):
+        raw_result_path = case["simulation_result_path"]
+        path_case = case
+    else:
+        job_dir = Path(tempfile.mkdtemp(prefix="defi-recon-sim-"))
+        raw_result_path = str(job_dir / "simulation_result.json")
+        path_case = {**case, "simulation_result_dir": str(job_dir),
+                     "simulation_job_dir": str(job_dir)}
+    result_path_obj, path_error = _validate_result_path(raw_result_path, script, path_case)
     result_path = str(result_path_obj or raw_result_path)
     timeout_s = _script_timeout(cfg, env)
     memory_mb = _script_memory_mb(cfg, env)
@@ -512,26 +535,42 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         "data_source": data_source,
     }
     if path_error:
+        if job_dir:
+            shutil.rmtree(job_dir, ignore_errors=True)
         return SimulationResult(fork=fork_name, status="inconclusive", error=path_error,
                                 cloned_accounts=accounts, validator_command=cmd, **metadata)
     if not accounts and not script:
+        if job_dir:
+            shutil.rmtree(job_dir, ignore_errors=True)
         return SimulationResult(fork=fork_name, status="inconclusive",
                                  error="fork_accounts_missing",
-                                 cloned_accounts=[], validator_command=cmd, **metadata)
+                                 cloned_accounts=[], validator_command=cmd,
+                                 verification_level_reason="fork_accounts_missing", **metadata)
     if not script:
+        if job_dir:
+            shutil.rmtree(job_dir, ignore_errors=True)
         return SimulationResult(fork=fork_name, status="inconclusive",
                                 error="operator_sequence_required", cloned_accounts=accounts,
-                                validator_command=[], **metadata)
+                                validator_command=[], verification_level_reason="operator_sequence_required",
+                                **metadata)
     if not validator_available(cfg, env):
+        if job_dir:
+            shutil.rmtree(job_dir, ignore_errors=True)
         return SimulationResult(fork="unavailable", status="unavailable",
-                                cloned_accounts=accounts, validator_command=cmd, **metadata)
+                                cloned_accounts=accounts, validator_command=cmd,
+                                verification_level_reason="simulation_unavailable", **metadata)
     if not accounts:
+        if job_dir:
+            shutil.rmtree(job_dir, ignore_errors=True)
         return SimulationResult(fork=fork_name, status="inconclusive",
                                 error="fork_accounts_missing", cloned_accounts=[],
-                                validator_command=cmd, **metadata)
+                                validator_command=cmd, verification_level_reason="fork_accounts_missing",
+                                **metadata)
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if getattr(proc, "returncode", None) not in (None, 0):
+            if job_dir:
+                shutil.rmtree(job_dir, ignore_errors=True)
             return SimulationResult(fork="error", status="error", error="validator_nonzero_exit",
                                     cloned_accounts=accounts, validator_command=cmd, **metadata)
     except Exception:
@@ -539,6 +578,8 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
             proc.kill()
         except (UnboundLocalError, AttributeError, OSError):
             pass
+        if job_dir:
+            shutil.rmtree(job_dir, ignore_errors=True)
         return SimulationResult(fork="error", status="error", error="validator_failed_or_timeout",
                                 cloned_accounts=accounts, validator_command=cmd, **metadata)
 
@@ -556,6 +597,8 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
 
     if not script or not os.path.exists(script):
         _stop_validator(proc)
+        if job_dir:
+            shutil.rmtree(job_dir, ignore_errors=True)
         return SimulationResult(fork=fork_name, status="inconclusive", error="simulation_script_missing",
                                  cloned_accounts=accounts, validator_command=cmd, **metadata)
 
@@ -565,7 +608,7 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
             "timeout": timeout_s,
             "check": False,
             "env": _sanitized_child_env(accounts, result_path, case, rpc_url),
-            "cwd": str(Path(script).resolve().parent),
+            "cwd": str(job_dir or Path(script).resolve().parent),
         }
         preexec = _resource_preexec(timeout_s, memory_mb)
         if preexec is not None:
@@ -574,14 +617,20 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         script_result = subprocess.run(command, **run_kwargs)
         if getattr(script_result, "returncode", 0) != 0:
             _stop_validator(proc)
+            if job_dir:
+                shutil.rmtree(job_dir, ignore_errors=True)
             return SimulationResult(fork=fork_name, status="inconclusive", error="simulation_script_nonzero_exit",
                                     cloned_accounts=accounts, validator_command=cmd, **metadata)
     except subprocess.TimeoutExpired:
         _stop_validator(proc)
+        if job_dir:
+            shutil.rmtree(job_dir, ignore_errors=True)
         return SimulationResult(fork=fork_name, status="inconclusive", error="simulation_script_timeout",
                                 cloned_accounts=accounts, validator_command=cmd, **metadata)
     except Exception:
         _stop_validator(proc)
+        if job_dir:
+            shutil.rmtree(job_dir, ignore_errors=True)
         return SimulationResult(fork=fork_name, status="inconclusive", error="simulation_script_failed",
                                 cloned_accounts=accounts, validator_command=cmd, **metadata)
 
@@ -596,6 +645,8 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         sim = json.loads(raw_result.decode("utf-8")) or {}
     except (OSError, ValueError):
         _stop_validator(proc)
+        if job_dir:
+            shutil.rmtree(job_dir, ignore_errors=True)
         error = "simulation_result_too_large" if "result_file" in locals() and result_file.exists() \
             and result_file.stat().st_size > MAX_SIMULATION_RESULT_BYTES else "simulation_result_missing_or_invalid"
         return SimulationResult(fork=fork_name, status="inconclusive", error=error,
@@ -603,6 +654,8 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
     valid_schema, schema_error = _validate_result_schema(sim)
     if not valid_schema:
         _stop_validator(proc)
+        if job_dir:
+            shutil.rmtree(job_dir, ignore_errors=True)
         return SimulationResult(fork=fork_name, status="inconclusive", error=schema_error,
                                  cloned_accounts=accounts, validator_command=cmd, **metadata)
     status = str(sim.get("status") or "inconclusive")
@@ -690,5 +743,8 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         simulation_evidence=evidence,
         economic_assessment=economic,
     )
+    result.verification_level, result.verification_level_reason = verification_level_for_simulation(result)
     _stop_validator(proc)
+    if job_dir:
+        shutil.rmtree(job_dir, ignore_errors=True)
     return result

@@ -184,6 +184,10 @@ def _merge_override(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
 
 def cmd_override(args, cfg, env):
     command = getattr(args, "override_cmd", None)
+    if command == "research":
+        if getattr(args, "research_cmd", None) != "add":
+            raise ValueError("research command must be add")
+        return _cmd_override_research_add(args)
     path = getattr(args, "out", None) or "manual_overrides.jsonl"
     records = load_jsonl(path) if os.path.exists(path) else []
     if command == "list":
@@ -278,6 +282,104 @@ def _entity_values(record: dict[str, Any], collection: str, key: str) -> list[st
         values.extend(item for item in (record.get("program_ids") or [])
                       if isinstance(item, str) and item)
     return list(dict.fromkeys(values))
+
+
+def _research_reference_available(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    value = value.strip()
+    if re.match(r"^https?://", value, re.IGNORECASE):
+        return True
+    return Path(value).is_file()
+
+
+def _research_script_text(manifest: dict[str, Any]) -> str:
+    encoded = json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2)
+    return f'''"""Generated protocol-research runner (fail-closed).
+
+The manifest is complete, but this file does not invent protocol instructions.
+An operator/Codex must implement execute_real_sequence() from the cited IDL and
+source before this runner can produce executor-observable evidence.
+"""
+import json
+import os
+from pathlib import Path
+
+SIMULATION_SCRIPT_VERSION = "research-runner-1"
+RESEARCH_MANIFEST = {encoded}
+
+
+def execute_real_sequence():
+    raise NotImplementedError(
+        "real protocol instructions must be implemented from RESEARCH_MANIFEST"
+    )
+
+
+def main():
+    result = {{
+        "status": "inconclusive",
+        "error": "real_protocol_sequence_required",
+        "reference_only": False,
+        "data_source": "operator_script",
+        "reproduction": False,
+        "invariant_violated": False,
+        "caps_bypassed": None,
+        "pnl_usd": None,
+        "fees_costs_usd": None,
+        "net_usd": None,
+        "message": "pesquisa registrada; execute_real_sequence requer implementação das instruções reais",
+    }}
+    path = Path(os.environ.get("DEFI_RECON_SIMULATION_RESULT_PATH", "simulation_result.json"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, ensure_ascii=False, sort_keys=True) + "\\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def _cmd_override_research_add(args):
+    protocol = _clean_protocol(args.protocol)
+    architecture = str(args.architecture or "").strip().lower()
+    if not protocol or not architecture:
+        raise ValueError("research requires --protocol and --architecture")
+    fields = {
+        "idl": getattr(args, "idl", None),
+        "source": getattr(args, "source", None),
+        "invariant": getattr(args, "invariant", None),
+        "exploit": getattr(args, "exploit", None),
+    }
+    complete = (_research_reference_available(fields["idl"]) and
+                _research_reference_available(fields["source"]) and
+                all(isinstance(fields[key], str) and fields[key].strip()
+                    for key in ("invariant", "exploit")))
+    research_path = Path(getattr(args, "research_out", None) or
+                         Path("research") / f"{protocol}_{architecture}.json")
+    research_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest = {"protocol": protocol, "architecture": architecture, **fields}
+    record = {**manifest, "status": "complete" if complete else "insufficient",
+              "generated_script": None, "reason": None}
+    if not complete:
+        record["reason"] = f"pesquisa insuficiente para {protocol}; operador fornece o script (modo A)"
+        research_path.write_text(json.dumps(record, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                                 encoding="utf-8")
+    else:
+        script_path = Path(getattr(args, "script_out", None) or
+                           Path("scripts") / f"{protocol}_{architecture}.py")
+        script_path.parent.mkdir(parents=True, exist_ok=True)
+        script_path.write_text(_research_script_text(manifest), encoding="utf-8")
+        record["generated_script"] = str(script_path)
+        record["data_source"] = "operator_script"
+        record["reference_only"] = False
+        record["reason"] = "generated_fail_closed_runner_requires_real_sequence_implementation"
+        research_path.write_text(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n",
+                                 encoding="utf-8")
+    output = {**record, "research_path": str(research_path)}
+    if getattr(args, "json", False):
+        print(json.dumps(output, ensure_ascii=False, sort_keys=True))
+    return output
 
 
 def load_config(path: str) -> dict:
@@ -834,6 +936,7 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     caps = check_caps(rec, sim)
     finding = finalize_finding(rec, hs, ev, sim, caps, cfg)
     finding.verification = verify_finding(rec, finding.evidence, env)
+    finding.evidence_intelligence = rec.get("evidence_intelligence", {})
     finding.incident_providers = rec.get("incident_providers", [])
     finding.onchain_observation = rec.get("onchain_observation", {})
     finding.unverified_mentions = rec.get("unverified_mentions", [])
@@ -939,6 +1042,18 @@ def main(argv=None):
     oa.add_argument("--out", default="manual_overrides.jsonl")
     oa.add_argument("--id")
     oa.add_argument("--json", action="store_true")
+    orp = osub.add_parser("research")
+    rsub = orp.add_subparsers(dest="research_cmd", required=True)
+    ora = rsub.add_parser("add")
+    ora.add_argument("--protocol", required=True)
+    ora.add_argument("--architecture", choices=("amm", "lending_cdp", "stake_pool", "bridge", "launchpad"), required=True)
+    ora.add_argument("--idl")
+    ora.add_argument("--source")
+    ora.add_argument("--invariant")
+    ora.add_argument("--exploit")
+    ora.add_argument("--research-out")
+    ora.add_argument("--script-out")
+    ora.add_argument("--json", action="store_true")
     ol = osub.add_parser("list"); ol.add_argument("--out", default="manual_overrides.jsonl"); ol.add_argument("--json", action="store_true")
     od = osub.add_parser("remove"); od.add_argument("id"); od.add_argument("--out", default="manual_overrides.jsonl"); od.add_argument("--json", action="store_true")
     st = sub.add_parser("storage")

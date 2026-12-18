@@ -145,6 +145,7 @@ class ReconRecord:
     precision_gates: list[dict[str, Any]] = field(default_factory=list)
     evidence_basis: dict[str, list[str]] = field(default_factory=dict)
     evidence_origins: dict[str, list[str]] = field(default_factory=dict)
+    evidence_intelligence: dict[str, Any] = field(default_factory=dict)
     gates_passed: bool = False
     confidence: str = "low"
     scheduler_priority: str = "P3"
@@ -195,6 +196,8 @@ class SimulationResult:
     observed_state: dict[str, Any] = field(default_factory=dict)
     simulation_evidence: list[dict[str, Any]] = field(default_factory=list)
     economic_assessment: dict[str, Any] = field(default_factory=dict)
+    verification_level: str = "recon_only"
+    verification_level_reason: str = "not_verified"
 
 
 @dataclass
@@ -250,11 +253,47 @@ class FindingRecord:
     verification_gates: dict[str, Any] = field(default_factory=dict)
     evidence_basis: Optional[str] = None
     evidence_origins: list[str] = field(default_factory=list)
+    evidence_intelligence: dict[str, Any] = field(default_factory=dict)
     fork_accounts: list[str] = field(default_factory=list)
     fork_accounts_reason: Optional[str] = None
+    verification_level: str = "recon_only"
+    verification_level_reason: str = "not_verified"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def verification_level_for_simulation(simulation: Any) -> tuple[str, str]:
+    """Return the strongest level independently supported by a simulation."""
+    status = getattr(simulation, "status", None)
+    data_source = getattr(simulation, "data_source", None)
+    error = getattr(simulation, "error", None)
+    if status == "dry_run" or status == "unavailable":
+        return "recon_only", error or ("dry_run" if status == "dry_run" else "simulation_unavailable")
+    if data_source == "synthetic_fixture" or getattr(simulation, "reference_only", False):
+        return "synthetic_simulation", error or "synthetic_fixture_not_promoted"
+    if not getattr(simulation, "simulation_script", None):
+        return "recon_only", error or "simulation_not_available"
+    observed = getattr(simulation, "observed_state", None) or getattr(simulation, "observed", None)
+    evidence = getattr(simulation, "simulation_evidence", None) or getattr(simulation, "evidence", None)
+    independent = getattr(simulation, "independent_validation", None)
+    net_usd = getattr(simulation, "net_usd", None)
+    if net_usd is None and isinstance(getattr(simulation, "economic", None), dict):
+        economic = simulation.economic
+        net_usd = economic.get("net_usd")
+        if net_usd is None and all(isinstance(economic.get(key), (int, float))
+                                   for key in ("pnl_usd", "fees_costs_usd", "slippage_usd", "capital_usd")):
+            net_usd = (economic["pnl_usd"] - economic["fees_costs_usd"]
+                       - economic["slippage_usd"] - economic["capital_usd"])
+    real_verified = (
+        data_source == "operator_script" and status == "verified" and bool(observed) and bool(evidence)
+        and isinstance(independent, dict) and independent.get("passed") is True
+        and isinstance(net_usd, (int, float)) and net_usd > 0
+        and getattr(simulation, "artificial_conditions", None) is False
+    )
+    if real_verified:
+        return "real_verification", "operator_script_observed"
+    return "recon_only", error or "operator_script_not_verified"
 
 
 def write_jsonl(path: str, records: list[Any]) -> None:
