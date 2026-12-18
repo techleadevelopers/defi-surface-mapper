@@ -34,6 +34,8 @@ class ProgramInfo:
     program_data: Optional[str] = None
     upgrade_authority: Optional[str] = None
     bytecode_hash: Optional[str] = None
+    program_account_hash: Optional[str] = None
+    idl_compatibility: dict[str, Any] = field(default_factory=dict)
     source_available: Optional[bool] = None
     verified_deployment: Optional[bool] = None
 
@@ -132,6 +134,7 @@ class ReconRecord:
     idl_url: Optional[str] = None
     idl_repo_url: Optional[str] = None
     artifact_source: Optional[str] = None
+    deployment_binding: dict[str, Any] = field(default_factory=dict)
     idl: dict[str, Any] = field(default_factory=dict)
     source_snapshot: dict[str, Any] = field(default_factory=dict)
     contract_analysis: dict[str, Any] = field(default_factory=dict)
@@ -242,6 +245,7 @@ class FindingRecord:
     idl_url: Optional[str] = None
     idl_repo_url: Optional[str] = None
     artifact_source: Optional[str] = None
+    deployment_binding: dict[str, Any] = field(default_factory=dict)
     evidence: list[dict[str, Any]] = field(default_factory=list)
     simulation: SimulationResult = field(default_factory=SimulationResult)
     data_source: Optional[str] = None
