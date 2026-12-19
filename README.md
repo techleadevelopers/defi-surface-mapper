@@ -128,6 +128,13 @@ SHA-256 identificável.
 
 ### Runtime oficial no Fly.io
 
+O `Dockerfile` usa `python:3.12-slim-trixie`, cuja glibc Ã© compatÃ­vel com o
+binÃ¡rio distribuÃ­do, e baixa o `solana-verify` 0.6.1 como
+`bin/solana-verify-linux-x86_64.zip` diretamente do `raw.githubusercontent.com`.
+O binario nao e compilado durante o build: nao existe `cargo install
+solana-verify` nem stage Rust. Esse arquivo nao e um asset de GitHub Release;
+nao use `/releases/download` para baixa-lo.
+
 O `Dockerfile` Ã© a imagem Ãºnica do runtime oficial. Ela inclui Python, o
 toolchain Solana/SBF, `solana-verify` e inicia o serviÃ§o HTTP na porta 8080.
 O Colab nÃ£o participa da execuÃ§Ã£o oficial; pode apenas chamar a API e observar

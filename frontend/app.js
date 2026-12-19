@@ -18,9 +18,25 @@ async function health() {
 
 function addProgress(event) {
   if (event.type !== 'progress') return;
-  progressOutput.textContent += `${event.message}\n`;
+  const previous = progressOutput.querySelector('.progress-line.active');
+  if (previous) previous.classList.remove('active');
+
+  const line = document.createElement('span');
+  line.className = 'progress-line active';
+  const icon = String(event.icon || '');
+  const message = String(event.message || '');
+  if (icon && message.startsWith(icon)) {
+    const iconNode = document.createElement('span');
+    iconNode.className = 'progress-icon';
+    iconNode.textContent = icon;
+    line.appendChild(iconNode);
+    line.appendChild(document.createTextNode(message.slice(icon.length)));
+  } else {
+    line.textContent = message;
+  }
+  progressOutput.appendChild(line);
   progressOutput.scrollTop = progressOutput.scrollHeight;
-  statusText.textContent = event.message || 'Executando autonomous…';
+  statusText.textContent = message || 'Executando autonomous…';
 }
 
 function renderComplete(event) {
@@ -45,7 +61,11 @@ async function runAutonomous(payload) {
     stream.onmessage = (message) => {
       const event = JSON.parse(message.data);
       addProgress(event);
-      if (event.type === 'complete') renderComplete(event);
+      if (event.type === 'complete') {
+        const active = progressOutput.querySelector('.progress-line.active');
+        if (active) active.classList.remove('active');
+        renderComplete(event);
+      }
       if (event.type === 'error') { stream.close(); reject(new Error(event.error)); }
       if (event.type === 'complete') { stream.close(); resolve(event); }
     };

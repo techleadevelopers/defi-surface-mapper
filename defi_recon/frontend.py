@@ -78,8 +78,9 @@ def _stage_for_line(line: str) -> str:
 
 def _progress_event(line: str) -> dict[str, Any]:
     clean = line.rstrip("\r\n")
+    icon = clean[0] if clean[:1] in {"⬢", "⚠", "⚡", "◇", "∙"} else None
     return {"type": "progress", "stage": _stage_for_line(clean),
-            "message": clean, "status": "complete"}
+            "icon": icon, "message": clean, "status": "complete"}
 
 
 def _autonomous_args(payload: dict[str, Any]) -> tuple[list[str] | None, dict[str, Any] | None]:
@@ -122,8 +123,12 @@ def _run_autonomous(run_id: str, args: list[str], input_payload: dict[str, Any])
         state["command"] = command
         state["events"].append({"type": "started", "run_id": run_id})
     try:
-        process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, text=True, bufsize=1)
+        process_env = os.environ.copy()
+        process_env["DEFI_RECON_PROGRESS_STREAM"] = "1"
+        process_env["PYTHONUNBUFFERED"] = "1"
+        process = subprocess.Popen(command, cwd=ROOT, env=process_env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True, bufsize=1)
         with _RUNS_LOCK:
             state["process"] = process
         assert process.stdout is not None

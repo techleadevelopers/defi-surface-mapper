@@ -102,10 +102,22 @@ def _print_animated_progress(
 ) -> None:
     """Render milestones progressively only when stdout is an interactive TTY."""
     is_tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+    stream_progress = str(env.get("DEFI_RECON_PROGRESS_STREAM", "")).strip().lower() in {
+        "1", "true", "yes", "on"
+    }
     delay = max(0.0, min(int(step_delay_ms), 10000) / 1000.0)
-    if no_animation or not is_tty:
+    if no_animation or (not is_tty and not stream_progress):
         for line in terminal_scan_progress(finding, include_start=False).splitlines():
             print(_terminal_safe_text(line), flush=True)
+        return
+    if not is_tty:
+        # SSE/pipe clients cannot render carriage-return spinner frames. Keep
+        # the canonical terminal lines, but emit them one-by-one with the same
+        # configured pacing so the browser can animate the current stage.
+        for line in terminal_scan_progress(finding, include_start=False).splitlines():
+            print(_terminal_safe_text(line), flush=True)
+            if delay:
+                time.sleep(delay)
         return
     frames = ("\u2b22", "\u2b21", "\u2b22")
     for line in terminal_scan_progress(finding, include_start=False).splitlines():
@@ -517,6 +529,7 @@ def load_env() -> dict:
         "INCIDENT_GITHUB_ENABLED", "INCIDENT_HELIUS_ENABLED",
         "DEFI_RECON_STORAGE", "DEFI_RECON_SQLITE_PATH", "DATABASE_URL", "DRY_RUN", "LOG_LEVEL",
         "DEFI_RECON_UI_DELAY",
+        "DEFI_RECON_PROGRESS_STREAM",
         "TEMPORAL_ENABLED", "TEMPORAL_SLOT_RANGE", "TEMPORAL_LOOKBACK_SLOTS",
         "PRECISION_VERIFY_THRESHOLD", "PRECISION_EVIDENCE_QUALITY_MIN", "PRECISION_VERIFIABILITY_MIN",
         "RPC_MAX_RETRIES", "SOLANA_RPC_PUBLIC_URL",
