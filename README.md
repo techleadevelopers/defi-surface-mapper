@@ -904,6 +904,17 @@ liquidez ou reset, o finding permanece C com o bloqueio registrado.
 
 ### Binding IDL, bytecode e slot
 
+### Benchmark Sanctum e fechamento
+
+O benchmark Sanctum registra IA, IDL, source, contas, PDAs, hipóteses, planos,
+estado do fork, transações, snapshots before/after, validação independente e
+`exploit_results`. `N=0` é válido quando as tentativas e seus bloqueios são
+registrados. `operator_sequence_required` só é removido quando adapter, planos,
+fork, transações, before/after, validação independente e `real_verification`
+estão simultaneamente comprovados; caso contrário, o relatório permanece C.
+O relatório é gerado em `RELATORIO_BENCHMARK_SANCTUM.md` por
+`write_benchmark_report(...)` em `defi_recon.benchmark_sanctum`.
+
 ### Gerador P3 via OpenRouter
 
 O flag `IA` controla a camada de geração. O padrão é `IA=true`. Com
