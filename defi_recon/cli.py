@@ -61,6 +61,7 @@ from .phase1.temporal import snapshot, diff_snapshots, state_freshness
 from .phase1.queue import apply_queue
 from .phase1.precision import score_precision
 from .phase2.hypothesis import generate_hypotheses
+from .phase2.hypothesis_engine import build_hypothesis_inventory
 from .phase2.p3_generator import generate_security_hypotheses, generate_executable_p3_batch
 from .phase2.autonomous_sequence import build_sequence_plan
 from .phase2.static_analysis import analyze_static
@@ -1163,6 +1164,24 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
             rec["ai_security_analysis"]["reason"] = "all_providers_failed"
     else:
         rec["ai_security_analysis"] = _disabled_ai_result(ai_reason or "ai_disabled", hypotheses=True)
+    # Preserve every hypothesis in a materialisation inventory.  AI output is
+    # untrusted: without exact IDL args and resolver-confirmed accounts it is
+    # explicitly non-executable and cannot reach the signer.
+    ai_hypotheses = rec.get("ai_security_analysis", {}).get("hypotheses") \
+        if isinstance(rec.get("ai_security_analysis"), dict) else None
+    inventory_hypotheses = ai_hypotheses if isinstance(ai_hypotheses, list) and ai_hypotheses else hs
+    account_bindings: dict[str, Any] = {}
+    for source in (rec.get("accounts"), rec.get("fork_accounts")):
+        if isinstance(source, dict):
+            account_bindings.update(source)
+    resolved_accounts = rec.get("resolved_accounts")
+    rec["hypothesis_inventory"] = build_hypothesis_inventory(
+        inventory_hypotheses,
+        rec.get("idl") if isinstance(rec.get("idl"), dict) else {},
+        account_bindings,
+        resolved_accounts=resolved_accounts if isinstance(resolved_accounts, dict) else None,
+        program_id=rec.get("program_id"),
+    )
     if not ai_enabled:
         rec["ai_generation"] = _disabled_ai_result(ai_reason or "ai_disabled")
     if dry_run and ai_enabled and str(rec.get("protocol") or "").lower() == "hylo":
