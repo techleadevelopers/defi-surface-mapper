@@ -33,3 +33,4 @@ def test_terminal_progress_uses_finding_data():
     output = terminal_scan_progress(_finding())
     assert "program-1" in output
     assert "Extracted 27 instructions from IDL" in output
+    assert "⬢" in output
