@@ -128,6 +128,65 @@ def severity_from_pnl(pnl_usd: float | None, pool_impact_pct: float | None, cfg:
     return "info"
 
 
+_CANONICAL_SCAN_STATES = {
+    "not_assessed", "inconclusive", "no_viable_path_found", "candidate_found",
+    "confirmed", "rejected", "execution_error",
+}
+
+
+def canonical_scan_result(record: dict[str, Any], hypotheses: list[Any], sim: Any) -> dict[str, Any]:
+    """Build the single scan-state/counter contract used by all frontends."""
+    inventory = record.get("hypothesis_inventory") if isinstance(record.get("hypothesis_inventory"), dict) else {}
+    plans = inventory.get("plans") if isinstance(inventory.get("plans"), list) else []
+    ai = record.get("ai_security_analysis") if isinstance(record.get("ai_security_analysis"), dict) else {}
+    ai_hypotheses = ai.get("hypotheses") if isinstance(ai.get("hypotheses"), list) else []
+    generated = len(ai_hypotheses) if ai.get("status") == "ready" else 0
+    loaded = len(plans) if plans else len(hypotheses or [])
+    rejected_hypotheses = sum(1 for item in plans if item.get("status") == "hypothesis_not_executable")
+    executable = sum(1 for item in plans if item.get("status") == "ready")
+    valid = executable
+    results = list(getattr(sim, "exploit_results", []) or [])
+    statuses = [str(item.get("status", "")).lower() for item in results if isinstance(item, dict)]
+    confirmed = sum(1 for status in statuses if status in {"confirmed", "verified", "exploitable"})
+    rejected = sum(1 for status in statuses if status in {"rejected", "refuted", "no_viable_path_found"})
+    errors = sum(1 for status in statuses if status in {"error", "failed", "execution_error"})
+    inconclusive = sum(1 for status in statuses if status in {"inconclusive", "unverified", "not_assessed"})
+    attempted = len(results)
+    if confirmed or bool(getattr(sim, "reproduction", False) and getattr(sim, "invariant_violated", False)):
+        state = "confirmed"
+    elif errors or getattr(sim, "status", None) == "error":
+        state = "execution_error"
+    elif any(status in {"candidate", "candidate_found"} for status in statuses):
+        state = "candidate_found"
+    elif attempted and rejected == attempted:
+        state = "no_viable_path_found" if any(status == "no_viable_path_found" for status in statuses) else "rejected"
+    elif attempted and inconclusive:
+        state = "inconclusive"
+    elif executable == 0:
+        state = "not_assessed"
+    elif attempted == 0:
+        state = "inconclusive"
+    else:
+        state = "inconclusive"
+    counters = {
+        "hypotheses_generated": generated,
+        "hypotheses_loaded": loaded,
+        "hypotheses_valid": valid,
+        "hypotheses_rejected": rejected_hypotheses,
+        "hypotheses_executable": executable,
+        "scenarios_total": loaded,
+        "scenarios_attempted": attempted,
+        "execution_results": len(results),
+        "confirmed_exploits": confirmed,
+        "rejected_scenarios": rejected,
+        "inconclusive_scenarios": inconclusive,
+        "not_executable_scenarios": rejected_hypotheses,
+        "execution_errors": errors,
+    }
+    return {"state": state if state in _CANONICAL_SCAN_STATES else "inconclusive",
+            "counters": counters}
+
+
 def _hypothesis_quality(hypothesis: Any) -> dict[str, Any]:
     if isinstance(hypothesis, dict):
         return hypothesis
@@ -273,6 +332,7 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
     exploitable = economic["state"] == "economic_impact_confirmed"
     technical_exploitability = not technical_blocking_reasons
     economic_viability = economic["state"] == "economic_impact_confirmed"
+    scan_result = canonical_scan_result(record, hypotheses, sim)
     sev = severity_from_pnl(sim.pnl_usd, sim.pool_impact_pct, cfg) if exploitable else "info"
     severity_rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
     for doc in documented:
@@ -341,6 +401,8 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         ai_disabled_reason=getattr(sim, "ai_disabled_reason", None),
         autonomous_mode=getattr(sim, "autonomous_mode", "EXECUTION_READY"),
         autonomous_sequence_plan=dict(getattr(sim, "autonomous_sequence_plan", {}) or {}),
+        scan_state=scan_result["state"],
+        scan_counters=scan_result["counters"],
         evidence=evidence,
         simulation=sim,
         limits_bypassed=(caps_block is False),

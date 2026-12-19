@@ -21,6 +21,31 @@ def _simulation(finding: dict[str, Any]) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _scan_state(finding: dict[str, Any]) -> str:
+    value = finding.get("scan_state")
+    return value if value in {
+        "not_assessed", "inconclusive", "no_viable_path_found", "candidate_found",
+        "confirmed", "rejected", "execution_error",
+    } else "not_assessed"
+
+
+def _scan_counters(finding: dict[str, Any]) -> dict[str, Any]:
+    value = finding.get("scan_counters")
+    return value if isinstance(value, dict) else {}
+
+
+def _offensive_summary(state: str) -> str:
+    return {
+        "confirmed": "Offensive analysis complete — confirmed exploit paths detected",
+        "candidate_found": "Offensive analysis complete — candidate exploit paths detected",
+        "no_viable_path_found": "Offensive analysis complete — no viable exploit paths found",
+        "rejected": "Offensive analysis complete — scenarios rejected",
+        "execution_error": "Offensive analysis incomplete — execution error",
+        "inconclusive": "Offensive analysis inconclusive — validation incomplete",
+        "not_assessed": "Offensive analysis not assessed — no executable scenarios",
+    }.get(state, "Offensive analysis inconclusive — validation incomplete")
+
+
 def terminal_scan_progress(finding: dict[str, Any], *, include_start: bool = True) -> str:
     """Return ordered milestones; the CLI controls timing and animation."""
     simulation = _simulation(finding)
@@ -81,7 +106,10 @@ def terminal_scan_progress(finding: dict[str, Any], *, include_start: bool = Tru
         lines.append(f"\u26a1  Onchain observation: {exists} accounts exists=true \u00b7 getSlot={slots[0] if slots else 'N/A'} \u00b7 {errors} HTTPError")
     ai = finding.get("ai_security_analysis") if isinstance(finding.get("ai_security_analysis"), dict) else {}
     if ai:
-        lines.append(f"\u2b22  AI analysis: provider={_first(ai.get('provider'))} \u00b7 hypotheses={_first(ai.get('count'), '0')} \u00b7 status={_first(ai.get('status'))}")
+        count = ai.get("count")
+        if count is None and isinstance(ai.get("hypotheses"), list):
+            count = len(ai["hypotheses"])
+        lines.append(f"\u2b22  AI analysis: provider={_first(ai.get('provider'))} \u00b7 hypotheses={_first(count, '0')} \u00b7 status={_first(ai.get('status'))}")
     planner = finding.get("autonomous_sequence_plan") if isinstance(finding.get("autonomous_sequence_plan"), dict) else {}
     if planner:
         reason = planner.get("reason")
@@ -89,14 +117,12 @@ def terminal_scan_progress(finding: dict[str, Any], *, include_start: bool = Tru
         lines.append(line + (f" \u00b7 reason={reason}" if reason else ""))
     if simulation.get("status") or simulation.get("error"):
         lines.append(f"\u25c7  Fork validation: {_first(simulation.get('status'))}" + (f" \u00b7 {simulation.get('error')}" if simulation.get('error') else ""))
-    if not finding.get("exploit_results"):
-        lines.append("\u2219  Offensive analysis complete — no viable exploit paths detected")
-    else:
-        lines.append("\u26a0  Offensive analysis complete — candidate exploit paths detected")
+    lines.append(f"\u2219  {_offensive_summary(_scan_state(finding))}")
     lines.append("\u2b22  Offensive engine")
     confidence = finding.get("hypothesis_quality")
     confidence_text = f"{float(confidence) * 100:.0f}/100" if isinstance(confidence, (int, float)) else "N/A"
     lines.append(f"\u2b22  Scan complete. Severity={_first(finding.get('severity')).upper()} Kind={_first(finding.get('architecture')).upper()} Confidence={confidence_text} | Offensive: N/A")
+    lines.append(f"\u2219  Scan state: {_scan_state(finding)}")
     gates = finding.get("verification_gates") if isinstance(finding.get("verification_gates"), dict) else {}
     lines.append(f"\u2b22  Analysis summary: state={_first(finding.get('state'))} \u00b7 fallback_used={_first(finding.get('fallback_used'))} \u00b7 verification_level={_first(finding.get('verification_level'))} \u00b7 blocking={_csv(gates.get('blocking_reasons'))}")
     return "\n".join(lines)
@@ -122,6 +148,8 @@ def terminal_scan_report(finding: dict[str, Any], persisted: str | None = None) 
     repo_name = str(repo).rstrip("/").rsplit("/", 1)[-1] if repo else None
     provider = ai.get("provider") or (ai.get("provider_attempts") or [None])[0]
     hypothesis_count = ai.get("count")
+    if hypothesis_count is None and isinstance(ai.get("hypotheses"), list):
+        hypothesis_count = len(ai["hypotheses"])
     if hypothesis_count is None and isinstance(finding.get("hypothesis_inventory"), dict):
         hypothesis_count = finding["hypothesis_inventory"].get("count")
     accounts = onchain.get("accounts") if isinstance(onchain.get("accounts"), list) else []
@@ -148,10 +176,26 @@ def terminal_scan_report(finding: dict[str, Any], persisted: str | None = None) 
     validation_reason = simulation.get("error") or simulation.get("verification_level_reason")
     lines.append(f"Fork validation: {validation}" + (f" ({validation_reason})" if validation_reason else ""))
     exploit_count = len(finding.get("exploit_results") or [])
-    lines.append(f"Exploits:        {exploit_count} ({'no viable exploit paths detected' if exploit_count == 0 else 'candidate paths detected'})")
+    state = _scan_state(finding)
+    exploit_label = {
+        "no_viable_path_found": "no viable exploit paths found",
+        "rejected": "all attempted scenarios rejected",
+        "not_assessed": "not assessed",
+        "inconclusive": "inconclusive",
+        "execution_error": "execution error",
+    }.get(state, "confirmed exploit paths" if state == "confirmed" else "candidate paths detected")
+    lines.append(f"Exploits:        {exploit_count} ({exploit_label})")
     lines.append(f"Severity:        {_first(finding.get('severity')).upper()}")
     lines.append(f"Confidence:      {confidence_text}")
+    lines.append(f"Scan state:      {_scan_state(finding)}")
     lines.append(f"State:           {_first(finding.get('state'))} | fallback_used={_first(finding.get('fallback_used'))} | verification_level={_first(finding.get('verification_level'))}")
+    counters = _scan_counters(finding)
+    if counters:
+        keys = ("hypotheses_generated", "hypotheses_loaded", "hypotheses_valid", "hypotheses_rejected",
+                "hypotheses_executable", "scenarios_total", "scenarios_attempted", "execution_results",
+                "confirmed_exploits", "rejected_scenarios", "inconclusive_scenarios",
+                "not_executable_scenarios", "execution_errors")
+        lines.append("Counters:         " + " | ".join(f"{key}={counters.get(key, 0)}" for key in keys))
     lines.append(f"Blocking:        {_csv(gates.get('blocking_reasons'))}")
     if onchain: lines.append(f"Onchain:         {existing} accounts exists=true | getSlot={slots[0] if slots else 'N/A'} | {errors} HTTPError")
     if persisted: lines.append(f"Persisted:       {persisted}")
@@ -168,6 +212,7 @@ def finding_report(finding: dict[str, Any]) -> str:
         f"Target: {finding.get('protocol_id') or finding.get('id') or 'unknown'}",
         f"Severity: {finding.get('severity', 'unknown')} | architecture: {finding.get('architecture', 'unknown')}",
         f"State: {finding.get('state', 'candidate')}",
+        f"Scan state: {_scan_state(finding)}",
         f"Mode: {finding.get('autonomous_mode') or simulation.get('autonomous_mode') or 'EXECUTION_READY'}",
         f"Verification: {finding.get('verification_level', 'recon_only')} | fallback: {finding.get('fallback_used') or 'N/A'}",
         f"Blocking: {_csv(gates.get('blocking_reasons'))}",
