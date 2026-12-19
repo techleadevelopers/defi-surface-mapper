@@ -88,6 +88,32 @@ mensagens humanas no stdout. O contrato inclui `id`, `protocol`, `program_ids`,
 discover, recon e verify permanecem compatíveis. dry-run evita fork e escritas.
 A migração de storage é explícita e não altera o JSONL de origem.
 
+### Reproducible build com solana-verify
+
+Durante o enrichment, quando existe um repositório de código, o pipeline tenta
+executar:
+
+~~~text
+solana-verify verify-from-repo --program-id <program_id> <repo_url>
+~~~
+
+O hash do executável produzido é comparado ao `bytecode_hash` extraído do
+`ProgramData` on-chain. O binário pode ser indicado por `SOLANA_VERIFY_BIN`;
+sem essa variável, o pipeline procura `solana-verify` no `PATH`. O timeout
+padrão é 900 segundos e pode ser ajustado com `SOLANA_VERIFY_TIMEOUT`.
+
+Pré-requisitos: `solana-verify`, Rust/Cargo e as ferramentas Solana/BPF
+compatíveis com o repositório. Docker pode ser necessário conforme o projeto
+e o toolchain usado pelo build. O processo pode clonar e compilar o repositório
+em cache, mas não envia transações nem altera a rede.
+
+Resultados são fail-closed: hash igual produz `idl_compatibility.status=verified`;
+hash diferente produz `unverified/hash_mismatch`; ausência do binário produz
+`unverified/verifier_unavailable`; erro de compilação produz
+`unverified/build_failed`. Nenhum desses estados promove o planner para execução.
+O comando não inventa hash quando a saída do verifier não contém um hash
+SHA-256 identificável.
+
 ### Frontend local
 
 O frontend é uma UI fina sobre o mesmo runtime do CLI. Ele exige `Program ID`,

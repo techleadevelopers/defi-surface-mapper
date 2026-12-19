@@ -7,7 +7,8 @@ from defi_recon.phase1.idl_cache import load_cached_idl, store_cached_idl
 from defi_recon.phase1.onchain_binding import (bind_idl_to_deployment,
                                                parse_program_data,
                                                run_embedded_drift_verifier,
-                                               run_idl_drift_verifier)
+                                               run_idl_drift_verifier,
+                                               run_solana_verify_from_repo)
 from defi_recon.phase2.autonomous_sequence import build_sequence_plan
 
 
@@ -72,6 +73,60 @@ def test_missing_external_drift_verifier_uses_embedded_and_remains_unverified():
                                     {"bytecode_hash": "a" * 64}, {})
     assert result["verifier"] == "embedded"
     assert result["status"] == "unverified"
+
+
+def test_solana_verify_missing_is_fail_closed(monkeypatch):
+    monkeypatch.setattr("defi_recon.phase1.onchain_binding.shutil.which", lambda _: None)
+    result = run_solana_verify_from_repo(PROGRAM_ID, "https://github.com/example/inf",
+                                         {"bytecode_hash": "a" * 64}, {})
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "verifier_unavailable"
+
+
+def test_solana_verify_matching_hash_promotes_binding(monkeypatch):
+    expected = "a" * 64
+    class Completed:
+        returncode = 0
+        stdout = f"Executable hash: {expected}"
+        stderr = ""
+    monkeypatch.setattr("defi_recon.phase1.onchain_binding.subprocess.run",
+                        lambda command, **kwargs: Completed())
+    result = run_solana_verify_from_repo(PROGRAM_ID, "https://github.com/example/inf",
+                                         {"bytecode_hash": expected}, {"SOLANA_VERIFY_BIN": "solana-verify"})
+    assert result["status"] == "ok"
+    assert result["compatible"] is True
+    binding = bind_idl_to_deployment(PROGRAM_ID, {"address": PROGRAM_ID, "instructions": [{"name": "mint"}]},
+                                     {"bytecode_hash": expected}, drift_result=result)
+    assert binding["status"] == "verified"
+
+
+def test_solana_verify_hash_mismatch_remains_unverified(monkeypatch):
+    class Completed:
+        returncode = 0
+        stdout = f"Executable hash: {'b' * 64}"
+        stderr = ""
+    monkeypatch.setattr("defi_recon.phase1.onchain_binding.subprocess.run",
+                        lambda command, **kwargs: Completed())
+    result = run_solana_verify_from_repo(PROGRAM_ID, "https://github.com/example/inf",
+                                         {"bytecode_hash": "a" * 64}, {"SOLANA_VERIFY_BIN": "solana-verify"})
+    assert result["reason"] == "hash_mismatch"
+    binding = bind_idl_to_deployment(PROGRAM_ID, {"address": PROGRAM_ID, "instructions": [{"name": "mint"}]},
+                                     {"bytecode_hash": "a" * 64}, drift_result=result)
+    assert binding["status"] == "unverified"
+    assert "hash_mismatch" in binding["reasons"]
+
+
+def test_solana_verify_build_failure_is_fail_closed(monkeypatch):
+    class Completed:
+        returncode = 1
+        stdout = "cargo build failed"
+        stderr = "error: failed to compile"
+    monkeypatch.setattr("defi_recon.phase1.onchain_binding.subprocess.run",
+                        lambda command, **kwargs: Completed())
+    result = run_solana_verify_from_repo(PROGRAM_ID, "https://github.com/example/inf",
+                                         {"bytecode_hash": "a" * 64}, {"SOLANA_VERIFY_BIN": "solana-verify"})
+    assert result["status"] == "failed"
+    assert result["reason"] == "build_failed"
 
 
 def test_embedded_verifier_promotes_reproducible_build(monkeypatch):

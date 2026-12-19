@@ -12,7 +12,8 @@ from typing import Any
 
 from ..evidence import evidence_source, is_usable_evidence
 from .onchain_binding import (bind_idl_to_deployment, parse_program_data,
-                               parse_program_data_address, run_idl_drift_verifier)
+                               parse_program_data_address, run_idl_drift_verifier,
+                               run_solana_verify_from_repo)
 
 try:
     import requests
@@ -1384,12 +1385,14 @@ def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dic
         prog["program_data"] = deployment.get("program_data", prog.get("program_data"))
         prog["upgrade_authority"] = deployment.get("upgrade_authority", prog.get("upgrade_authority"))
         prog["deployment_evidence"].append(deployment)
-        drift = run_idl_drift_verifier(
-            prog.get("program_id", ""), record.get("idl"), deployment, env,
-            prog.get("source_bytecode_hash"))
+        verifier_repo = prog.get("repo_url") or record.get("repo_url")
+        drift = run_solana_verify_from_repo(
+            prog.get("program_id", ""), verifier_repo, deployment, env)
+        if drift.get("source_bytecode_hash"):
+            prog["source_bytecode_hash"] = drift["source_bytecode_hash"]
         prog["idl_compatibility"] = bind_idl_to_deployment(
             prog.get("program_id", ""), record.get("idl"), deployment,
-            prog.get("source_bytecode_hash"), drift)
+            None, drift)
         prog["verified_deployment"] = bool(
             result["status"] == "available"
             and prog.get("source_bytecode_hash")

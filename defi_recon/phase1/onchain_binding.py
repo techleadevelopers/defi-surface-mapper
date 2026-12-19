@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 from typing import Any
@@ -76,10 +78,18 @@ def bind_idl_to_deployment(program_id: str, idl: dict[str, Any] | None,
         status = "unverified"
         reasons.append("reproducible_build_hash_missing")
     if isinstance(drift_result, dict):
+        drift_reason = drift_result.get("reason")
+        if drift_reason in {"verifier_unavailable", "build_failed", "build_hash_missing"}:
+            reasons = [reason for reason in reasons if reason != "reproducible_build_hash_missing"]
+            reasons.append(drift_reason)
         if drift_result.get("compatible") is True and bytecode_hash and not any(
                 reason.endswith("mismatch") for reason in reasons):
             status = "verified"
             reasons = [reason for reason in reasons if reason != "reproducible_build_hash_missing"]
+        elif drift_reason == "hash_mismatch":
+            status = "unverified"
+            reasons = [reason for reason in reasons if reason != "reproducible_build_hash_missing"]
+            reasons.append("hash_mismatch")
         elif drift_result.get("status") in {"incompatible", "failed"}:
             status = "incompatible"
             reasons.append("external_drift_verifier_rejected")
@@ -87,7 +97,11 @@ def bind_idl_to_deployment(program_id: str, idl: dict[str, Any] | None,
             "bytecode_hash": bytecode_hash, "fork_slot": (deployment or {}).get("fork_slot"),
             "observed_slot": (deployment or {}).get("observed_slot"),
             "deployed_slot": (deployment or {}).get("deployed_slot"),
-            "reasons": list(dict.fromkeys(reasons)), "verifier": drift_result or "rpc_programdata"}
+            "source_bytecode_hash": (drift_result or {}).get("source_bytecode_hash")
+            if isinstance(drift_result, dict) else source_bytecode_hash,
+            "reasons": list(dict.fromkeys(reasons)),
+            "reason": (list(dict.fromkeys(reasons)) or [None])[0],
+            "verifier": drift_result or "rpc_programdata"}
 
 
 def _sha256(value: Any) -> bool:
@@ -205,3 +219,63 @@ def run_idl_drift_verifier(program_id: str, idl: dict[str, Any] | None,
                 os.unlink(temp_path)
             except OSError:
                 pass
+
+
+_SHA256_RE = re.compile(r"(?i)(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
+
+
+def _extract_solana_verify_hash(output: str) -> str | None:
+    """Extract the executable hash from solana-verify output without trusting labels."""
+    for line in output.splitlines():
+        if re.search(r"(?:executable|program|build|binary).*hash", line, re.IGNORECASE):
+            match = _SHA256_RE.search(line)
+            if match:
+                return match.group(0).lower()
+    matches = _SHA256_RE.findall(output)
+    return matches[-1].lower() if len(matches) == 1 else None
+
+
+def run_solana_verify_from_repo(program_id: str, repo_url: str | None,
+                                deployment: dict[str, Any] | None,
+                                env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Run solana-verify's reproducible-build verifier for a public repository."""
+    env = env or {}
+    binary = env.get("SOLANA_VERIFY_BIN") or shutil.which("solana-verify")
+    if not binary:
+        return {"status": "unavailable", "compatible": None,
+                "verifier": "solana-verify", "reason": "verifier_unavailable"}
+    if not repo_url:
+        return {"status": "unavailable", "compatible": None,
+                "verifier": "solana-verify", "reason": "source_repo_missing"}
+    onchain_hash = (deployment or {}).get("bytecode_hash")
+    command = [str(binary), "verify-from-repo", "--program-id", str(program_id), str(repo_url)]
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True,
+                                   timeout=int(env.get("SOLANA_VERIFY_TIMEOUT", "900")),
+                                   check=False)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        reason = "verifier_unavailable" if isinstance(exc, FileNotFoundError) else "build_failed"
+        return {"status": "failed", "compatible": None, "verifier": "solana-verify",
+                "reason": reason, "error": type(exc).__name__, "command": command}
+    output = "\n".join(part for part in (completed.stdout, completed.stderr) if part)
+    built_hash = _extract_solana_verify_hash(output)
+    if completed.returncode != 0:
+        return {"status": "failed", "compatible": None, "verifier": "solana-verify",
+                "reason": "build_failed", "returncode": completed.returncode,
+                "output_tail": output[-1000:], "command": command}
+    if not built_hash:
+        return {"status": "failed", "compatible": None, "verifier": "solana-verify",
+                "reason": "build_hash_missing", "returncode": completed.returncode,
+                "output_tail": output[-1000:], "command": command}
+    if not isinstance(onchain_hash, str) or not _sha256(onchain_hash):
+        return {"status": "unavailable", "compatible": None, "verifier": "solana-verify",
+                "reason": "deployed_elf_hash_missing", "source_bytecode_hash": built_hash,
+                "command": command}
+    if built_hash.lower() != onchain_hash.lower():
+        return {"status": "incompatible", "compatible": False, "verifier": "solana-verify",
+                "reason": "hash_mismatch", "source_bytecode_hash": built_hash,
+                "bytecode_hash": onchain_hash, "returncode": completed.returncode,
+                "command": command}
+    return {"status": "ok", "compatible": True, "verifier": "solana-verify",
+            "source_bytecode_hash": built_hash, "bytecode_hash": onchain_hash,
+            "returncode": completed.returncode, "command": command}
