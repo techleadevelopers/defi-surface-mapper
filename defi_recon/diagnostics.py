@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
 import time
 import urllib.error
@@ -120,7 +121,7 @@ def request_diagnostic(*, provider: str, operation: str, endpoint: str | None,
         result["rpc_error_code"] = jsonrpc_error["code"]
         result["rpc_error_message"] = str(jsonrpc_error.get("message") or "")[:240]
     if response_body is not None:
-        result["response_body"] = safe_json_error(response_body) or str(response_body)[:240]
+        result["response_body"] = safe_json_error(response_body) or _sanitize_text(str(response_body)[:240])
     if retry_after_seconds is not None:
         result["retry_after_seconds"] = retry_after_seconds
     return result
@@ -142,6 +143,13 @@ def safe_json_error(payload: Any) -> str | None:
     if not isinstance(payload, (dict, list)):
         return None
     try:
-        return json.dumps(payload, ensure_ascii=False)[:240]
+        return _sanitize_text(json.dumps(payload, ensure_ascii=False)[:240])
     except (TypeError, ValueError):
         return None
+
+
+def _sanitize_text(value: str) -> str:
+    value = re.sub(r"(?i)(api-key|apikey|token)=([^&\s\"']+)", r"\1=REDACTED", value)
+    value = re.sub(r"(?i)(authorization\s*:\s*bearer\s+)([^\s\"']+)", r"\1REDACTED", value)
+    value = re.sub(r"(?i)(seed|keypair|private[_-]?key)\s*[:=]\s*([^,\s\"']+)", r"\1=REDACTED", value)
+    return value

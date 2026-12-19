@@ -201,7 +201,7 @@ def check_onchain_observation(record: dict[str, Any], env: dict[str, str] | None
     for address in addresses:
         result = read_with_failover(
             rpc_sources, "getAccountInfo", [address, {"encoding": "jsonParsed"}],
-            timeout=30, max_retries=int(env.get("RPC_MAX_RETRIES", "0")))
+            timeout=30, max_retries=int(env.get("RPC_MAX_RETRIES") or 0))
         address_diagnostics = result.get("diagnostics") or []
         # Preserve the historical logical client label while retaining the
         # concrete provider_id (for example, helius) for the audit report.
