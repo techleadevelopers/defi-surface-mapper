@@ -26,6 +26,14 @@ def test_env_example_names_are_supported_by_load_env():
     assert _env_example_names() <= (set(load_env()) | yaml_names)
 
 
+def test_solana_verify_settings_are_forwarded_to_runtime(monkeypatch):
+    monkeypatch.setenv("SOLANA_VERIFY_BIN", "/tmp/solana-verify")
+    monkeypatch.setenv("SOLANA_VERIFY_TIMEOUT", "120")
+    env = load_env()
+    assert env["SOLANA_VERIFY_BIN"] == "/tmp/solana-verify"
+    assert env["SOLANA_VERIFY_TIMEOUT"] == "120"
+
+
 def test_fallback_order_precedence_is_env_then_config_then_default():
     config = {"phase1": {"enrichment": {
         "fallback_order": ["idl_catalog", "metaplex"]
