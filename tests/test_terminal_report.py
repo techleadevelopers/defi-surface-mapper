@@ -25,7 +25,7 @@ def test_terminal_report_is_generic_and_has_no_placeholder_literals():
     assert "MINI" not in output
     assert "Protocol:        program-1" in output
     assert "IDL compat:      unverified (reproducible_build_hash_missing)" in output
-    assert "Exploits:        0 (no viable exploit paths detected)" in output
+    assert "Exploits:        0 (not assessed)" in output
     assert "<" not in output and ">" not in output
 
 

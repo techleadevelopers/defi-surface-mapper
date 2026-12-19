@@ -270,6 +270,8 @@ class FindingRecord:
     ai_disabled_reason: Optional[str] = None
     autonomous_mode: str = "EXECUTION_READY"
     autonomous_sequence_plan: dict[str, Any] = field(default_factory=dict)
+    scan_state: str = "not_assessed"
+    scan_counters: dict[str, int] = field(default_factory=dict)
     evidence: list[dict[str, Any]] = field(default_factory=list)
     simulation: SimulationResult = field(default_factory=SimulationResult)
     data_source: Optional[str] = None
