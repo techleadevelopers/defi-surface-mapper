@@ -1,21 +1,33 @@
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-trixie
 
-ARG SOLANA_VERIFY_VERSION=0.6.1
+ARG SOLANA_VERIFY_URL=https://raw.githubusercontent.com/techleadevelopers/defi-surface-mapper/master/bin/solana-verify-linux-x86_64.zip
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080 \
-    PATH=/root/.cargo/bin:/root/.local/share/solana/install/active_release/bin:$PATH
+    PATH=/root/.cargo/bin:/opt/solana/active_release/bin:$PATH
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       ca-certificates curl git build-essential pkg-config libssl-dev \
+       ca-certificates curl git \
+       unzip \
+       build-essential pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --profile minimal
-RUN sh -c "$(curl -fsSL https://release.anza.xyz/stable/install)"
-RUN pip install --no-cache-dir --upgrade pip \
-    && cargo install solana-verify --version "${SOLANA_VERIFY_VERSION}"
+# Rust/Cargo (o cargo-build-sbf é um wrapper do cargo — sem cargo, falha com PermissionError)
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+
+# Solana CLI (Agave) — instala cargo-build-sbf, solana, solana-test-validator, etc.
+RUN sh -c "$(curl -fsSL https://release.anza.xyz/stable/install)" \
+    && mkdir -p /opt/solana \
+    && cp -a /root/.local/share/solana/install/. /opt/solana/ \
+    && chmod -R a+rX /opt/solana
+
+# solana-verify (binário pré-compilado do raw do repo — sem cargo install)
+RUN curl -fsSL "${SOLANA_VERIFY_URL}" -o /tmp/solana-verify.zip \
+    && unzip -q /tmp/solana-verify.zip solana-verify -d /usr/local/bin/ \
+    && chmod +x /usr/local/bin/solana-verify \
+    && rm -f /tmp/solana-verify.zip \
+    && /usr/local/bin/solana-verify --version
 
 WORKDIR /app
 COPY requirements.txt ./requirements.txt

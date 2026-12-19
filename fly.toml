@@ -16,8 +16,8 @@ primary_region = 'iad'
   FORK_SCRIPT_MEMORY_MB = '512'
   RPC_MAX_RETRIES = '2'
   SOLANA_VERIFY_TIMEOUT = '900'
-  SOLANA_VERIFY_BIN = '/root/.cargo/bin/solana-verify'
-  CARGO_BUILD_SBF_BIN = '/root/.local/share/solana/install/active_release/bin/cargo-build-sbf'
+  SOLANA_VERIFY_BIN = '/usr/local/bin/solana-verify'
+  CARGO_BUILD_SBF_BIN = '/opt/solana/active_release/bin/cargo-build-sbf'
   DOCKER_CHECK_TIMEOUT_S = '15'
   SOLANA_VERIFY_MANIFEST_PATH = 'controller/program/Cargo.toml'
 
@@ -26,7 +26,7 @@ primary_region = 'iad'
   force_https = true
   auto_stop_machines = 'stop'
   auto_start_machines = true
-  min_machines_running = 0
+  min_machines_running = 1
   processes = ['app']
 
 [[vm]]

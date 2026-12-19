@@ -188,7 +188,9 @@ def test_local_build_hash_mismatch_is_fail_closed(monkeypatch, tmp_path):
     (deploy / "inf1_ctl_program.so").write_bytes(b"local-build")
     monkeypatch.setattr(onchain_binding.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path / "work"))
     monkeypatch.setattr(onchain_binding.shutil, "which",
-                        lambda name: "git" if name == "git" else ("cargo-build-sbf" if name == "cargo-build-sbf" else None))
+                        lambda name: {"git": "git", "cargo": "cargo",
+                                      "cargo-build-sbf": "cargo-build-sbf"}.get(name))
+    monkeypatch.setattr(onchain_binding.os, "access", lambda path, mode: True)
 
     class Completed:
         returncode = 0
@@ -213,6 +215,65 @@ def test_local_build_hash_mismatch_is_fail_closed(monkeypatch, tmp_path):
         {"available": False, "reason": "docker_unavailable", "checks": []})
     assert result["reason"] == "hash_mismatch"
     assert result["verifier"] == "local-build"
+
+
+def test_local_build_missing_cargo_is_fail_closed(monkeypatch):
+    monkeypatch.setattr(onchain_binding.shutil, "which",
+                        lambda name: "cargo-build-sbf" if name == "cargo-build-sbf" else None)
+    monkeypatch.setattr(onchain_binding.subprocess, "run",
+                        lambda *args, **kwargs: pytest.fail("build must not run without cargo"))
+    result = onchain_binding._local_reproducible_build(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64}, {},
+        {"available": False, "reason": "docker_unavailable", "checks": []})
+    assert result["reason"] == "build_tool_missing"
+
+
+def test_local_build_missing_cargo_build_sbf_is_fail_closed(monkeypatch):
+    monkeypatch.setattr(onchain_binding.shutil, "which",
+                        lambda name: "cargo" if name == "cargo" else None)
+    monkeypatch.setattr(onchain_binding.subprocess, "run",
+                        lambda *args, **kwargs: pytest.fail("build must not run without cargo-build-sbf"))
+    result = onchain_binding._local_reproducible_build(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64}, {},
+        {"available": False, "reason": "docker_unavailable", "checks": []})
+    assert result["reason"] == "build_tool_missing"
+
+
+def test_local_build_non_executable_cargo_build_sbf_is_fail_closed(monkeypatch):
+    monkeypatch.setattr(onchain_binding.shutil, "which",
+                        lambda name: name if name in {"cargo", "cargo-build-sbf"} else None)
+    monkeypatch.setattr(onchain_binding.os, "access", lambda path, mode: False)
+    monkeypatch.setattr(onchain_binding.subprocess, "run",
+                        lambda *args, **kwargs: pytest.fail("build must not run without execute permission"))
+    result = onchain_binding._local_reproducible_build(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64}, {},
+        {"available": False, "reason": "docker_unavailable", "checks": []})
+    assert result["reason"] == "build_tool_missing"
+
+
+def test_local_build_permission_error_is_fail_closed(monkeypatch):
+    monkeypatch.setattr(onchain_binding.shutil, "which",
+                        lambda name: name if name in {"cargo", "cargo-build-sbf"} else None)
+    monkeypatch.setattr(onchain_binding.os, "access", lambda path, mode: True)
+    calls = 0
+
+    def fake_run(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            destination = args[0][-1]
+            os.makedirs(os.path.join(destination, "controller", "program"), exist_ok=True)
+            with open(os.path.join(destination, "controller", "program", "Cargo.toml"), "w") as handle:
+                handle.write("[package]\nname='x'\n")
+            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        raise PermissionError("cargo wrapper cannot execute")
+
+    monkeypatch.setattr(onchain_binding.subprocess, "run", fake_run)
+    result = onchain_binding._local_reproducible_build(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64}, {},
+        {"available": False, "reason": "docker_unavailable", "checks": []})
+    assert result["reason"] == "build_tool_missing"
+    assert result["phase"] == "cargo_build_sbf"
 
 
 def test_embedded_verifier_promotes_reproducible_build(monkeypatch):

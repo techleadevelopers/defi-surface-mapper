@@ -341,16 +341,23 @@ def _local_reproducible_build(program_id: str, repo_url: str,
     onchain_hash = (deployment or {}).get("bytecode_hash")
     manifest_rel = (env.get("SOLANA_VERIFY_MANIFEST_PATH") or
                     "controller/program/Cargo.toml").strip()
+    cargo = env.get("CARGO_BIN") or shutil.which("cargo")
     cargo_build_sbf = env.get("CARGO_BUILD_SBF_BIN") or shutil.which("cargo-build-sbf")
-    if not cargo_build_sbf:
+    if (not cargo or not cargo_build_sbf or
+            not os.access(cargo_build_sbf, os.X_OK)):
         return {"status": "unavailable", "compatible": None, "verifier": "local-build",
                 "reason": "build_tool_missing", "docker": docker_result}
     temp_root = tempfile.mkdtemp(prefix="solana-local-build-")
     repo_dir = os.path.join(temp_root, "repo")
     clone_command = [shutil.which("git") or "git", "clone", "--depth", "1", repo_url, repo_dir]
     try:
-        cloned = subprocess.run(clone_command, capture_output=True, text=True,
-                                timeout=float(env.get("SOLANA_VERIFY_TIMEOUT") or 900), check=False)
+        try:
+            cloned = subprocess.run(clone_command, capture_output=True, text=True,
+                                    timeout=float(env.get("SOLANA_VERIFY_TIMEOUT") or 900), check=False)
+        except (PermissionError, FileNotFoundError) as exc:
+            return {"status": "unavailable", "compatible": None, "verifier": "local-build",
+                    "reason": "build_tool_missing", "phase": "clone",
+                    "error": type(exc).__name__, "docker": docker_result}
         clone_output = "\n".join(part for part in (cloned.stdout, cloned.stderr) if part)
         if cloned.returncode != 0:
             return {"status": "failed", "compatible": None, "verifier": "local-build",
@@ -362,8 +369,13 @@ def _local_reproducible_build(program_id: str, repo_url: str,
                     "reason": "build_failed", "phase": "manifest", "manifest_path": manifest_rel,
                     "docker": docker_result}
         command = [str(cargo_build_sbf), "--manifest-path", manifest]
-        built = subprocess.run(command, cwd=repo_dir, capture_output=True, text=True,
-                               timeout=float(env.get("SOLANA_VERIFY_TIMEOUT") or 900), check=False)
+        try:
+            built = subprocess.run(command, cwd=repo_dir, capture_output=True, text=True,
+                                   timeout=float(env.get("SOLANA_VERIFY_TIMEOUT") or 900), check=False)
+        except (PermissionError, FileNotFoundError) as exc:
+            return {"status": "unavailable", "compatible": None, "verifier": "local-build",
+                    "reason": "build_tool_missing", "phase": "cargo_build_sbf",
+                    "error": type(exc).__name__, "docker": docker_result}
         output = "\n".join(part for part in (built.stdout, built.stderr) if part)
         if built.returncode != 0:
             reason = "build_tool_missing" if "no such command" in output.lower() else "build_failed"
