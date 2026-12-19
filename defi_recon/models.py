@@ -30,6 +30,7 @@ class ProgramInfo:
     verified_source: bool = False
     repo_url: Optional[str] = None
     source_status: Optional[str] = None
+    source_commit: Optional[str] = None
     source_evidence: list[dict[str, Any]] = field(default_factory=list)
     deployment_evidence: list[dict[str, Any]] = field(default_factory=list)
     program_data: Optional[str] = None
@@ -39,6 +40,7 @@ class ProgramInfo:
     idl_compatibility: dict[str, Any] = field(default_factory=dict)
     source_available: Optional[bool] = None
     verified_deployment: Optional[bool] = None
+    evidence_provenance: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -207,6 +209,7 @@ class SimulationResult:
     observed_state: dict[str, Any] = field(default_factory=dict)
     simulation_evidence: list[dict[str, Any]] = field(default_factory=list)
     economic_assessment: dict[str, Any] = field(default_factory=dict)
+    execution_trace: dict[str, Any] = field(default_factory=dict)
     verification_level: str = "recon_only"
     verification_level_reason: str = "not_verified"
     fallback_used: Optional[str] = None
@@ -257,6 +260,7 @@ class FindingRecord:
     artifact_source: Optional[str] = None
     idl_resolution_status: Optional[str] = None
     artifact_blocking_reasons: list[str] = field(default_factory=list)
+    evidence_provenance: dict[str, Any] = field(default_factory=dict)
     deployment_binding: dict[str, Any] = field(default_factory=dict)
     p3_research: dict[str, Any] = field(default_factory=dict)
     p3_executable: dict[str, Any] = field(default_factory=dict)
@@ -274,6 +278,7 @@ class FindingRecord:
     scan_counters: dict[str, int] = field(default_factory=dict)
     evidence: list[dict[str, Any]] = field(default_factory=list)
     simulation: SimulationResult = field(default_factory=SimulationResult)
+    execution_trace: dict[str, Any] = field(default_factory=dict)
     data_source: Optional[str] = None
     reference_only: bool = False
     limits_bypassed: Optional[bool] = None

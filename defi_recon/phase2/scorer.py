@@ -362,6 +362,13 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
             "source": record.get("artifact_source"),
             "idl_hash": record.get("idl_hash") or (
                 canonical_hash(record.get("idl")) if isinstance(record.get("idl"), dict) and record.get("idl") else None),
+            "provenance": record.get("idl_provenance") or {
+                "source": record.get("artifact_source"),
+                "idl_url": record.get("idl_url"),
+                "repo_url": record.get("idl_repo_url") or record.get("repo_url"),
+                "program_id": record.get("program_id") or record.get("id"),
+                "status": "unverified",
+            },
             "compatibility": record.get("idl_compatibility"),
         },
         repo_url=record.get("repo_url"),
@@ -371,6 +378,9 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         artifact_source=record.get("artifact_source"),
         idl_resolution_status=record.get("idl_resolution_status"),
         artifact_blocking_reasons=list(record.get("artifact_blocking_reasons") or []),
+        evidence_provenance=dict(record.get("evidence_provenance") or next(
+            (item.get("evidence_provenance") for item in (record.get("programs") or [])
+             if isinstance(item, dict) and isinstance(item.get("evidence_provenance"), dict)), {})),
         deployment_binding={
             "programs": [
                 {"program_id": item.get("program_id") or item.get("id"),
@@ -380,6 +390,14 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
                  "program_data_hash": next((e.get("program_data_hash") for e in (item.get("deployment_evidence") or [])
                                              if isinstance(e, dict) and e.get("program_data_hash")), None),
                  "upgrade_authority": item.get("upgrade_authority"),
+                 "program_account_owner": next((e.get("program_account_owner") for e in (item.get("deployment_evidence") or [])
+                                                 if isinstance(e, dict) and e.get("program_account_owner")), None),
+                 "program_account_executable": next((e.get("program_account_executable") for e in (item.get("deployment_evidence") or [])
+                                                     if isinstance(e, dict) and e.get("program_account_executable") is not None), None),
+                 "loader": next((e.get("loader") for e in (item.get("deployment_evidence") or [])
+                                 if isinstance(e, dict) and e.get("loader")), None),
+                 "source_commit": item.get("source_commit"),
+                 "evidence_provenance": item.get("evidence_provenance") or {},
                  "observed_slot": next((e.get("observed_slot") for e in (item.get("deployment_evidence") or [])
                                         if isinstance(e, dict) and e.get("observed_slot") is not None), None),
                  "fork_slot": next((e.get("fork_slot") for e in (item.get("deployment_evidence") or [])
@@ -422,6 +440,7 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         refutation_criterion=refutation,
         hypothesis_quality=quality if invariant_ready else 0.0,
         economic_impact=economic,
+        execution_trace=dict(getattr(sim, "execution_trace", {}) or {}),
         data_source=getattr(sim, "data_source", None),
         reference_only=bool(getattr(sim, "reference_only", False)),
         verification_gates={"passed": technical_exploitability and economic_viability,

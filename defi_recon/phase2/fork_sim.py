@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..models import SimulationResult, verification_level_for_simulation
 from .autonomous_sequence import build_sequence_plan, execute_plan
@@ -54,6 +54,13 @@ def _fork_rpc_url(cfg: dict, env: dict) -> str:
     if hostname not in {"localhost", "127.0.0.1", "::1"}:
         return "http://127.0.0.1:8899"
     return candidate
+
+
+def _local_rpc_call(rpc_url: str) -> Callable[..., Any]:
+    """Create the only RPC callback adapters may use for execution."""
+    def call(method: str, params: list[Any] | None = None) -> Any:
+        return _rpc_call(rpc_url, method, params or [])
+    return call
 
 
 def _rpc_call(rpc_url: str, method: str, params: list[Any], timeout: float = 2.0) -> Any:
@@ -610,7 +617,7 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         try:
             autonomous_result = execute_plan(
                 case, autonomous_plan, rpc_url=_fork_rpc_url(cfg, env),
-                fork_accounts=accounts, env=env)
+                fork_accounts=accounts, rpc_call=_local_rpc_call(_fork_rpc_url(cfg, env)), env=env)
         except Exception:
             autonomous_result = None
         if autonomous_result is not None and str(case.get("protocol") or "").lower() == "hylo":
@@ -694,6 +701,7 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
             autonomous_result = execute_plan(case, autonomous_plan,
                                              rpc_url=rpc_url,
                                              fork_accounts=accounts,
+                                             rpc_call=_local_rpc_call(rpc_url),
                                              validator_process=proc,
                                              env=env)
         except Exception:
@@ -859,6 +867,14 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         observed_state=observed,
         simulation_evidence=evidence,
         economic_assessment=economic,
+        execution_trace={
+            "target": "localhost",
+            "signatures": sim.get("signatures") if isinstance(sim.get("signatures"), list) else [],
+            "logs": sim.get("logs") if isinstance(sim.get("logs"), list) else [],
+            "errors": sim.get("errors") if isinstance(sim.get("errors"), list) else [],
+            "before_state": observed_before,
+            "after_state": observed_after,
+        },
     )
     result.verification_level, result.verification_level_reason = verification_level_for_simulation(result)
     if result.verification_level == "real_verification":

@@ -34,6 +34,30 @@ def _scan_counters(finding: dict[str, Any]) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _evidence_stages(finding: dict[str, Any]) -> dict[str, str]:
+    """Project the evidence lifecycle without upgrading unavailable evidence."""
+    simulation = _simulation(finding)
+    idl = finding.get("idl_metadata") if isinstance(finding.get("idl_metadata"), dict) else {}
+    stages = {
+        "discovery": "available" if finding.get("program_ids") or finding.get("resolution_source") else "not_assessed",
+        "static": "available" if isinstance(finding.get("contract_analysis"), dict) and
+        finding.get("contract_analysis") or idl.get("loaded") else "not_assessed",
+        "synthetic": "not_assessed",
+        "real_fork": "not_assessed",
+        "independent": "not_assessed",
+    }
+    data_source = simulation.get("data_source")
+    if data_source == "synthetic_fixture" or finding.get("verification_level") == "synthetic_simulation":
+        stages["synthetic"] = simulation.get("status") or "inconclusive"
+    if data_source == "operator_script" or simulation.get("fork") in {"local", "surfpool"}:
+        stages["real_fork"] = simulation.get("status") or "inconclusive"
+    independent = simulation.get("independent_validation")
+    if isinstance(independent, dict):
+        stages["independent"] = independent.get("status") or (
+            "valid" if independent.get("passed") is True else "invalid")
+    return stages
+
+
 def _offensive_summary(state: str) -> str:
     return {
         "confirmed": "Offensive analysis complete — confirmed exploit paths detected",
@@ -96,6 +120,9 @@ def terminal_scan_progress(finding: dict[str, Any], *, include_start: bool = Tru
     if compatibility:
         reason = compatibility.get("reason") or _csv(compatibility.get("reasons"), "N/A")
         lines.append(f"\u2219  IDL compatibility: {_first(compatibility.get('status'))} \u00b7 reason={reason}")
+    provenance = finding.get("evidence_provenance") if isinstance(finding.get("evidence_provenance"), dict) else {}
+    if provenance:
+        lines.append(f"\u2219  Evidence provenance: {_first(provenance.get('status'))} \u00b7 blocking={_csv(provenance.get('reasons'))}")
     onchain = finding.get("onchain_observation")
     if isinstance(onchain, dict) and onchain:
         accounts = onchain.get("accounts") if isinstance(onchain.get("accounts"), list) else []
@@ -171,6 +198,8 @@ def terminal_scan_report(finding: dict[str, Any], persisted: str | None = None) 
     if surfaces: lines.append(f"Surfaces:        {_csv([key for key, value in surfaces.items() if value])}")
     if provider or hypothesis_count is not None: lines.append(f"AI:              {_first(provider)} | {_first(hypothesis_count, '0')} hypotheses | {_first(ai.get('status'))}")
     if compatibility: lines.append(f"IDL compat:      {_first(compatibility.get('status'))} ({compatibility.get('reason') or _csv(compatibility.get('reasons'), 'N/A')})")
+    provenance = finding.get("evidence_provenance") if isinstance(finding.get("evidence_provenance"), dict) else {}
+    if provenance: lines.append(f"Provenance:      {_first(provenance.get('status'))} ({_csv(provenance.get('reasons'), 'N/A')})")
     lines.append(f"Planner:         {_first(planner.get('status'))} (missing: {_csv(planner.get('missing'))})")
     validation = simulation.get("status") or "N/A"
     validation_reason = simulation.get("error") or simulation.get("verification_level_reason")
@@ -189,6 +218,9 @@ def terminal_scan_report(finding: dict[str, Any], persisted: str | None = None) 
     lines.append(f"Confidence:      {confidence_text}")
     lines.append(f"Scan state:      {_scan_state(finding)}")
     lines.append(f"State:           {_first(finding.get('state'))} | fallback_used={_first(finding.get('fallback_used'))} | verification_level={_first(finding.get('verification_level'))}")
+    stages = _evidence_stages(finding)
+    lines.append("Evidence stages:  " + " | ".join(
+        f"{key}={value}" for key, value in stages.items()))
     counters = _scan_counters(finding)
     if counters:
         keys = ("hypotheses_generated", "hypotheses_loaded", "hypotheses_valid", "hypotheses_rejected",
@@ -197,7 +229,17 @@ def terminal_scan_report(finding: dict[str, Any], persisted: str | None = None) 
                 "not_executable_scenarios", "execution_errors")
         lines.append("Counters:         " + " | ".join(f"{key}={counters.get(key, 0)}" for key in keys))
     lines.append(f"Blocking:        {_csv(gates.get('blocking_reasons'))}")
-    if onchain: lines.append(f"Onchain:         {existing} accounts exists=true | getSlot={slots[0] if slots else 'N/A'} | {errors} HTTPError")
+    if onchain:
+        lines.append(f"Onchain:         {existing} accounts exists=true | getSlot={slots[0] if slots else 'N/A'} | {errors} HTTPError")
+        rpc_summary = onchain.get("rpc_summary") if isinstance(onchain.get("rpc_summary"), dict) else {}
+        if rpc_summary:
+            providers = rpc_summary.get("providers") if isinstance(rpc_summary.get("providers"), list) else []
+            provider_text = ", ".join(
+                f"{item.get('provider_id', 'N/A')} ok={item.get('successful_checks', 0)} fail={item.get('failed_checks', 0)} latency_ms={item.get('latency_ms', 'N/A')}"
+                for item in providers if isinstance(item, dict)) or "N/A"
+            lines.append(f"RPC:             primary={_first(rpc_summary.get('primary_provider'))} | secondary={_csv(rpc_summary.get('secondary_providers'))}")
+            lines.append(f"RPC checks:      ok={rpc_summary.get('successful_checks', 0)} | failed={rpc_summary.get('failed_checks', 0)} | {provider_text}")
+            lines.append(f"RPC failover:    {_csv(rpc_summary.get('failover_decisions'))}")
     if persisted: lines.append(f"Persisted:       {persisted}")
     lines.append("\u2500" * 62)
     return "\n".join(lines)

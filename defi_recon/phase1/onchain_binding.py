@@ -20,6 +20,8 @@ from typing import Any
 PROGRAM_TAG = 2
 PROGRAM_DATA_TAG = 3
 PROGRAM_DATA_HEADER = 45  # tag(4) + deployment slot(8) + Option<Pubkey>(33)
+UPGRADEABLE_LOADER = "BPFLoaderUpgradeab1e11111111111111111111111"
+LEGACY_LOADER = "BPFLoader2111111111111111111111111111111111"
 
 
 def canonical_hash(value: Any) -> str:
@@ -82,7 +84,9 @@ def bind_idl_to_deployment(program_id: str, idl: dict[str, Any] | None,
         if drift_reason in {"verifier_unavailable", "build_failed", "build_hash_missing"}:
             reasons = [reason for reason in reasons if reason != "reproducible_build_hash_missing"]
             reasons.append(drift_reason)
-        if drift_result.get("compatible") is True and bytecode_hash and not any(
+        trusted_source_hash = (drift_result.get("source_bytecode_hash") or source_bytecode_hash or
+                               (deployment or {}).get("source_bytecode_hash"))
+        if drift_result.get("compatible") is True and bytecode_hash and _sha256(trusted_source_hash) and not any(
                 reason.endswith("mismatch") for reason in reasons):
             status = "verified"
             reasons = [reason for reason in reasons if reason != "reproducible_build_hash_missing"]
@@ -102,6 +106,54 @@ def bind_idl_to_deployment(program_id: str, idl: dict[str, Any] | None,
             "reasons": list(dict.fromkeys(reasons)),
             "reason": (list(dict.fromkeys(reasons)) or [None])[0],
             "verifier": drift_result or "rpc_programdata"}
+
+
+def assess_evidence_provenance(program_id: str, idl: dict[str, Any] | None,
+                               deployment: dict[str, Any] | None,
+                               source: dict[str, Any] | None,
+                               compatibility: dict[str, Any] | None) -> dict[str, Any]:
+    """Assess correspondence without treating repository availability as proof."""
+    deployment = deployment or {}
+    source = source or {}
+    compatibility = compatibility or {}
+    owner = deployment.get("program_account_owner")
+    loader_ok = owner in {UPGRADEABLE_LOADER, LEGACY_LOADER}
+    checks = {
+        "program_id_match": deployment.get("program_id") in (None, program_id),
+        "program_account_owner": bool(owner),
+        "executable": deployment.get("program_account_executable") is True,
+        "loader": loader_ok,
+        "deployed_bytecode_hash": _sha256(deployment.get("bytecode_hash")),
+        "reproducible_build": compatibility.get("status") == "verified" and
+            bool(compatibility.get("source_bytecode_hash")),
+        "idl_program_address": isinstance(idl, dict) and
+            (not idl.get("address") or idl.get("address") == program_id),
+        "idl_nonempty": isinstance(idl, dict) and bool(idl.get("instructions")),
+        "source_repository_available": source.get("status") == "available",
+        "source_revision": bool(source.get("commit_hash") or source.get("revision")),
+        "account_ownership_decoding": "not_assessed",
+    }
+    reasons: list[str] = []
+    if not checks["program_id_match"]: reasons.append("program_id_mismatch")
+    if not checks["program_account_owner"]: reasons.append("program_account_owner_missing")
+    if not checks["executable"]: reasons.append("program_not_executable")
+    if not checks["loader"]: reasons.append("unexpected_loader")
+    if not checks["deployed_bytecode_hash"]: reasons.append("deployed_elf_hash_missing")
+    if not checks["reproducible_build"]: reasons.append("reproducible_build_hash_missing")
+    if not checks["idl_program_address"]: reasons.append("idl_program_address_mismatch")
+    if not checks["idl_nonempty"]: reasons.append("idl_missing_or_empty")
+    if not checks["source_repository_available"]: reasons.append("source_repository_unavailable")
+    if not checks["source_revision"]: reasons.append("source_revision_missing")
+    reasons.append("account_ownership_decoding_not_assessed")
+    return {
+        "status": "verified" if not reasons else "unverified",
+        "program_id": program_id,
+        "checks": checks,
+        "reasons": list(dict.fromkeys(reasons)),
+        "source_repository": source.get("repo_url") or source.get("url"),
+        "source_revision": source.get("commit_hash") or source.get("revision"),
+        "idl_provenance": source.get("idl_provenance") or "unverified",
+    }
 
 
 def _sha256(value: Any) -> bool:

@@ -5,6 +5,7 @@ import json
 from defi_recon.phase1 import source_intel
 from defi_recon.phase1.idl_cache import load_cached_idl, store_cached_idl
 from defi_recon.phase1.onchain_binding import (bind_idl_to_deployment,
+                                               assess_evidence_provenance,
                                                parse_program_data,
                                                run_embedded_drift_verifier,
                                                run_idl_drift_verifier,
@@ -53,6 +54,21 @@ def test_idl_binding_is_fail_closed_without_reproducible_build_hash():
     assert bind_idl_to_deployment(PROGRAM_ID, idl, deployment, "b" * 64)["status"] == "incompatible"
 
 
+def test_evidence_provenance_does_not_equate_repository_presence_with_verification():
+    result = assess_evidence_provenance(
+        PROGRAM_ID,
+        {"address": PROGRAM_ID, "instructions": [{"name": "mint"}]},
+        {"program_id": PROGRAM_ID, "bytecode_hash": "a" * 64,
+         "program_account_owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+         "program_account_executable": True},
+        {"status": "available", "repo_url": "https://github.com/example/repo"},
+        {"status": "unverified", "reason": "reproducible_build_hash_missing"},
+    )
+    assert result["status"] == "unverified"
+    assert "reproducible_build_hash_missing" in result["reasons"]
+    assert "source_revision_missing" in result["reasons"]
+
+
 def test_external_drift_verifier_can_prove_binding(monkeypatch):
     class Completed:
         returncode = 0
@@ -65,7 +81,8 @@ def test_external_drift_verifier_can_prove_binding(monkeypatch):
     drift = run_idl_drift_verifier(PROGRAM_ID, idl, deployment, {"IDL_VERIFY_BIN": "idl-verify"})
     binding = bind_idl_to_deployment(PROGRAM_ID, idl, deployment, drift_result=drift)
     assert drift["status"] == "ok"
-    assert binding["status"] == "verified"
+    assert binding["status"] == "unverified"
+    assert "reproducible_build_hash_missing" in binding["reasons"]
 
 
 def test_missing_external_drift_verifier_uses_embedded_and_remains_unverified():

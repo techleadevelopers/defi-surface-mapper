@@ -67,6 +67,7 @@ from .phase2.p3_generator import generate_security_hypotheses, generate_executab
 from .phase2.autonomous_sequence import build_sequence_plan
 from .phase2.static_analysis import analyze_static
 from .phase2.fork_sim import run_simulation, _fork_rpc_url
+from .rpc_client import configured_rpc_sources, provider_health
 from .phase2.hylo_runtime import attach_hylo_runtime, runtime_preflight
 from .phase2.cap_check import check_caps
 from .phase2.scorer import finalize_finding
@@ -515,6 +516,7 @@ def load_env() -> dict:
         "DEFI_RECON_UI_DELAY",
         "TEMPORAL_ENABLED", "TEMPORAL_SLOT_RANGE", "TEMPORAL_LOOKBACK_SLOTS",
         "PRECISION_VERIFY_THRESHOLD", "PRECISION_EVIDENCE_QUALITY_MIN", "PRECISION_VERIFIABILITY_MIN",
+        "RPC_MAX_RETRIES", "SOLANA_RPC_PUBLIC_URL",
     ) + tuple(f"SOLANA_RPC_URL_{i}" for i in range(1, 8))
     values = {k: os.environ.get(k, "") for k in keys}
     # Colab/notebook environments may contain an empty variable inherited from
@@ -966,6 +968,7 @@ def cmd_recon(args, cfg, env):
             "artifact_source": c.get("artifact_source"),
             "idl_resolution_status": c.get("idl_resolution_status"),
             "artifact_blocking_reasons": list(c.get("artifact_blocking_reasons") or []),
+            "evidence_provenance": c.get("evidence_provenance") or {},
             "idl": c.get("idl") or cascade.get("idl") or {},
             "idl_hash": c.get("idl_hash"),
             "source_snapshot": c.get("source_snapshot") or {},
@@ -1164,8 +1167,9 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     # the scorer itself remains fail-closed and deterministic.
     rec.update(score_precision(rec, cfg))
     rec["evidence_sources"] = rec.get("evidence_sources") or [
-        {"name": f"rpc_{i}", "url": env.get(f"SOLANA_RPC_URL_{i}", ""), "read_only": True}
-        for i in range(1, 8) if env.get(f"SOLANA_RPC_URL_{i}", "")
+        {"name": source.get("provider_id") or source.get("role"), "url": source.get("url", ""),
+         "read_only": True, "role": source.get("role"), "env_var": source.get("env_var")}
+        for source in configured_rpc_sources(env)
     ]
     if not isinstance(rec.get("idl_compatibility"), dict):
         bindings = [item.get("idl_compatibility") for item in (rec.get("programs") or [])
@@ -1469,6 +1473,24 @@ def cmd_metrics(args):
     print(json.dumps(metrics, ensure_ascii=False, sort_keys=True))
 
 
+def cmd_rpc_health(args, env):
+    result = provider_health(env, args.program_id)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+        return
+    print("RPC Health")
+    for source in result.get("sources", []):
+        print(f"Provider: {source.get('provider_id')} role={source.get('role')} endpoint={source.get('endpoint')}")
+    for check in result.get("checks", []):
+        diagnostics = check.get("diagnostics") or [{}]
+        diagnostic = diagnostics[-1]
+        print(f"{check.get('provider_id')} {check.get('operation')}: "
+              f"{'OK' if check.get('ok') else 'FAILED'} "
+              f"category={diagnostic.get('error_class') or diagnostic.get('error_category', 'none')} "
+              f"http={diagnostic.get('http_status', 'N/A')} latency_ms={diagnostic.get('elapsed_ms', 'N/A')}")
+    print(f"Slot comparison: {result.get('slot_comparison')}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="defi-recon")
     ap.add_argument("--config", default="config.yaml")
@@ -1529,6 +1551,9 @@ def main(argv=None):
     m.add_argument("--recon", required=True)
     m.add_argument("--findings", nargs="+", required=True)
     m.add_argument("--out")
+    rh = sub.add_parser("rpc-health", help="run identical read-only health checks against configured Solana RPCs")
+    rh.add_argument("--program-id")
+    rh.add_argument("--json", action="store_true")
     web = sub.add_parser("serve", help="serve the local frontend over the existing CLI runtime")
     web.add_argument("--host", default="127.0.0.1")
     web.add_argument("--port", type=int, default=8787)
@@ -1557,6 +1582,8 @@ def main(argv=None):
         cmd_storage_import(args, env)
     elif args.cmd == "metrics":
         cmd_metrics(args)
+    elif args.cmd == "rpc-health":
+        cmd_rpc_health(args, env)
     elif args.cmd == "serve":
         from .frontend import serve
         serve(args.host, args.port)
