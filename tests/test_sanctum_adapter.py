@@ -10,6 +10,7 @@ from defi_recon.phase2.adapters.sanctum import (
     build_sanctum_anchor_instructions,
     resolve_idl_pda,
 )
+from defi_recon.phase2.adapters.sanctum import _sanctum_adapter
 from defi_recon.phase2.hylo import _anchor_discriminator, _b58encode
 
 
@@ -128,3 +129,22 @@ def test_typed_instruction_builder_rejects_missing_account_or_extra_arg():
     with pytest.raises(ValueError, match="account_unresolved"):
         build_sanctum_anchor_instructions(_idl(), [{"instruction": "setProtocolFee", "args": {"protocolFeeNanos": 1}}],
                                           {"poolState": KEY})
+
+
+def test_sanctum_adapter_requires_explicit_local_executor_after_typed_materialization():
+    raw = _anchor_discriminator("PoolStateV2") + (1).to_bytes(8, "little") + (2).to_bytes(4, "little") + b"\x01" + bytes(32)
+
+    def rpc(method, params):
+        return _account_info(raw)
+
+    result = _sanctum_adapter(
+        case={"program_id": SANCTUM_PROGRAM_ID, "idl": _idl(),
+              "account_bindings": {"poolState": {"address": KEY, "account_type": "PoolStateV2"},
+                                    "admin": {"address": KEY, "account_type": "PoolStateV2"}},
+              "required_accounts": ["poolState", "admin"],
+              "operator_sequence": [{"instruction": "setProtocolFee", "args": {"protocolFeeNanos": 1}}]},
+        plan={}, rpc_call=rpc, rpc_url="http://127.0.0.1:8899", fork_accounts=[KEY],
+    )
+    assert result["status"] == "blocked"
+    assert result["reason"] == "local_executor_missing"
+    assert result["instructions"][0]["program_id"] == SANCTUM_PROGRAM_ID

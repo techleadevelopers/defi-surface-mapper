@@ -11,7 +11,7 @@ from urllib.parse import quote, urlparse
 from typing import Any
 
 from ..evidence import evidence_source, is_usable_evidence
-from .onchain_binding import (bind_idl_to_deployment, parse_program_data,
+from .onchain_binding import (assess_evidence_provenance, bind_idl_to_deployment, parse_program_data,
                                parse_program_data_address, run_idl_drift_verifier,
                                run_solana_verify_from_repo)
 
@@ -61,7 +61,19 @@ def fetch_github_repo_meta(repo: str, token: str) -> dict | None:
             timeout=30,
         )
         response.raise_for_status()
-        return response.json()
+        metadata = response.json()
+        if not isinstance(metadata, dict):
+            return None
+        branch = metadata.get("default_branch") or "main"
+        commit_response = requests.get(
+            f"https://api.github.com/repos/{repo}/commits/{quote(str(branch), safe='')}",
+            headers={"Authorization": f"token {token}", "User-Agent": "defi-recon"},
+            timeout=30,
+        )
+        if commit_response.ok:
+            commit_payload = commit_response.json()
+            metadata["head_commit"] = commit_payload.get("sha") if isinstance(commit_payload, dict) else None
+        return metadata
     except Exception:
         return None
 
@@ -407,6 +419,9 @@ def inspect_program_deployment(rpc_url: str, program_id: str,
         result_data: dict[str, Any] = {"status": "available" if value else "missing",
                                        "program_data": program_data, "bytecode_hash": None,
                                        "program_account_hash": hashlib.sha256(raw).hexdigest() if raw else None,
+                                       "program_account_owner": value.get("owner"),
+                                       "program_account_executable": value.get("executable"),
+                                       "loader": value.get("owner"),
                                        "observed_slot": observed_slot,
                                        "fork_slot": fork_slot,
                                        "evidence": evidence}
@@ -427,6 +442,7 @@ def inspect_program_deployment(rpc_url: str, program_id: str,
                                                      "elf_size": parsed.get("elf_size"),
                                                      "upgrade_authority_observed": bool(result_data["upgrade_authority"]),
                                                      "program_data_hash": parsed.get("program_data_hash")}
+            result_data["program_data_owner"] = pd_value.get("owner")
         else:
             result_data["status"] = "program_data_missing"
         return result_data
@@ -448,9 +464,11 @@ def inspect_public_source(repo_url: str | None, program_id: str, env: dict[str, 
         return {"status": "retrieval_failed", "evidence": [{"type": "source_url", "url": repo_url}]}
     evidence = [{"type": "repository", "url": repo_url,
                  "default_branch": meta.get("default_branch"),
+                 "commit_hash": meta.get("head_commit"),
                  "archived": meta.get("archived")}]
     return {"status": "available", "evidence": evidence,
             "deployment": {"program_id": program_id, "repository": repo_url,
+                            "commit_hash": meta.get("head_commit"),
                             "correspondence": "repository identified; deployment commit not proven"}}
 
 
@@ -1366,14 +1384,16 @@ def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dic
             record["resolution_evidence"] = True
         result = inspect_public_source(prog.get("repo_url"), prog.get("program_id") or prog.get("id", ""), env)
         prog["source_status"] = result["status"]
+        repository_evidence = next((item for item in result.get("evidence", [])
+                                    if isinstance(item, dict) and item.get("type") == "repository"), {})
+        prog["source_commit"] = repository_evidence.get("commit_hash")
         prog["source_evidence"] = result["evidence"] + [
             item for item in cascade_evidence if item not in result["evidence"]]
         prog["deployment_evidence"] = ([result["deployment"]]
                                         if result.get("deployment") else [])
         prog["source_available"] = (True if result["status"] == "available"
                                      else False if result["status"] == "unavailable" else None)
-        if result["status"] == "available":
-            prog["verified_source"] = True
+        prog["verified_source"] = False
         deployment = inspect_program_deployment(env.get("SOLANA_RPC_URL", ""),
                                                 prog.get("program_id", ""),
                                                 prog.get("program_data"),
@@ -1393,6 +1413,11 @@ def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dic
         prog["idl_compatibility"] = bind_idl_to_deployment(
             prog.get("program_id", ""), record.get("idl"), deployment,
             None, drift)
+        prog["evidence_provenance"] = assess_evidence_provenance(
+            prog.get("program_id", ""), record.get("idl"), deployment,
+            {**result, "repo_url": prog.get("repo_url"), "commit_hash": prog.get("source_commit")},
+            prog["idl_compatibility"])
+        record["evidence_provenance"] = prog["evidence_provenance"]
         prog["verified_deployment"] = bool(
             result["status"] == "available"
             and prog.get("source_bytecode_hash")

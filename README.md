@@ -602,6 +602,27 @@ freshness, invariantes, contradições, golden HYLO, alvo saudável, determinism
 paridade JSONL↔SQLite/TTL. APIs/RPCs podem ficar indisponíveis ou mudar; sem dados
 o resultado é unverified, nunca seguro. Simulação depende de validator e contas
 clonáveis. PostgreSQL não está nas dependências base.
+
+### Auditoria de confiabilidade RPC
+
+As URLs `SOLANA_RPC_URL`, `SOLANA_RPC_URL_1` ... `_7` são lidas nessa ordem:
+primária e secundárias. `SOLANA_RPC_PUBLIC_URL` é opcional e serve somente
+para diagnóstico público. Cada requisição read-only registra provider, operação,
+endpoint sem credenciais, status HTTP, erro JSON-RPC sanitizado, classe de erro,
+retry, latência e resultado. Failover ocorre apenas para rate limit, erro de
+servidor, timeout ou falha de conexão; 401/403 e requisições inválidas não
+trocam de provedor silenciosamente. `RPC_MAX_RETRIES` limita as tentativas e
+HTTP 429 respeita `Retry-After`.
+
+Para testar todos os endpoints com chamadas idênticas:
+
+~~~powershell
+python -m defi_recon.cli rpc-health --program-id PROGRAM_ID
+python -m defi_recon.cli rpc-health --program-id PROGRAM_ID --json
+~~~
+
+O executor de transações não usa essas URLs: execução adversarial continua
+restrita ao validator local (`127.0.0.1`/`localhost`).
 ### Seletor de fonte e estado atual
 
 `discover` aceita `--source rpc|github|all` (ou `phase1.discovery.source` em

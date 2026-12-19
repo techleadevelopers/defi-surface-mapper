@@ -14,6 +14,7 @@ from urllib.parse import quote
 from typing import Any, Callable
 
 from .kamino import _b58decode
+from ..diagnostics import request_diagnostic
 
 
 def _openrouter_exception(exc: Exception, *, hypotheses: bool = False) -> dict[str, Any]:
@@ -157,7 +158,18 @@ def _provider_config(provider: str, env: dict[str, str]) -> tuple[str, str, str]
 
 
 def _provider_error(provider: str, error: str, **details: Any) -> dict[str, Any]:
-    return {"provider": provider, "status": "unavailable", "error": error, **details}
+    diagnostic = details.pop("diagnostic", None)
+    result = {"provider": provider, "status": "unavailable", "error": error, **details}
+    if diagnostic is None:
+        diagnostic = request_diagnostic(provider=provider, operation="chat_completion",
+                                        endpoint=None, outcome="failed", category="provider_outage")
+    result["diagnostic"] = diagnostic
+    return result
+
+
+def _ai_response_diagnostic(provider: str, category: str) -> dict[str, Any]:
+    return request_diagnostic(provider=provider, operation="chat_completion", endpoint=None,
+                              outcome="failed", category=category)
 
 
 def _call_provider(provider: str, body: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
@@ -203,10 +215,20 @@ def _call_provider(provider: str, body: dict[str, Any], env: dict[str, str]) -> 
             message = provider_error.get("message") if isinstance(provider_error, dict) else None
         except (OSError, ValueError):
             message = None
-        return _provider_error(provider, "provider_http_error", http_status=int(exc.code),
-                               provider_message=str(message or "")[:240])
+        status = int(exc.code)
+        category = "rate_limited" if status == 429 else ("invalid_request" if 400 <= status < 500 else "provider_outage")
+        return _provider_error(provider, "provider_http_error", http_status=status,
+                               provider_message=str(message or "")[:240], diagnostic=request_diagnostic(
+                                   provider=provider, operation="chat_completion", endpoint=base,
+                                   outcome="failed", http_status=status, category=category,
+                                   timeout_seconds=float(env.get("OPENROUTER_TIMEOUT_S") or 60)))
     except (OSError, ValueError, TypeError, urllib.error.URLError) as exc:
-        return _provider_error(provider, "provider_request_failed", provider_message=type(exc).__name__)
+        timed_out = "timeout" in str(exc).lower() or "timed out" in str(exc).lower()
+        return _provider_error(provider, "provider_request_failed", provider_message=type(exc).__name__,
+                               diagnostic=request_diagnostic(provider=provider, operation="chat_completion",
+                                                             endpoint=base, outcome="failed", timeout_seconds=float(env.get("OPENROUTER_TIMEOUT_S") or 60),
+                                                             timed_out=timed_out, exc=exc,
+                                                             category="network_timeout" if timed_out else "network_failure"))
 
 
 def _provider_responses(body: dict[str, Any], env: dict[str, str],
@@ -217,8 +239,14 @@ def _provider_responses(body: dict[str, Any], env: dict[str, str],
             yield "openrouter", http_post(
                 str(env.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/") +
                 "/chat/completions", str(env.get("OPENROUTER_API_KEY") or ""), body, env)
-        except Exception:
-            yield "openrouter", _provider_error("openrouter", "provider_request_failed")
+        except Exception as exc:
+            timed_out = "timeout" in str(exc).lower() or "timed out" in str(exc).lower()
+            yield "openrouter", _provider_error("openrouter", "provider_request_failed",
+                                                 diagnostic=request_diagnostic(provider="openrouter",
+                                                                               operation="chat_completion", endpoint=None,
+                                                                               outcome="failed", exc=exc,
+                                                                               timed_out=timed_out,
+                                                                               category="network_timeout" if timed_out else "network_failure"))
         return
     for provider in _ai_fallback_order(env):
         if provider == "ia_false":
@@ -242,7 +270,9 @@ def _configured_provider(env: dict[str, str]) -> bool:
 def _validate_hypotheses(parsed: Any, names: list[str], maximum: int,
                          diagnostics: dict[str, Any]) -> dict[str, Any]:
     raw_items = parsed.get("hypotheses") if isinstance(parsed, dict) else None
-    if not isinstance(raw_items, list) or not raw_items or len(raw_items) > maximum:
+    if isinstance(raw_items, list) and not raw_items:
+        return {"status": "valid_empty", "error": None, "hypotheses": [], "count": 0, **diagnostics}
+    if not isinstance(raw_items, list) or len(raw_items) > maximum:
         return {"status": "invalid", "error": "hypothesis_schema_invalid", "hypotheses": [], **diagnostics}
     allowed = set(names)
     output: list[dict[str, Any]] = []
@@ -408,20 +438,24 @@ def generate_executable_p3(*, descriptive: dict[str, Any], idl: dict[str, Any],
         provider_error = _openrouter_response_error(response)
         if provider_error or response.get("status") == "unavailable":
             attempts.append({"provider": provider, "status": "unavailable",
-                             "error": (provider_error or response).get("error", "provider_failed")})
+                             "error": (provider_error or response).get("error", "provider_failed"),
+                             "diagnostic": (provider_error or response).get("diagnostic") or _ai_response_diagnostic(provider, "provider_error")})
             continue
         content, diagnostics = _response_content(response)
         if not content:
             attempts.append({"provider": provider, "status": "invalid",
-                             "error": "openrouter_empty_content", **diagnostics})
+                             "error": "openrouter_empty_content", "diagnostic": _ai_response_diagnostic(provider, "invalid_response"),
+                             **diagnostics})
             continue
         p3, error = parse_executable_p3(content, idl, accounts)
         if p3:
             return {"status": "ready", "p3": p3, "provider": provider,
                     "provider_attempts": attempts, **diagnostics}
-        attempts.append({"provider": provider, "status": "invalid", "error": error, **diagnostics})
+        attempts.append({"provider": provider, "status": "invalid", "error": error,
+                         "diagnostic": _ai_response_diagnostic(provider, "schema_validation_failure"), **diagnostics})
     last = attempts[-1] if attempts else {}
-    return {"status": "invalid" if attempts else "unavailable",
+    final_status = "unavailable" if attempts and all(item.get("status") == "unavailable" for item in attempts) else ("invalid" if attempts else "unavailable")
+    return {"status": final_status,
             "error": last.get("error") or "ai_provider_exhausted",
             "provider_attempts": attempts}
 
@@ -465,20 +499,24 @@ def generate_executable_p3_batch(*, descriptive: dict[str, Any], idl: dict[str, 
         provider_error = _openrouter_response_error(response)
         if provider_error or response.get("status") == "unavailable":
             attempts.append({"provider": provider, "status": "unavailable",
-                             "error": (provider_error or response).get("error", "provider_failed")})
+                             "error": (provider_error or response).get("error", "provider_failed"),
+                             "diagnostic": (provider_error or response).get("diagnostic") or _ai_response_diagnostic(provider, "provider_error")})
             continue
         content, diagnostics = _response_content(response)
         if not content:
             attempts.append({"provider": provider, "status": "invalid",
-                             "error": "openrouter_empty_content", **diagnostics})
+                             "error": "openrouter_empty_content", "diagnostic": _ai_response_diagnostic(provider, "invalid_response"),
+                             **diagnostics})
             continue
         batch, error = parse_executable_p3_batch(content, idl, accounts, max_exploits=max_exploits)
         if batch:
             return {"status": "ready", "exploits": batch["exploits"], "provider": provider,
                     "provider_attempts": attempts, **diagnostics}
-        attempts.append({"provider": provider, "status": "invalid", "error": error, **diagnostics})
+        attempts.append({"provider": provider, "status": "invalid", "error": error,
+                         "diagnostic": _ai_response_diagnostic(provider, "schema_validation_failure"), **diagnostics})
     last = attempts[-1] if attempts else {}
-    return {"status": "invalid" if attempts else "unavailable",
+    final_status = "unavailable" if attempts and all(item.get("status") == "unavailable" for item in attempts) else ("invalid" if attempts else "unavailable")
+    return {"status": final_status,
             "error": last.get("error") or "ai_provider_exhausted", "provider_attempts": attempts}
 
 
@@ -522,20 +560,24 @@ def generate_security_hypotheses(*, idl: dict[str, Any],
         provider_error = _openrouter_response_error(response, hypotheses=True)
         if provider_error or response.get("status") == "unavailable":
             attempts.append({"provider": provider, "status": "unavailable",
-                             "error": (provider_error or response).get("error", "provider_failed")})
+                             "error": (provider_error or response).get("error", "provider_failed"),
+                             "diagnostic": (provider_error or response).get("diagnostic") or _ai_response_diagnostic(provider, "provider_error")})
             continue
         content, diagnostics = _response_content(response)
         if not content:
             attempts.append({"provider": provider, "status": "invalid",
-                             "error": "openrouter_empty_content", **diagnostics})
+                             "error": "openrouter_empty_content", "diagnostic": _ai_response_diagnostic(provider, "invalid_response"),
+                             **diagnostics})
             continue
         parsed = _json_object(content)
         result = _validate_hypotheses(parsed, names, maximum, diagnostics)
-        if result.get("status") == "ready":
+        if result.get("status") in {"ready", "valid_empty"}:
             return {**result, "provider": provider, "provider_attempts": attempts}
         attempts.append({"provider": provider, "status": "invalid",
-                         "error": result.get("error", "hypothesis_schema_invalid"), **diagnostics})
+                         "error": result.get("error", "hypothesis_schema_invalid"),
+                         "diagnostic": _ai_response_diagnostic(provider, "schema_validation_failure"), **diagnostics})
     last = attempts[-1] if attempts else {}
-    return {"status": "invalid" if attempts else "unavailable",
+    final_status = "unavailable" if attempts and all(item.get("status") == "unavailable" for item in attempts) else ("invalid" if attempts else "unavailable")
+    return {"status": final_status,
             "error": last.get("error") or "ai_provider_exhausted", "hypotheses": [],
             "provider_attempts": attempts}

@@ -14,6 +14,8 @@ from ..phase1.source_intel import (
     search_incidents,
 )
 from ..evidence import evidence_intelligence
+from ..diagnostics import request_diagnostic, safe_endpoint
+from ..rpc_client import configured_rpc_sources, read_with_failover, rpc_request
 
 try:
     import requests
@@ -101,20 +103,21 @@ def read_only_rpc(source: dict[str, Any], method: str = "getSlot",
     """Query one configured source without mutating chain state."""
     if requests is None or not source.get("url") or source.get("read_only") is False:
         return {"source": source.get("name", "unknown"), "status": "unverified",
-                "reason": "source_unavailable_or_not_read_only"}
-    try:
-        response = requests.post(source["url"], json={"jsonrpc": "2.0", "id": 1,
-                                                        "method": method, "params": params or []}, timeout=30)
-        response.raise_for_status()
-        payload = response.json()
-        if "error" in payload:
-            return {"source": source.get("name", "unknown"), "status": "failed",
-                    "error": payload["error"]}
-        return {"source": source.get("name", "unknown"), "status": "observed",
-                "method": method, "result": payload.get("result"), "direct_evidence": True}
-    except Exception as exc:
-        return {"source": source.get("name", "unknown"), "status": "failed",
-                "error_type": type(exc).__name__}
+                "reason": "source_unavailable_or_not_read_only", "rpc_diagnostics": [
+                    request_diagnostic(provider=str(source.get("name", "unknown")), operation=method,
+                                       endpoint=source.get("url"), outcome="not_attempted",
+                                       category="network_failure")
+                ]}
+    result = rpc_request(source, method, params or [], timeout=30,
+                         max_retries=int(source.get("max_retries", 2)))
+    if result.get("ok"):
+        return {"source": source.get("name", source.get("provider_id", "unknown")),
+                "status": "observed", "method": method, "result": result.get("result"),
+                "direct_evidence": True, "rpc_diagnostics": result.get("diagnostics", [])}
+    return {"source": source.get("name", source.get("provider_id", "unknown")), "status": "failed",
+            "error": result.get("rpc_error"), "error_type": (result.get("diagnostics") or [{}])[-1].get("error_type"),
+            "reason": (result.get("diagnostics") or [{}])[-1].get("error_class"),
+            "rpc_diagnostics": result.get("diagnostics", [])}
 
 
 def collect_source_evidence(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -134,6 +137,38 @@ def collect_source_evidence(sources: list[dict[str, Any]]) -> list[dict[str, Any
     return results
 
 
+def summarize_rpc_diagnostics(diagnostics: list[dict[str, Any]],
+                             sources: list[dict[str, Any]] | None = None,
+                             failover_decisions: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    source_by_id = {item.get("provider_id"): item for item in (sources or [])}
+    providers: dict[str, dict[str, Any]] = {}
+    for item in diagnostics:
+        provider_id = item.get("provider_id") or item.get("provider") or "unknown"
+        provider = providers.setdefault(provider_id, {"provider_id": provider_id, "role": source_by_id.get(provider_id, {}).get("role"),
+                                                      "checks": 0, "successful_checks": 0, "failed_checks": 0,
+                                                      "latencies_ms": [], "error_categories": []})
+        provider["checks"] += 1
+        if item.get("final_outcome") == "success":
+            provider["successful_checks"] += 1
+        else:
+            provider["failed_checks"] += 1
+            category = item.get("error_class") or item.get("error_category")
+            if category and category not in provider["error_categories"]:
+                provider["error_categories"].append(category)
+        if isinstance(item.get("elapsed_ms"), (int, float)):
+            provider["latencies_ms"].append(item["elapsed_ms"])
+    for provider in providers.values():
+        values = provider.pop("latencies_ms")
+        provider["latency_ms"] = round(sum(values) / len(values), 3) if values else None
+    return {"primary_provider": next((item.get("provider_id") for item in (sources or []) if item.get("role") == "primary"), None),
+            "secondary_providers": [item.get("provider_id") for item in (sources or []) if str(item.get("role", "")).startswith("secondary")],
+            "providers": list(providers.values()),
+            "successful_checks": sum(item["successful_checks"] for item in providers.values()),
+            "failed_checks": sum(item["failed_checks"] for item in providers.values()),
+            "failover_decisions": failover_decisions or [],
+            "slot_comparison": {"slots": [], "fresh": None}}
+
+
 def check_onchain_observation(record: dict[str, Any], env: dict[str, str] | None = None) -> dict[str, Any]:
     """Read pool/vault accounts and compare direct observations with risk_surface.
 
@@ -143,9 +178,8 @@ def check_onchain_observation(record: dict[str, Any], env: dict[str, str] | None
     returned as unavailable and never clear an existing finding.
     """
     env = env or {}
-    rpc_urls = [env.get("SOLANA_RPC_URL", "")]
-    rpc_urls.extend(env.get(f"SOLANA_RPC_URL_{index}", "") for index in range(1, 8))
-    rpc_urls = list(dict.fromkeys(url for url in rpc_urls if url))
+    rpc_sources = configured_rpc_sources(env)
+    rpc_urls = [item["url"] for item in rpc_sources]
     pools = record.get("pools") or []
     addresses = []
     for pool in pools:
@@ -163,34 +197,37 @@ def check_onchain_observation(record: dict[str, Any], env: dict[str, str] | None
                 "preserved_finding": True}
     observed = []
     attempted_rpcs = []
+    rpc_diagnostics = []
     for address in addresses:
-        last_error = None
-        for rpc_url in rpc_urls:
-            attempted_rpcs.append(rpc_url)
-            try:
-                response = requests.post(
-                    rpc_url,
-                    json={"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo",
-                          "params": [address, {"encoding": "jsonParsed"}]},
-                    timeout=30,
-                )
-                response.raise_for_status()
-                payload = response.json()
-                if "error" in payload:
-                    raise RuntimeError(str(payload["error"]))
-                value = (payload.get("result") or {}).get("value")
-                observed.append({"address": address, "exists": value is not None,
-                                 "owner": (value or {}).get("owner"),
-                                 "lamports": (value or {}).get("lamports"),
-                                 "rpc": rpc_url})
-                break
-            except Exception as exc:
-                last_error = exc
-        else:
+        result = read_with_failover(
+            rpc_sources, "getAccountInfo", [address, {"encoding": "jsonParsed"}],
+            timeout=30, max_retries=int(env.get("RPC_MAX_RETRIES", "0")))
+        address_diagnostics = result.get("diagnostics") or []
+        # Preserve the historical logical client label while retaining the
+        # concrete provider_id (for example, helius) for the audit report.
+        for diagnostic in address_diagnostics:
+            diagnostic.setdefault("provider_id", diagnostic.get("provider"))
+            diagnostic["provider"] = "solana_rpc"
+            source = next((item for item in rpc_sources if item.get("provider_id") == diagnostic.get("provider_id")), None)
+            if source:
+                diagnostic["provider_role"] = source.get("role")
+        rpc_diagnostics.extend(address_diagnostics)
+        attempted_rpcs.extend(item.get("sanitized_endpoint") for item in result.get("diagnostics", [])
+                              if item.get("sanitized_endpoint"))
+        if not result.get("ok"):
             return {"check": "onchain_observation", "status": "unavailable",
-                    "reason": "rpc_request_failed", "error_type": type(last_error).__name__,
-                    "address": address, "attempted_rpcs": attempted_rpcs,
+                    "reason": "rpc_request_failed", "error_type": (rpc_diagnostics[-1] if rpc_diagnostics else {}).get("error_type"),
+                    "address": address, "attempted_rpcs": list(dict.fromkeys(attempted_rpcs)),
+                    "rpc_diagnostics": rpc_diagnostics,
+                    "failover_decisions": result.get("failover_decisions", []),
+                    "rpc_summary": summarize_rpc_diagnostics(rpc_diagnostics, rpc_sources,
+                                                              result.get("failover_decisions", [])),
                     "preserved_finding": True}
+        value = (result.get("result") or {}).get("value")
+        observed.append({"address": address, "exists": value is not None,
+                         "owner": (value or {}).get("owner"),
+                         "lamports": (value or {}).get("lamports"),
+                         "rpc": (result.get("selected_source") or {}).get("endpoint")})
     risk_surface = record.get("risk_surface") or {}
     expected = risk_surface.get("onchain_observation") or {}
     expected_accounts = set(expected.get("accounts") or [])
@@ -204,8 +241,13 @@ def check_onchain_observation(record: dict[str, Any], env: dict[str, str] | None
     expected_surface = set(expected.get("matched_risk_surface") or [])
     matches_surface = not expected_surface or expected_surface.issubset(set(active))
     status = "confirmed_onchain" if expected and matches_account and matches_surface else "inferred_from_case"
+    summary = summarize_rpc_diagnostics(rpc_diagnostics, rpc_sources)
+    slots = [item.get("slot") for item in observed if isinstance(item.get("slot"), int)]
+    summary["slot_comparison"] = {"slots": slots, "fresh": len(set(slots)) <= 1 if slots else None}
     return {"check": "onchain_observation", "status": status, "accounts": observed,
-            "attempted_rpcs": attempted_rpcs, "matched_risk_surface": active,
+            "attempted_rpcs": list(dict.fromkeys(attempted_rpcs)), "rpc_diagnostics": rpc_diagnostics,
+            "rpc_summary": summary,
+            "matched_risk_surface": active,
             "direct_evidence": status == "confirmed_onchain"}
 
 

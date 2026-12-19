@@ -309,15 +309,35 @@ def _flatten_accounts(value: Any) -> list[dict[str, Any]]:
 
 
 def _sanctum_adapter(*, case: dict[str, Any], plan: dict[str, Any], **context: Any) -> dict[str, Any]:
-    """Registry hook: preparation only; signing/execution remains fail-closed."""
+    """Prepare and, only with an injected local executor, run Sanctum steps."""
     idl = case.get("idl") if isinstance(case.get("idl"), dict) else {}
     resolver = SanctumStateResolver(idl, program_id=case.get("program_id", SANCTUM_PROGRAM_ID),
                                     rpc_call=context.get("rpc_call"))
     resolved = resolver.resolve(case.get("account_bindings"), required=case.get("required_accounts"))
     if resolved.status != "ready":
         return {"status": "blocked", "reason": "sanctum_state_unresolved", "resolution": resolved.to_dict()}
-    return {"status": "ready", "resolution": resolved.to_dict(),
-            "execution": "not_started_without_explicit_local_fork_executor"}
+    sequence = case.get("operator_sequence")
+    if not isinstance(sequence, list) or not sequence:
+        return {"status": "blocked", "reason": "operator_sequence_required",
+                "resolution": resolved.to_dict()}
+    bindings = {role: item.get("address") for role, item in resolved.accounts.items()
+                if isinstance(item, dict) and isinstance(item.get("address"), str)}
+    try:
+        instructions = build_sanctum_anchor_instructions(idl, sequence, bindings,
+                                                         program_id=resolver.program_id)
+    except ValueError as exc:
+        return {"status": "blocked", "reason": str(exc), "resolution": resolved.to_dict()}
+    executor = context.get("local_executor")
+    if not callable(executor):
+        return {"status": "blocked", "reason": "local_executor_missing",
+                "resolution": resolved.to_dict(), "instructions": instructions}
+    execution = executor(instructions=instructions, rpc_url=context.get("rpc_url"),
+                         fork_accounts=context.get("fork_accounts") or [])
+    if not isinstance(execution, dict):
+        return {"status": "blocked", "reason": "local_executor_invalid_result",
+                "resolution": resolved.to_dict(), "instructions": instructions}
+    return {**execution, "resolution": resolved.to_dict(),
+            "instructions": instructions, "execution_target": "localhost"}
 
 
 register_adapter("sanctum", _sanctum_adapter)
