@@ -78,10 +78,9 @@ def _account_confirmed(role: str, address: str, resolved: dict[str, Any] | None,
     if not isinstance(resolved, dict):
         return False, "account_existence_unverified"
     item = resolved.get(role)
-    if isinstance(item, dict) and isinstance(item.get("decoded"), dict):
-        item = item.get("decoded")
     if not isinstance(item, dict):
         return False, "account_existence_unverified"
+    decoded = item.get("decoded") if isinstance(item.get("decoded"), dict) else None
     known = item.get("address", address)
     if known != address:
         return False, "account_binding_mismatch"
@@ -91,7 +90,7 @@ def _account_confirmed(role: str, address: str, resolved: dict[str, Any] | None,
         return False, "account_owner_mismatch"
     # A resolver result with decoded state is concrete evidence.  For generic
     # callers, exists=True is also accepted, but an address alone is not.
-    if item.get("decoded") is not None or item.get("exists") is True:
+    if decoded is not None or item.get("exists") is True:
         return True, None
     return False, "account_existence_unverified"
 

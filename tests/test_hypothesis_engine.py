@@ -37,6 +37,14 @@ def test_materializable_hypothesis_becomes_plan():
     assert plans[0]["expected_cost"]["capital_usd"] == 100
 
 
+def test_sanctum_resolver_shape_counts_as_confirmed_account():
+    plans = materialize_hypotheses([_hypothesis()], _idl(), resolved_accounts={
+        "pool": {"address": KEY, "owner": PROGRAM, "decoded": {"account_type": "PoolStateV2"}},
+        "authority": {"address": KEY, "owner": PROGRAM, "decoded": {"account_type": "PoolStateV2"}},
+    }, program_id=PROGRAM)
+    assert plans[0]["status"] == "ready"
+
+
 @pytest.mark.parametrize("change,reason", [
     ({"instruction_names": ["not_in_idl"]}, "instruction_not_in_idl"),
     ({"args": {"swapExactIn": {"amount": "not-an-int"}}}, "args_type_invalid"),
