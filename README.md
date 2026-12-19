@@ -915,6 +915,21 @@ estão simultaneamente comprovados; caso contrário, o relatório permanece C.
 O relatório é gerado em `RELATORIO_BENCHMARK_SANCTUM.md` por
 `write_benchmark_report(...)` em `defi_recon.benchmark_sanctum`.
 
+### Wallet local do fork
+
+Antes de qualquer transação adversarial, `ForkWalletPreflight` exige keypair
+externo e descartável, fora do repositório e do `.env`, em formato Solana
+válido. A pubkey precisa não ter histórico mainnet, receber airdrop confirmado
+no `FORK_RPC_URL` local, ter saldo suficiente e passar pelos checks de
+liquidez, reset por comparação de snapshot, decoder e owner/layout das contas.
+
+O subprocesso recebe somente ambiente allowlistado; chaves Helius, OpenRouter,
+GitHub, tokens, seeds e keypairs nunca entram no finding. O finding registra
+somente `wallet_pubkey`, saldo, tx de airdrop, hashes/versões dos scripts,
+`reset_verified`, `preconditions` e `blocking_reasons`. Falha em qualquer check
+mantém C e impede builder, signer e sender. Endpoints que não sejam localhost
+ou `127.0.0.1` são rejeitados como `wallet_not_local`/`mainnet_forbidden`.
+
 ### Gerador P3 via OpenRouter
 
 O flag `IA` controla a camada de geração. O padrão é `IA=true`. Com
