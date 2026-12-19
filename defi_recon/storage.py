@@ -9,9 +9,12 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from typing import Any, Iterable
 
+from .phase2.wallet_hardening import redact_secrets
+
 
 def _payload(record: Any) -> dict[str, Any]:
-    return record.to_dict() if hasattr(record, "to_dict") else record
+    payload = record.to_dict() if hasattr(record, "to_dict") else record
+    return redact_secrets(payload)
 
 
 class Storage(ABC):

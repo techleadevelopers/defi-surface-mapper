@@ -70,6 +70,7 @@ from .phase2.hylo_runtime import attach_hylo_runtime, runtime_preflight
 from .phase2.cap_check import check_caps
 from .phase2.scorer import finalize_finding
 from .phase2.verification import verify_finding
+from .phase2.wallet_hardening import redact_secrets
 from .storage import get_storage, write_jsonl, load_jsonl
 from .metrics import calculate_metrics_from_paths
 from .report import finding_report
@@ -181,7 +182,7 @@ def _finding_json(finding: Any) -> dict[str, Any]:
     gates = result.get("verification_gates") or {}
     result["blocking_reasons"] = list(gates.get("blocking_reasons", []) or [])
     result.setdefault("economic_impact", {})
-    return result
+    return redact_secrets(result)
 
 
 def _override_id(payload: dict[str, Any]) -> str:

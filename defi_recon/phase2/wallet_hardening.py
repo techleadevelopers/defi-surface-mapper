@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -19,6 +20,13 @@ from urllib.parse import urlparse
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 SECRET_WORDS = ("api-key=", "apikey=", "token=", "authorization: bearer", "secret", "private", "seed", "keypair")
+_INLINE_SECRET_PATTERNS = (
+    # Keep the useful endpoint/diagnostic context, but never persist the value.
+    (re.compile(r"(?i)(api[-_]?key\s*[:=]\s*)[^&\s,;\"'<>)}\]]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(token\s*[:=]\s*)[^&\s,;\"'<>)}\]]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(authorization\s*:\s*bearer\s+)[^\s,;\"'<>)}\]]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(\b(?:seed|keypair)\s*[:=]\s*)[^\s,;\"'<>)}\]]+"), r"\1[REDACTED]"),
+)
 SAFE_ENV = {"COMSPEC", "LANG", "LC_ALL", "PATHEXT", "PATH", "SYSTEMROOT", "TEMP", "TMP", "WINDIR",
             "PYTHONHOME", "PYTHONPATH", "PYTHONUNBUFFERED"}
 
@@ -82,6 +90,19 @@ def redact_secrets(value: Any) -> Any:
         return [redact_secrets(item) for item in value]
     if isinstance(value, str):
         lower = value.lower()
+        # Preserve the historical scalar redaction for a value that consists
+        # only of one labelled secret (e.g. ``token=secret``).
+        if re.fullmatch(r"(?i)\s*(?:api[-_]?key|token|seed|keypair)\s*[:=]\s*[^;,&]+", value):
+            return "[REDACTED]"
+        if re.fullmatch(r"(?i)\s*authorization\s*:\s*bearer\s+[^;,&]+", value):
+            return "[REDACTED]"
+        redacted = value
+        for pattern, replacement in _INLINE_SECRET_PATTERNS:
+            redacted = pattern.sub(replacement, redacted)
+        # Provider tokens that are not attached to a labelled URL/query value
+        # must still never be emitted as a scalar diagnostic.
+        if redacted != value:
+            return redacted
         if any(word in lower for word in SECRET_WORDS) or value.startswith("gsk_") or value.startswith("sk-"):
             return "[REDACTED]"
     return value
