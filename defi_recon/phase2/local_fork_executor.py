@@ -23,6 +23,7 @@ from .fork_sim import _resource_preexec, _script_memory_mb, _script_timeout
 from .independent_verification import (executor_state_diff,
                                        recalculate_economic_assessment,
                                        recalculate_independent_validation)
+from .wallet_hardening import ForkWalletPreflight
 
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -77,6 +78,7 @@ class ForkExecution:
     economic_assessment: dict[str, Any] = field(default_factory=dict)
     artificial_conditions: bool = True
     exploit_results: list[dict[str, Any]] = field(default_factory=list)
+    wallet_audit: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {"status": self.status, "fallback_used": self.fallback_used,
@@ -86,7 +88,8 @@ class ForkExecution:
                 "independent_validation": self.independent_validation,
                 "economic_assessment": self.economic_assessment,
                 "artificial_conditions": self.artificial_conditions,
-                "exploit_results": self.exploit_results}
+                "exploit_results": self.exploit_results,
+                "wallet_audit": self.wallet_audit}
 
 
 class LocalForkAttackExecutor:
@@ -101,6 +104,7 @@ class LocalForkAttackExecutor:
                  fork_reset: Callable[..., bool] | None = None,
                  independent_validator: Callable[..., dict[str, Any]] | None = None,
                  economic_calculator: Callable[..., dict[str, Any]] | None = None,
+                 wallet_preflight: ForkWalletPreflight | None = None,
                  validator_bin: str = "solana-test-validator",
                  fork_source: str = "mainnet-beta"):
         self.rpc_url = rpc_url
@@ -113,6 +117,7 @@ class LocalForkAttackExecutor:
         self.fork_reset = fork_reset
         self.independent_validator = independent_validator
         self.economic_calculator = economic_calculator
+        self.wallet_preflight = wallet_preflight
         self.validator_bin = validator_bin
         self.fork_source = fork_source
 
@@ -218,8 +223,23 @@ class LocalForkAttackExecutor:
             return ForkExecution(error=missing[0], exploit_results=[
                 {"status": "candidate", "fallback_used": "C", "error": reason}
                 for reason in missing])
+        wallet_audit: dict[str, Any] = {}
+        if self.wallet_preflight is not None:
+            estimated = 0
+            for plan in plans:
+                cost = plan.get("expected_cost") if isinstance(plan, dict) else None
+                if isinstance(cost, dict):
+                    estimated += sum(int(cost.get(key, 0)) for key in
+                                     ("fees_lamports", "rent_lamports", "capital_lamports")
+                                     if isinstance(cost.get(key, 0), (int, float)))
+            wallet_audit = self.wallet_preflight.run(plans, estimated_cost_lamports=estimated)
+            if not wallet_audit.get("ready"):
+                return ForkExecution(error=(wallet_audit.get("blocking_reasons") or ["wallet_invalid"])[0],
+                                     exploit_results=[{"status": "candidate", "fallback_used": "C",
+                                                       "error": reason} for reason in wallet_audit.get("blocking_reasons", [])],
+                                     wallet_audit=wallet_audit)
         if not self._local_validator_healthy():
-            return ForkExecution(error="validator_missing")
+            return ForkExecution(error="validator_missing", wallet_audit=wallet_audit)
         try:
             keypair = keypair if keypair is not None else self.keypair_factory()
         except Exception:
@@ -287,7 +307,7 @@ class LocalForkAttackExecutor:
                              independent_validation=verified[0].get("independent_validation", {}) if verified else {},
                              economic_assessment={"validated_count": len(verified), "candidate_count": len(results)},
                              artificial_conditions=False if verified else True,
-                             exploit_results=results)
+                             exploit_results=results, wallet_audit=wallet_audit)
 
 
 __all__ = ["ForkExecution", "LocalForkAttackExecutor"]
