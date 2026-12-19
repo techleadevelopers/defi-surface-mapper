@@ -17,6 +17,21 @@ except ImportError:  # pragma: no cover
 
 
 CATALOG: dict[str, dict[str, Any]] = {
+    "5ocnV1qiCgaQR8Jb8xWnVbApfaygJ8tNoZfgPwsgx9kx": {
+        "protocol": "sanctum", "architecture": "token_contract",
+        # The old sanctum-sdk repository is no longer the controller source.
+        # Keep it as the operator-supplied repo in the finding, but resolve
+        # artifacts from the current official repository as an explicit alias.
+        "repo_url": "https://github.com/igneous-labs/inf-1.5",
+        "source_repo_url": "https://github.com/igneous-labs/inf-1.5",
+        "idl_repos": (
+            ("https://github.com/igneous-labs/inf-1.5", ("idl/inf_controller.json",)),
+        ),
+        "source_paths": (
+            "README.md", "Cargo.toml", "controller/program/src/lib.rs",
+            "controller/program/src/instructions/mod.rs",
+        ),
+    },
     "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD": {
         "protocol": "kamino", "architecture": "lending_cdp",
         "repo_url": "https://github.com/Kamino-Finance/klend",
@@ -188,6 +203,32 @@ def _fetch_idl_from_repositories(
     return None, None, None, evidence
 
 
+def _fetch_public_onchain_idl(program_id: str, env: dict[str, str]):
+    """Try a public IDL index before repository heuristics.
+
+    The index is only an artifact source; its response still has to contain a
+    real instruction list before it can enter contract analysis.
+    """
+    base = str(env.get("SOLANA_IDLS_URL") or
+               "https://idl.solana.com/api/idl?programId={program_id}")
+    url = base.replace("{program_id}", str(program_id))
+    raw, error = _get(url, env)
+    evidence = [{"source": "public_idl_api", "status": error or "http_200", "url": url}]
+    if not raw:
+        return None, None, evidence
+    try:
+        import json
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        evidence[0]["status"] = "invalid_json"
+        return None, None, evidence
+    if isinstance(value, dict) and isinstance(value.get("instructions"), list):
+        evidence[0].update({"status": "ok", "sha256": hashlib.sha256(raw).hexdigest()})
+        return value, url, evidence
+    evidence[0]["status"] = "idl_missing_or_empty"
+    return None, None, evidence
+
+
 def _fetch_source_snapshot(repo_url: str, env: dict[str, str], paths: tuple[str, ...] | None = None) -> dict[str, Any]:
     parts = _repo_parts(repo_url)
     if not parts:
@@ -324,9 +365,16 @@ def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) ->
         return result
     repositories = entry.get("idl_repos")
     crates = entry.get("idl_crates")
-    if crates:
+    public_idl = None
+    public_url = None
+    public_evidence: list[dict[str, Any]] = []
+    if target_program:
+        public_idl, public_url, public_evidence = _fetch_public_onchain_idl(target_program, env)
+    if public_idl:
+        idl, url, idl_repo_url, evidence = public_idl, public_url, "https://idl.solana.com", public_evidence
+    elif crates:
         idl = url = idl_repo_url = None
-        evidence = []
+        evidence = list(public_evidence)
         for crate, version, paths in crates:
             idl, url, attempts = _fetch_idl_crate(crate, version, paths, env)
             evidence.extend(attempts)
@@ -334,13 +382,15 @@ def enrich_protocol_artifacts(candidate: dict[str, Any], env: dict[str, str]) ->
                 idl_repo_url = f"https://crates.io/crates/{crate}/{version}"
                 break
     elif repositories:
-        idl, url, idl_repo_url, evidence = _fetch_idl_from_repositories(repositories, env)
+        idl, url, idl_repo_url, repo_evidence = _fetch_idl_from_repositories(repositories, env)
+        evidence = public_evidence + repo_evidence
     else:
         protocol_slug = str(result.get("protocol") or entry.get("protocol") or "protocol").lower()
         paths = tuple(str(path).replace("{program}", target_program or "program")
                       .replace("{protocol}", protocol_slug)
                       for path in entry.get("idl_paths", ()))
-        idl, url, evidence = _fetch_idl(result["repo_url"], paths, env)
+        idl, url, repo_evidence = _fetch_idl(result["repo_url"], paths, env)
+        evidence = public_evidence + repo_evidence
         idl_repo_url = result["repo_url"] if idl else None
     result["search_evidence"] = list(result.get("search_evidence") or []) + evidence
     if idl:
