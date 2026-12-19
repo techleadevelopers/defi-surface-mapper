@@ -20,6 +20,7 @@ class HypothesisPlan:
     invariant: str | None = None
     refutation_criterion: str | None = None
     expected_cost: dict[str, Any] = field(default_factory=dict)
+    candidate_instruction_names: list[str] = field(default_factory=list)
     reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -30,6 +31,7 @@ class HypothesisPlan:
             "invariant": self.invariant,
             "refutation_criterion": self.refutation_criterion,
             "expected_cost": self.expected_cost,
+            "candidate_instruction_names": self.candidate_instruction_names,
             "reason": self.reason,
         }
 
@@ -142,6 +144,7 @@ def materialize_hypotheses(hypotheses: list[Any], idl: dict[str, Any],
             expected_cost=_value(hypothesis, "expected_cost") if isinstance(_value(hypothesis, "expected_cost"), dict) else {},
         )
         names = _value(hypothesis, "instruction_names")
+        plan.candidate_instruction_names = list(names) if isinstance(names, list) else []
         if not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names):
             plan.reason = "instructions_missing"
             output.append(plan.to_dict()); continue

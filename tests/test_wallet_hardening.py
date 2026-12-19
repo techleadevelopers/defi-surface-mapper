@@ -78,3 +78,18 @@ def test_redaction_never_returns_secret_material():
     assert value["OPENROUTER_API_KEY"] == "[REDACTED]"
     assert value["wallet_pubkey"] == "safe-pubkey"
     assert value["nested"][0] == "[REDACTED]"
+
+
+def test_redaction_masks_credentials_embedded_in_rpc_and_diagnostics():
+    secret = "XYZ-HELIUS-SECRET"
+    value = redact_secrets({
+        "onchain_observation": {
+            "accounts": [{"rpc": f"https://mainnet.helius-rpc.com/?api-key={secret}"}],
+            "attempted_rpcs": [f"https://rpc.example/?api-key={secret}"],
+        },
+        "diagnostic": f"Authorization: Bearer {secret}; token={secret}; seed={secret}; keypair={secret}",
+    })
+    serialized = json.dumps(value)
+    assert secret not in serialized
+    assert "api-key=[REDACTED]" in serialized
+    assert "Authorization: Bearer [REDACTED]" in serialized
