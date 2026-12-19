@@ -49,3 +49,30 @@ def test_api_requires_program_id():
     status, result = frontend.analyze({"protocol": "kamino"})
     assert status == 400
     assert result["error"] == "program_id_required"
+
+
+def test_autonomous_frontend_builds_generic_runtime_command():
+    args, error = frontend._autonomous_args({
+        "program_id": "11111111111111111111111111111111",
+        "architecture": "token_contract",
+        "repo_url": "https://github.com/example/project",
+        "protocol": "example",
+        "dry_run": False,
+        "step_delay_ms": 750,
+        "verify_library_name": "example_program",
+        "verify_manifest_path": "program/Cargo.toml",
+    })
+    assert error is None
+    assert args[:7] == ["autonomous", "--program-id", "11111111111111111111111111111111",
+                        "--architecture", "token_contract", "--repo-url",
+                        "https://github.com/example/project"]
+    assert "--no-dry-run" in args
+    assert ["--step-delay-ms", "750"] == args[args.index("--step-delay-ms"):args.index("--step-delay-ms") + 2]
+    assert ["--verify-library-name", "example_program"] == args[args.index("--verify-library-name"):args.index("--verify-library-name") + 2]
+    assert "sanctum" not in " ".join(args)
+
+
+def test_autonomous_frontend_requires_repository_and_architecture():
+    args, error = frontend._autonomous_args({"program_id": "11111111111111111111111111111111"})
+    assert args is None
+    assert error["error"] == "architecture_required"

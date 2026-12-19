@@ -11,6 +11,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -21,6 +24,8 @@ from .report import finding_report
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = ROOT / "frontend"
+_RUNS: dict[str, dict[str, Any]] = {}
+_RUNS_LOCK = threading.Lock()
 
 
 def _jsonl(path: Path) -> list[dict[str, Any]]:
@@ -52,6 +57,110 @@ def _run_cli(args: list[str], cwd: Path, timeout: int = 180) -> dict[str, Any]:
         "stderr": completed.stderr[-4000:],
         "command": command,
     }
+
+
+def _stage_for_line(line: str) -> str:
+    value = line.lower()
+    for needle, stage in (
+        ("starting defi", "starting"), ("mode=", "mode"), ("fetched", "discovery"),
+        ("bytecode", "bytecode_intake"), ("source intake", "source_intake"),
+        ("idl", "idl_intake"), ("control-surface", "static_analysis"),
+        ("surfaces:", "static_analysis"), ("onchain observation", "onchain_observation"),
+        ("ai analysis", "ai_analysis"), ("planner:", "planner"),
+        ("fork validation", "fork_validation"), ("offensive", "offensive_analysis"),
+        ("scan complete", "scan_complete"), ("analysis summary", "analysis_summary"),
+        ("scan report", "scan_report"), ("persisted:", "persisted"),
+    ):
+        if needle in value:
+            return stage
+    return "runtime"
+
+
+def _progress_event(line: str) -> dict[str, Any]:
+    clean = line.rstrip("\r\n")
+    return {"type": "progress", "stage": _stage_for_line(clean),
+            "message": clean, "status": "complete"}
+
+
+def _autonomous_args(payload: dict[str, Any]) -> tuple[list[str] | None, dict[str, Any] | None]:
+    program_id = str(payload.get("program_id") or "").strip()
+    architecture = str(payload.get("architecture") or "").strip()
+    repo_url = str(payload.get("repo_url") or "").strip()
+    if not program_id:
+        return None, {"ok": False, "error": "program_id_required"}
+    if not architecture:
+        return None, {"ok": False, "error": "architecture_required"}
+    if not repo_url:
+        return None, {"ok": False, "error": "repo_url_required"}
+    try:
+        delay = max(0, min(int(payload.get("step_delay_ms", 1000)), 10000))
+    except (TypeError, ValueError):
+        return None, {"ok": False, "error": "step_delay_ms_invalid"}
+    args = ["autonomous", "--program-id", program_id, "--architecture", architecture,
+            "--repo-url", repo_url]
+    protocol = str(payload.get("protocol") or "").strip()
+    if protocol:
+        args.extend(["--protocol", protocol])
+    source_url = str(payload.get("source_url") or "").strip()
+    if source_url:
+        args.extend(["--source-url", source_url])
+    args.append("--dry-run" if bool(payload.get("dry_run", False)) else "--no-dry-run")
+    args.extend(["--step-delay-ms", str(delay)])
+    library = str(payload.get("verify_library_name") or "").strip()
+    if library:
+        args.extend(["--verify-library-name", library])
+    manifest = str(payload.get("verify_manifest_path") or "").strip()
+    if manifest:
+        args.extend(["--verify-manifest-path", manifest])
+    return args, None
+
+
+def _run_autonomous(run_id: str, args: list[str], input_payload: dict[str, Any]) -> None:
+    command = [sys.executable, "-u", "-m", "defi_recon.cli", *args]
+    with _RUNS_LOCK:
+        state = _RUNS[run_id]
+        state["command"] = command
+        state["events"].append({"type": "started", "run_id": run_id})
+    try:
+        process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, bufsize=1)
+        with _RUNS_LOCK:
+            state["process"] = process
+        assert process.stdout is not None
+        for line in process.stdout:
+            with _RUNS_LOCK:
+                state["events"].append(_progress_event(line))
+        returncode = process.wait()
+        finding_path = ROOT / f"findings_{input_payload['program_id']}.jsonl"
+        findings = _jsonl(finding_path)
+        finding = findings[-1] if findings else {}
+        event = {"type": "complete", "run_id": run_id, "returncode": returncode,
+                 "ok": returncode == 0, "finding_path": str(finding_path.name),
+                 "scan_state": finding.get("scan_state", "not_assessed"),
+                 "severity": finding.get("severity", "INFO"),
+                 "confirmed_exploits": finding.get("confirmed_exploits", 0),
+                 "finding": finding,
+                 "report": finding_report(finding) if finding else None}
+        with _RUNS_LOCK:
+            state["events"].append(event)
+            state["done"] = True
+            state["result"] = event
+    except Exception as exc:  # preserve the failure for the browser and logs
+        with _RUNS_LOCK:
+            state["events"].append({"type": "error", "error": type(exc).__name__})
+            state["done"] = True
+            state["result"] = {"ok": False, "error": type(exc).__name__}
+
+
+def start_autonomous(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    args, error = _autonomous_args(payload)
+    if error:
+        return 400, error
+    run_id = f"run-{uuid.uuid4().hex}"
+    with _RUNS_LOCK:
+        _RUNS[run_id] = {"events": [], "done": False, "created_at": time.time()}
+    threading.Thread(target=_run_autonomous, args=(run_id, args, payload), daemon=True).start()
+    return 202, {"run_id": run_id, "status": "started"}
 
 
 def analyze(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -152,10 +261,41 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/styles.css":
             self._send(200, (FRONTEND_DIR / "styles.css").read_bytes(), "text/css; charset=utf-8")
             return
+        if path.startswith("/api/autonomous/runs/") and path.endswith("/events"):
+            run_id = path.split("/")[4]
+            self._send_events(run_id)
+            return
         self._send(404, b'{"error":"not_found"}', "application/json; charset=utf-8")
 
+    def _send_events(self, run_id: str) -> None:
+        with _RUNS_LOCK:
+            state = _RUNS.get(run_id)
+            if state is None:
+                self._send(404, b'{"error":"run_not_found"}', "application/json; charset=utf-8")
+                return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        cursor = 0
+        while True:
+            with _RUNS_LOCK:
+                events = list(state["events"])
+                done = bool(state.get("done"))
+            for event in events[cursor:]:
+                body = ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
+                self.wfile.write(body)
+                self.wfile.flush()
+            cursor = len(events)
+            if done and cursor >= len(events):
+                break
+            time.sleep(0.1)
+
     def do_POST(self) -> None:  # noqa: N802
-        if urlparse(self.path).path != "/api/analyze":
+        path = urlparse(self.path).path
+        if path not in {"/api/analyze", "/api/autonomous/runs"}:
             self._send(404, b'{"error":"not_found"}', "application/json; charset=utf-8")
             return
         try:
@@ -163,7 +303,10 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError
-            status, result = analyze(payload)
+            if path == "/api/autonomous/runs":
+                status, result = start_autonomous(payload)
+            else:
+                status, result = analyze(payload)
         except (ValueError, json.JSONDecodeError):
             status, result = 400, {"ok": False, "error": "invalid_json"}
         body = json.dumps(result, ensure_ascii=False).encode("utf-8")

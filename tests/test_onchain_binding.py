@@ -1,8 +1,12 @@
 import base64
 import hashlib
 import json
+import os
+
+import pytest
 
 from defi_recon.phase1 import source_intel
+from defi_recon.phase1 import onchain_binding
 from defi_recon.phase1.idl_cache import load_cached_idl, store_cached_idl
 from defi_recon.phase1.onchain_binding import (bind_idl_to_deployment,
                                                assess_evidence_provenance,
@@ -15,6 +19,12 @@ from defi_recon.phase2.autonomous_sequence import build_sequence_plan
 
 PROGRAM_ID = "HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn"
 PROGRAM_DATA = "11111111111111111111111111111111"
+
+
+@pytest.fixture(autouse=True)
+def functional_docker_for_existing_verifier_tests(monkeypatch):
+    monkeypatch.setattr(onchain_binding, "_docker_is_functional",
+                        lambda env: {"available": True, "reason": None, "checks": []})
 
 
 def test_program_data_hash_is_elf_hash_and_keeps_authority(monkeypatch):
@@ -107,14 +117,20 @@ def test_solana_verify_matching_hash_promotes_binding(monkeypatch):
         stdout = f"Executable hash: {expected}"
         stderr = ""
     monkeypatch.setattr("defi_recon.phase1.onchain_binding.subprocess.run",
-                        lambda command, **kwargs: Completed())
+                        lambda command, **kwargs: (assert_verify_library(command), Completed())[1])
     result = run_solana_verify_from_repo(PROGRAM_ID, "https://github.com/example/inf",
-                                         {"bytecode_hash": expected}, {"SOLANA_VERIFY_BIN": "solana-verify"})
+                                             {"bytecode_hash": expected},
+                                             {"SOLANA_VERIFY_BIN": "solana-verify",
+                                              "SOLANA_VERIFY_LIBRARY_NAME": "inf1_ctl_program"})
     assert result["status"] == "ok"
     assert result["compatible"] is True
     binding = bind_idl_to_deployment(PROGRAM_ID, {"address": PROGRAM_ID, "instructions": [{"name": "mint"}]},
                                      {"bytecode_hash": expected}, drift_result=result)
     assert binding["status"] == "verified"
+
+
+def assert_verify_library(command):
+    assert command[-2:] == ["--library-name", "inf1_ctl_program"]
 
 
 def test_solana_verify_hash_mismatch_remains_unverified(monkeypatch):
@@ -144,6 +160,59 @@ def test_solana_verify_build_failure_is_fail_closed(monkeypatch):
                                          {"bytecode_hash": "a" * 64}, {"SOLANA_VERIFY_BIN": "solana-verify"})
     assert result["status"] == "failed"
     assert result["reason"] == "build_failed"
+
+
+def test_docker_unavailable_skips_solana_verify_and_uses_local_fallback(monkeypatch):
+    calls = []
+    monkeypatch.setattr(onchain_binding, "_docker_is_functional",
+                        lambda env: {"available": False, "reason": "docker_unavailable", "checks": []})
+    monkeypatch.setattr(onchain_binding, "_local_reproducible_build",
+                        lambda *args: calls.append(args) or {
+                            "status": "incompatible", "compatible": False,
+                            "verifier": "local-build", "reason": "hash_mismatch",
+                            "docker": args[-1]})
+    monkeypatch.setattr(onchain_binding.subprocess, "run",
+                        lambda *args, **kwargs: pytest.fail("solana-verify must not run"))
+    result = run_solana_verify_from_repo(PROGRAM_ID, "https://github.com/example/inf",
+                                         {"bytecode_hash": "a" * 64}, {})
+    assert result["reason"] == "hash_mismatch"
+    assert calls[0][-1]["reason"] == "docker_unavailable"
+
+
+def test_local_build_hash_mismatch_is_fail_closed(monkeypatch, tmp_path):
+    root = tmp_path / "checkout"
+    deploy = root / "target" / "deploy"
+    (root / "controller" / "program").mkdir(parents=True)
+    deploy.mkdir(parents=True)
+    (root / "controller" / "program" / "Cargo.toml").write_text("[package]\nname='x'\n")
+    (deploy / "inf1_ctl_program.so").write_bytes(b"local-build")
+    monkeypatch.setattr(onchain_binding.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path / "work"))
+    monkeypatch.setattr(onchain_binding.shutil, "which",
+                        lambda name: "git" if name == "git" else ("cargo-build-sbf" if name == "cargo-build-sbf" else None))
+
+    class Completed:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(command, **kwargs):
+        if command[1:3] == ["clone", "--depth"]:
+            destination = command[-1]
+            os.makedirs(os.path.join(destination, "controller", "program"), exist_ok=True)
+            os.makedirs(os.path.join(destination, "target", "deploy"), exist_ok=True)
+            with open(os.path.join(destination, "controller", "program", "Cargo.toml"), "w") as handle:
+                handle.write("[package]\nname='x'\n")
+            with open(os.path.join(destination, "target", "deploy", "inf1_ctl_program.so"), "wb") as handle:
+                handle.write(b"local-build")
+        return Completed()
+
+    monkeypatch.setattr(onchain_binding.subprocess, "run", fake_run)
+    result = onchain_binding._local_reproducible_build(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64},
+        {"SOLANA_VERIFY_LIBRARY_NAME": "inf1_ctl_program"},
+        {"available": False, "reason": "docker_unavailable", "checks": []})
+    assert result["reason"] == "hash_mismatch"
+    assert result["verifier"] == "local-build"
 
 
 def test_embedded_verifier_promotes_reproducible_build(monkeypatch):

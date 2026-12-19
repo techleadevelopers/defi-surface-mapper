@@ -287,20 +287,143 @@ def _extract_solana_verify_hash(output: str) -> str | None:
     return matches[-1].lower() if len(matches) == 1 else None
 
 
+def _docker_is_functional(env: dict[str, str]) -> dict[str, Any]:
+    """Check the exact container capability required by solana-verify.
+
+    Docker being installed is not sufficient in restricted notebooks: the
+    daemon may be unreachable or container creation may fail with ``unshare``.
+    The result is diagnostic only and never changes the fail-closed policy.
+    """
+    if (env.get("SOLANA_VERIFY_DISABLE") or "").strip() == "1":
+        return {"available": False, "reason": "verifier_disabled", "checks": []}
+    docker = env.get("DOCKER_BIN") or shutil.which("docker")
+    if not docker:
+        return {"available": False, "reason": "docker_unavailable", "checks": [],
+                "error": "docker_not_found"}
+    try:
+        timeout = float(env.get("DOCKER_CHECK_TIMEOUT_S") or 15)
+    except (TypeError, ValueError):
+        timeout = 15.0
+    checks = []
+    for name, command in (
+        ("docker_info", [str(docker), "info"]),
+        ("hello_world", [str(docker), "run", "--rm", "hello-world"]),
+    ):
+        try:
+            completed = subprocess.run(command, capture_output=True, text=True,
+                                       timeout=timeout, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {"available": False, "reason": "docker_unavailable", "checks": checks,
+                    "error": type(exc).__name__}
+        output = "\n".join(part for part in (completed.stdout, completed.stderr) if part)
+        check = {"name": name, "returncode": completed.returncode,
+                 "output_tail": output[-500:]}
+        checks.append(check)
+        if completed.returncode != 0:
+            return {"available": False, "reason": "docker_unavailable", "checks": checks,
+                    "error": "command_failed"}
+    return {"available": True, "reason": None, "checks": checks}
+
+
+def _sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _local_reproducible_build(program_id: str, repo_url: str,
+                              deployment: dict[str, Any] | None,
+                              env: dict[str, str],
+                              docker_result: dict[str, Any]) -> dict[str, Any]:
+    """Build a specifically configured local SBF target after Docker fallback."""
+    onchain_hash = (deployment or {}).get("bytecode_hash")
+    manifest_rel = (env.get("SOLANA_VERIFY_MANIFEST_PATH") or
+                    "controller/program/Cargo.toml").strip()
+    cargo_build_sbf = env.get("CARGO_BUILD_SBF_BIN") or shutil.which("cargo-build-sbf")
+    if not cargo_build_sbf:
+        return {"status": "unavailable", "compatible": None, "verifier": "local-build",
+                "reason": "build_tool_missing", "docker": docker_result}
+    temp_root = tempfile.mkdtemp(prefix="solana-local-build-")
+    repo_dir = os.path.join(temp_root, "repo")
+    clone_command = [shutil.which("git") or "git", "clone", "--depth", "1", repo_url, repo_dir]
+    try:
+        cloned = subprocess.run(clone_command, capture_output=True, text=True,
+                                timeout=float(env.get("SOLANA_VERIFY_TIMEOUT") or 900), check=False)
+        clone_output = "\n".join(part for part in (cloned.stdout, cloned.stderr) if part)
+        if cloned.returncode != 0:
+            return {"status": "failed", "compatible": None, "verifier": "local-build",
+                    "reason": "build_failed", "phase": "clone", "output_tail": clone_output[-1000:],
+                    "docker": docker_result}
+        manifest = os.path.join(repo_dir, manifest_rel.replace("/", os.sep))
+        if not os.path.isfile(manifest):
+            return {"status": "failed", "compatible": None, "verifier": "local-build",
+                    "reason": "build_failed", "phase": "manifest", "manifest_path": manifest_rel,
+                    "docker": docker_result}
+        command = [str(cargo_build_sbf), "--manifest-path", manifest]
+        built = subprocess.run(command, cwd=repo_dir, capture_output=True, text=True,
+                               timeout=float(env.get("SOLANA_VERIFY_TIMEOUT") or 900), check=False)
+        output = "\n".join(part for part in (built.stdout, built.stderr) if part)
+        if built.returncode != 0:
+            reason = "build_tool_missing" if "no such command" in output.lower() else "build_failed"
+            return {"status": "unavailable" if reason == "build_tool_missing" else "failed",
+                    "compatible": None, "verifier": "local-build", "reason": reason,
+                    "phase": "cargo_build_sbf", "returncode": built.returncode,
+                    "output_tail": output[-1000:], "docker": docker_result}
+        deploy_dir = os.path.join(repo_dir, "target", "deploy")
+        artifacts = []
+        if os.path.isdir(deploy_dir):
+            for root, _, names in os.walk(deploy_dir):
+                artifacts.extend(os.path.join(root, name) for name in names if name.endswith(".so"))
+        library_name = (env.get("SOLANA_VERIFY_LIBRARY_NAME") or "").strip()
+        if library_name:
+            names = {library_name, library_name.replace("-", "_")}
+            artifacts = [p for p in artifacts if os.path.splitext(os.path.basename(p))[0] in names]
+        if len(artifacts) != 1:
+            return {"status": "failed", "compatible": None, "verifier": "local-build",
+                    "reason": "build_failed", "phase": "artifact", "artifact_count": len(artifacts),
+                    "docker": docker_result}
+        built_hash = _sha256_file(artifacts[0])
+        if not isinstance(onchain_hash, str) or not _sha256(onchain_hash):
+            return {"status": "unavailable", "compatible": None, "verifier": "local-build",
+                    "reason": "deployed_elf_hash_missing", "source_bytecode_hash": built_hash,
+                    "docker": docker_result}
+        if built_hash.lower() != onchain_hash.lower():
+            return {"status": "incompatible", "compatible": False, "verifier": "local-build",
+                    "reason": "hash_mismatch", "source_bytecode_hash": built_hash,
+                    "bytecode_hash": onchain_hash, "docker": docker_result}
+        return {"status": "ok", "compatible": True, "verifier": "local-build",
+                "source_bytecode_hash": built_hash, "bytecode_hash": onchain_hash,
+                "artifact": os.path.relpath(artifacts[0], repo_dir), "docker": docker_result}
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+
 def run_solana_verify_from_repo(program_id: str, repo_url: str | None,
                                 deployment: dict[str, Any] | None,
                                 env: dict[str, str] | None = None) -> dict[str, Any]:
     """Run solana-verify's reproducible-build verifier for a public repository."""
     env = env or {}
-    binary = env.get("SOLANA_VERIFY_BIN") or shutil.which("solana-verify")
-    if not binary:
-        return {"status": "unavailable", "compatible": None,
-                "verifier": "solana-verify", "reason": "verifier_unavailable"}
+    docker_result = _docker_is_functional(env)
     if not repo_url:
         return {"status": "unavailable", "compatible": None,
                 "verifier": "solana-verify", "reason": "source_repo_missing"}
     onchain_hash = (deployment or {}).get("bytecode_hash")
-    command = [str(binary), "verify-from-repo", "--program-id", str(program_id), str(repo_url)]
+    if not docker_result["available"]:
+        return _local_reproducible_build(program_id, str(repo_url), deployment, env, docker_result)
+    binary = env.get("SOLANA_VERIFY_BIN") or shutil.which("solana-verify")
+    if not binary:
+        return {"status": "unavailable", "compatible": None,
+                "verifier": "solana-verify", "reason": "verifier_unavailable",
+                "docker": docker_result}
+    command = [str(binary), "verify-from-repo", str(repo_url), "--program-id", str(program_id)]
+    library_name = (env.get("SOLANA_VERIFY_LIBRARY_NAME") or "").strip()
+    if library_name:
+        # A workspace may contain several Solana programs.  Never select one
+        # heuristically: an operator-supplied library name is the only safe
+        # way to bind the reproducible build to the requested program.
+        command.extend(["--library-name", library_name])
     try:
         completed = subprocess.run(command, capture_output=True, text=True,
                                    timeout=int(env.get("SOLANA_VERIFY_TIMEOUT", "900")),
