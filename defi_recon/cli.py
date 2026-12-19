@@ -508,7 +508,9 @@ def load_env() -> dict:
         "GITHUB_MODELS_API_KEY", "GITHUB_MODELS_MODEL", "GITHUB_MODELS_BASE_URL",
         "IA",
         "FORK_SLOT", "IDL_CACHE_DIR", "IDL_CACHE_TTL", "IDL_VERIFY_BIN", "IDL_DRIFT_BIN",
-        "SOLANA_VERIFY_BIN", "SOLANA_VERIFY_TIMEOUT",
+        "SOLANA_VERIFY_BIN", "SOLANA_VERIFY_TIMEOUT", "SOLANA_VERIFY_LIBRARY_NAME",
+        "SOLANA_VERIFY_DISABLE", "DOCKER_BIN", "DOCKER_CHECK_TIMEOUT_S",
+        "SOLANA_VERIFY_MANIFEST_PATH", "CARGO_BUILD_SBF_BIN",
         "SOLSCAN_API_KEY", "SOLSCAN_AUTH_HEADER",
         "ENRICHMENT_FALLBACK_ORDER",
         "INCIDENT_DEFILLAMA_ENABLED", "INCIDENT_REKT_ENABLED", "INCIDENT_GOOGLE_NEWS_ENABLED",
@@ -1392,6 +1394,10 @@ def cmd_verify(args, cfg, env):
 def cmd_autonomous(args, cfg, env):
     """Inject the minimal frontend/CLI target into the complete existing flow."""
     program_id = _validate_solana_address(args.program_id, "program-id")
+    if getattr(args, "verify_library_name", None):
+        env = {**env, "SOLANA_VERIFY_LIBRARY_NAME": str(args.verify_library_name).strip()}
+    if getattr(args, "verify_manifest_path", None):
+        env = {**env, "SOLANA_VERIFY_MANIFEST_PATH": str(args.verify_manifest_path).strip()}
     architecture = str(args.architecture).strip()
     case = {"id": program_id, "kind": "program", "source": "cli:autonomous",
             "program_ids": [program_id], "programs": [{"program_id": program_id}],
@@ -1516,6 +1522,10 @@ def main(argv=None):
                     help="delay between terminal milestones when stdout is a TTY")
     au.add_argument("--no-animation", action="store_true",
                     help="disable terminal animation and delays")
+    au.add_argument("--verify-library-name",
+                    help="target library for this repository; never inferred from architecture")
+    au.add_argument("--verify-manifest-path",
+                    help="Cargo manifest path for this execution")
     o = sub.add_parser("override")
     osub = o.add_subparsers(dest="override_cmd", required=True)
     oa = osub.add_parser("add")

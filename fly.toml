@@ -1,16 +1,25 @@
-# fly.toml app configuration file generated for defi-recon on 2026-12-18T19:17:14-03:00
-#
-# See https://docs.fly.io/reference/configuration for information about how to use this file.
-#
-
 app = 'defi-recon'
 primary_region = 'iad'
 
 [build]
-  builder = 'paketobuildpacks/builder:base'
+  dockerfile = 'Dockerfile'
 
 [env]
   PORT = '8080'
+  LOG_LEVEL = 'INFO'
+  IA = 'true'
+  DRY_RUN = 'false'
+  DEFI_RECON_STORAGE = 'jsonl'
+  FORK_URL = 'https://api.mainnet-beta.solana.com'
+  FORK_CLONE_ACCOUNTS = 'true'
+  FORK_SCRIPT_TIMEOUT_S = '60'
+  FORK_SCRIPT_MEMORY_MB = '512'
+  RPC_MAX_RETRIES = '2'
+  SOLANA_VERIFY_TIMEOUT = '900'
+  SOLANA_VERIFY_BIN = '/root/.cargo/bin/solana-verify'
+  CARGO_BUILD_SBF_BIN = '/root/.local/share/solana/install/active_release/bin/cargo-build-sbf'
+  DOCKER_CHECK_TIMEOUT_S = '15'
+  SOLANA_VERIFY_MANIFEST_PATH = 'controller/program/Cargo.toml'
 
 [http_service]
   internal_port = 8080
@@ -21,6 +30,6 @@ primary_region = 'iad'
   processes = ['app']
 
 [[vm]]
-  memory = '1gb'
+  memory = '2gb'
   cpu_kind = 'shared'
-  cpus = 1
+  cpus = 2

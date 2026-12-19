@@ -94,13 +94,25 @@ Durante o enrichment, quando existe um repositório de código, o pipeline tenta
 executar:
 
 ~~~text
-solana-verify verify-from-repo --program-id <program_id> <repo_url>
+solana-verify verify-from-repo <repo_url> --program-id <program_id>
 ~~~
 
 O hash do executável produzido é comparado ao `bytecode_hash` extraído do
 `ProgramData` on-chain. O binário pode ser indicado por `SOLANA_VERIFY_BIN`;
 sem essa variável, o pipeline procura `solana-verify` no `PATH`. O timeout
 padrão é 900 segundos e pode ser ajustado com `SOLANA_VERIFY_TIMEOUT`.
+
+Workspaces Rust com mais de um target precisam de uma seleção explícita. Nesse
+Antes de chamar `solana-verify`, o pipeline testa automaticamente `docker info`
+e `docker run --rm hello-world`. Se Docker nÃ£o conectar, `unshare` for
+bloqueado ou o container nÃ£o iniciar, registra `docker_unavailable`, nÃ£o chama
+`verify-from-repo` e usa automaticamente o fallback local com `cargo build-sbf`.
+NÃ£o existe flag de CLI para pular Docker; `SOLANA_VERIFY_DISABLE=1` Ã© apenas um
+override opcional de ambiente.
+
+caso, configure `SOLANA_VERIFY_LIBRARY_NAME` com o `lib name` confirmado no
+`Cargo.toml` do programa. O pipeline nunca escolhe o primeiro target por
+heurística; sem essa configuração, a ambiguidade permanece bloqueada.
 
 Pré-requisitos: `solana-verify`, Rust/Cargo e as ferramentas Solana/BPF
 compatíveis com o repositório. Docker pode ser necessário conforme o projeto
@@ -113,6 +125,29 @@ hash diferente produz `unverified/hash_mismatch`; ausência do binário produz
 `unverified/build_failed`. Nenhum desses estados promove o planner para execução.
 O comando não inventa hash quando a saída do verifier não contém um hash
 SHA-256 identificável.
+
+### Runtime oficial no Fly.io
+
+O `Dockerfile` Ã© a imagem Ãºnica do runtime oficial. Ela inclui Python, o
+toolchain Solana/SBF, `solana-verify` e inicia o serviÃ§o HTTP na porta 8080.
+O Colab nÃ£o participa da execuÃ§Ã£o oficial; pode apenas chamar a API e observar
+o JSON retornado.
+
+Depois de autenticar o `flyctl` e configurar os secrets, publique e escale para
+duas Machines:
+
+~~~bash
+fly launch --no-deploy --copy-config --name defi-recon
+fly secrets set SOLANA_RPC_URL="..." HELIUS_API_KEY="..."
+fly deploy
+fly scale count 2
+fly status
+~~~
+
+As duas Machines sÃ£o rÃ©plicas do mesmo runtime HTTP. Um worker separado exige
+uma fila e coordenaÃ§Ã£o persistente, que nÃ£o sÃ£o inventadas nesta configuraÃ§Ã£o.
+O fork local e qualquer transaÃ§Ã£o adversarial continuam restritos Ã  Machine,
+enquanto RPCs remotos sÃ£o somente leitura.
 
 ### Frontend local
 
