@@ -128,6 +128,29 @@ SHA-256 identificável.
 
 ### Runtime oficial no Fly.io
 
+#### Fly.io sem Docker
+
+As Machines do Fly.io rodam em uma VM Firecracker e normalmente não possuem
+`docker` nem `dockerd`. Por isso `solana-verify verify-from-repo` não deve ser
+invocado diretamente nessa VM: o pipeline testa `docker info` antes e registra
+`docker_unavailable`. O fallback é um build local com `cargo-build-sbf`, que
+continua fail-closed e normalmente retorna `hash_mismatch` quando o artefato
+não reproduz exatamente o ELF on-chain.
+
+`SOLANA_VERIFY_IMAGE` só é usado quando Docker está funcional. Uma imagem
+pré-construída ainda precisa ser carregada pelo Docker para o comando
+`verify-from-image`; sem Docker o resultado é `image_unavailable` e o pipeline
+continua pelo build local. `SOLANA_VERIFY_BASE_IMAGE` é acrescentado ao
+`verify-from-repo` quando configurado; sem ele, uma falha de autodetecção da
+versão Solana é registrada como `base_image_missing`.
+
+O caminho da configuração da CLI é diagnosticado em `solana_config.path`. Se
+`config.yml` não existir, o finding registra `solana_config_missing`; isso não
+é confundido com `docker_unavailable` nem com falha de compilação. Os estados
+possíveis da verificação são `verified`, `hash_mismatch`, `build_failed`,
+`base_image_missing`, `image_unavailable` e `solana_config_missing`, sem
+promover um resultado inconclusivo para execução.
+
 O `Dockerfile` usa `python:3.12-slim-trixie`, cuja glibc Ã© compatÃ­vel com o
 binÃ¡rio distribuÃ­do, e baixa o `solana-verify` 0.6.1 como
 `bin/solana-verify-linux-x86_64.zip` diretamente do `raw.githubusercontent.com`.

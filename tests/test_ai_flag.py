@@ -1,4 +1,5 @@
 from defi_recon import cli
+from defi_recon.phase2.fork_sim import run_simulation
 
 
 def _case():
@@ -42,3 +43,38 @@ def test_ia_true_without_key_falls_back_without_openrouter(monkeypatch):
     assert finding.ai_disabled_reason == "ai_disabled_no_key"
     assert finding.ai_security_analysis["status"] == "disabled"
     assert finding.state == "candidate"
+
+
+def test_deterministic_fork_flag_does_not_run_without_ready_p3():
+    case = _case() | {
+        "protocol": "hylo", "_ai_enabled": False,
+        "_deterministic_fork_enabled": True, "p3_executables": [],
+        "ai_disabled_reason": "ai_disabled_by_config",
+    }
+    result = run_simulation(case, {}, {}, dry_run=False)
+    assert result.error == "ai_disabled_by_config"
+    assert result.autonomous_mode == "ANALYSIS_READY"
+
+
+def test_deterministic_fork_flag_reaches_local_preflight_when_p3_is_ready():
+    case = _case() | {
+        "protocol": "hylo", "_ai_enabled": False,
+        "_deterministic_fork_enabled": True,
+        "p3_executables": [{"instructions": [{"name": "mint"}], "sequence": []}],
+    }
+    result = run_simulation(case, {}, {}, dry_run=False)
+    assert result.error != "ai_disabled_by_config"
+    assert result.error in {"operator_sequence_required", "simulation_unavailable", "fork_accounts_missing"}
+
+
+def test_non_ready_plan_is_analysis_only_even_when_ai_is_enabled():
+    case = _case() | {
+        "protocol": "sanctum", "_ai_enabled": True,
+        "_analysis_only": True,
+        "execution_blocking": ["idl_bytecode_compatibility_unverified"],
+        "ai_security_analysis": {"status": "ready", "hypotheses": [{"id": "h1"}]},
+    }
+    result = run_simulation(case, {}, {}, dry_run=False)
+    assert result.autonomous_mode == "ANALYSIS_READY"
+    assert result.error == "idl_bytecode_compatibility_unverified"
+    assert result.fork == "local"

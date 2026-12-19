@@ -514,7 +514,12 @@ class HyloForkExecutor:
 
 def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | None = None,
                   env: dict[str, str] | None = None, **_: Any) -> dict[str, Any]:
-    if case.get("_ai_enabled") is False:
+    deterministic_fork = (
+        case.get("_ai_enabled") is False and
+        case.get("_deterministic_fork_enabled") is True and
+        bool(case.get("p3_executables"))
+    )
+    if case.get("_ai_enabled") is False and not deterministic_fork:
         reason = str(case.get("ai_disabled_reason") or "ai_disabled")
         return {"status": "candidate", "fallback_used": "C",
                 "verification_level": "synthetic_simulation",
@@ -627,7 +632,8 @@ def _hylo_adapter(*, case: dict[str, Any], plan: dict[str, Any], rpc_url: str | 
                                 economic_calculator=case.get("economic_calculator"))
     result = executor.execute_many(case, resolution, executables)
     result.ai_generation = {"status": "ready", "count": len(executables),
-                           "source": generated_provider or "ai_fallback",
+                           "source": ("deterministic" if deterministic_fork else
+                                      generated_provider or "ai_fallback"),
                            "provider": generated_provider} \
         if not isinstance(case.get("p3_executable"), dict) and not isinstance(case.get("p3_executables"), list) \
         else {"status": "supplied", "count": len(executables), "source": "case"}

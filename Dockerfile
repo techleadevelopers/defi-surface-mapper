@@ -4,7 +4,9 @@ ARG SOLANA_VERIFY_URL=https://raw.githubusercontent.com/techleadevelopers/defi-s
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080 \
-    PATH=/root/.cargo/bin:/opt/solana/active_release/bin:$PATH
+    RUSTUP_HOME=/opt/rust/rustup \
+    CARGO_HOME=/opt/rust/cargo \
+    PATH=/opt/rust/cargo/bin:/opt/solana/active_release/bin:$PATH
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -14,10 +16,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Rust/Cargo (o cargo-build-sbf é um wrapper do cargo — sem cargo, falha com PermissionError)
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+RUN mkdir -p /opt/rust \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+       | RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo sh -s -- -y \
+    && chmod -R a+rX /opt/rust
 
 # Solana CLI (Agave) — instala cargo-build-sbf, solana, solana-test-validator, etc.
-RUN sh -c "$(curl -fsSL https://release.anza.xyz/stable/install)" \
+ARG SOLANA_RELEASE=v3.1.5
+RUN sh -c "$(curl -fsSL https://release.anza.xyz/${SOLANA_RELEASE}/install)" \
     && mkdir -p /opt/solana \
     && cp -a /root/.local/share/solana/install/. /opt/solana/ \
     && chmod -R a+rX /opt/solana

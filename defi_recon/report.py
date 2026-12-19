@@ -120,6 +120,12 @@ def terminal_scan_progress(finding: dict[str, Any], *, include_start: bool = Tru
     if compatibility:
         reason = compatibility.get("reason") or _csv(compatibility.get("reasons"), "N/A")
         lines.append(f"\u2219  IDL compatibility: {_first(compatibility.get('status'))} \u00b7 reason={reason}")
+        verifier = compatibility.get("verifier") if isinstance(compatibility.get("verifier"), dict) else {}
+        if verifier.get("phase") or verifier.get("returncode") is not None:
+            detail = verifier.get("phase") or "verify"
+            if verifier.get("returncode") is not None:
+                detail += f" · returncode={verifier['returncode']}"
+            lines.append(f"\u2219  Verifier detail: {detail}")
     provenance = finding.get("evidence_provenance") if isinstance(finding.get("evidence_provenance"), dict) else {}
     if provenance:
         lines.append(f"\u2219  Evidence provenance: {_first(provenance.get('status'))} \u00b7 blocking={_csv(provenance.get('reasons'))}")
@@ -173,7 +179,13 @@ def terminal_scan_report(finding: dict[str, Any], persisted: str | None = None) 
     idl_name = PurePath(str(finding.get("idl_url") or "")).name or None
     repo = finding.get("idl_repo_url") or finding.get("source_repo_url") or finding.get("repo_url")
     repo_name = str(repo).rstrip("/").rsplit("/", 1)[-1] if repo else None
-    provider = ai.get("provider") or (ai.get("provider_attempts") or [None])[0]
+    provider = ai.get("provider")
+    if isinstance(provider, dict):
+        provider = provider.get("provider")
+    if not provider:
+        attempts = ai.get("provider_attempts") if isinstance(ai.get("provider_attempts"), list) else []
+        last_attempt = attempts[-1] if attempts and isinstance(attempts[-1], dict) else {}
+        provider = last_attempt.get("provider")
     hypothesis_count = ai.get("count")
     if hypothesis_count is None and isinstance(ai.get("hypotheses"), list):
         hypothesis_count = len(ai["hypotheses"])
@@ -197,7 +209,14 @@ def terminal_scan_report(finding: dict[str, Any], persisted: str | None = None) 
     if idl_name or instruction_count: lines.append(f"IDL:             {idl_name or 'N/A'} ({_first(instruction_count, 'N/A')} instructions)")
     if surfaces: lines.append(f"Surfaces:        {_csv([key for key, value in surfaces.items() if value])}")
     if provider or hypothesis_count is not None: lines.append(f"AI:              {_first(provider)} | {_first(hypothesis_count, '0')} hypotheses | {_first(ai.get('status'))}")
-    if compatibility: lines.append(f"IDL compat:      {_first(compatibility.get('status'))} ({compatibility.get('reason') or _csv(compatibility.get('reasons'), 'N/A')})")
+    if compatibility:
+        lines.append(f"IDL compat:      {_first(compatibility.get('status'))} ({compatibility.get('reason') or _csv(compatibility.get('reasons'), 'N/A')})")
+        verifier = compatibility.get("verifier") if isinstance(compatibility.get("verifier"), dict) else {}
+        if verifier.get("phase") or verifier.get("returncode") is not None:
+            detail = verifier.get("phase") or "verify"
+            if verifier.get("returncode") is not None:
+                detail += f" · returncode={verifier['returncode']}"
+            lines.append(f"Verifier detail:  {detail}")
     provenance = finding.get("evidence_provenance") if isinstance(finding.get("evidence_provenance"), dict) else {}
     if provenance: lines.append(f"Provenance:      {_first(provenance.get('status'))} ({_csv(provenance.get('reasons'), 'N/A')})")
     lines.append(f"Planner:         {_first(planner.get('status'))} (missing: {_csv(planner.get('missing'))})")

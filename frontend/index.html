@@ -3,67 +3,123 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DeFi Recon · análise autônoma</title>
+  <title>DeHunt Analysis</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <main class="shell">
-    <header class="hero">
-      <div>
-        <p class="eyebrow">DEFI RECON / LOCAL RUNTIME</p>
-        <h1>Análise on-chain com evidência.</h1>
-        <p class="subtitle">A interface coleta o mínimo necessário e entrega a execução ao mesmo CLI usado no terminal.</p>
-      </div>
+  <main class="shell" id="appShell" data-ui-state="setup">
+    <div class="topbar">
+      <span class="topbar-label">DeHunt</span>
       <div class="health"><span id="healthDot"></span><span id="healthText">runtime local</span></div>
-    </header>
+    </div>
 
-    <section class="layout">
-      <form id="analysisForm" class="card form-card">
-        <div class="card-heading"><span class="step">01</span><div><h2>Alvo da análise</h2><p>Program ID é obrigatório; os demais campos refinam a investigação.</p></div></div>
-
-        <label for="programId">Program ID <span class="required">obrigatório</span></label>
-        <input id="programId" name="program_id" required autocomplete="off" placeholder="ex.: 11111111111111111111111111111111">
-        <small class="hint">Base58 Solana. Sem Program ID, a análise não começa.</small>
-
-        <div class="grid-2">
-          <div><label for="protocol">Protocolo <span class="optional">opcional</span></label><input id="protocol" name="protocol" placeholder="Kamino, Marginfi…"></div>
-          <div><label for="architecture">Arquitetura <span class="required">obrigatório</span></label>
-            <select id="architecture" name="architecture" required><option value="">selecione</option><option value="token_contract">Token / stablecoin / meme contract</option><option value="amm">AMM</option><option value="lending_cdp">Lending / CDP</option><option value="stake_pool">Stake pool</option><option value="bridge">Bridge</option><option value="launchpad">Launchpad</option></select>
+    <section class="stage-shell">
+      <form id="analysisForm" class="card setup-card">
+        <div class="card-heading">
+          <div>
+            <h2>DeHunt Analysis</h2>
+            <p>Define the on-chain target to be investigated in the official runtime.</p>
           </div>
         </div>
 
-        <label for="repoUrl">Repositório GitHub <span class="optional">opcional</span></label>
-        <input id="repoUrl" name="repo_url" type="url" required placeholder="https://github.com/org/protocol">
-        <div class="grid-2">
-          <div><label for="verifyLibrary">Library name <span class="optional">opcional</span></label><input id="verifyLibrary" placeholder="workspace ambÃ­guo"></div>
-          <div><label for="verifyManifest">Cargo manifest <span class="optional">opcional</span></label><input id="verifyManifest" placeholder="controller/program/Cargo.toml"></div>
+        <div class="essential-fields">
+          <label for="programId">Program ID <span class="required">required</span></label>
+          <input id="programId" name="program_id" required autocomplete="off" placeholder="Enter Solana program address">
+          <small class="hint">Base58 Solana program address.</small>
+
+          <label for="architecture">Architecture <span class="required">required</span></label>
+          <select id="architecture" name="architecture" required>
+            <option value="">select</option>
+            <option value="token_contract">Token / stablecoin / meme contract</option>
+            <option value="amm">AMM</option>
+            <option value="lending_cdp">Lending / CDP</option>
+            <option value="stake_pool">Stake pool</option>
+            <option value="bridge">Bridge</option>
+            <option value="launchpad">Launchpad</option>
+          </select>
+
+          <label for="repoUrl">GitHub repository <span class="required">required</span></label>
+          <input id="repoUrl" name="repo_url" type="url" required placeholder="https://github.com/org/protocol">
+          <small class="hint">Used to enrich source provenance and verify the build.</small>
         </div>
-        <label for="stepDelay">Delay visual (ms)</label>
-        <input id="stepDelay" type="number" min="0" max="10000" step="100" value="1000">
 
-        <label for="sourceUrl">IDL / fonte oficial <span class="optional">opcional</span></label>
-        <input id="sourceUrl" name="source_url" type="url" placeholder="https://…">
+        <details class="advanced-fields">
+          <summary>Advanced options <span>protocol, verification and execution</span></summary>
+          <label for="protocol">Protocol <span class="optional">optional</span></label>
+          <input id="protocol" name="protocol" placeholder="Protocol name (optional)">
+          <div class="grid-2">
+            <div>
+              <label for="verifyLibrary">Library name <span class="optional">optional</span></label>
+              <input id="verifyLibrary" placeholder="Workspace library name">
+            </div>
+            <div>
+              <label for="verifyManifest">Cargo manifest <span class="optional">optional</span></label>
+              <input id="verifyManifest" placeholder="controller/program/Cargo.toml">
+            </div>
+          </div>
+          <label for="stepDelay">Visual delay (ms)</label>
+          <input id="stepDelay" type="number" min="0" max="10000" step="100" value="1000">
+          <label for="sourceUrl">IDL / official source <span class="optional">optional</span></label>
+          <input id="sourceUrl" name="source_url" type="url" placeholder="https://…">
+          <label class="toggle">
+            <input id="dryRun" type="checkbox">
+            <span class="switch"></span>
+            <span><strong>Dry-run</strong><small>do not start local fork; useful to validate the flow</small></span>
+          </label>
+        </details>
 
-        <label class="toggle"><input id="dryRun" type="checkbox"><span class="switch"></span><span><strong>Dry-run</strong><small>não iniciar fork local; útil para validar o fluxo</small></span></label>
-        <button id="submitButton" type="submit"><span>Executar análise</span><span class="arrow">↗</span></button>
+        <button id="submitButton" class="primary-button" type="submit">
+          <span>Run analysis</span><span class="arrow">↗</span>
+        </button>
         <p id="formError" class="error" role="alert"></p>
       </form>
 
-      <section class="card result-card">
-        <div class="card-heading"><span class="step">02</span><div><h2>Resultado do runtime</h2><p id="statusText">Aguardando um alvo.</p></div></div>
-        <div id="emptyState" class="empty"><div class="empty-icon">◌</div><p>O finding, as evidências e o caminho de fallback aparecerão aqui.</p></div>
-        <div id="results" hidden>
-          <div id="badges" class="badges"></div>
-          <div id="summary" class="summary"></div>
-          <h3>ExecuÃ§Ã£o em tempo real</h3><pre id="progressOutput" class="progress-output"></pre>
-          <h3>Finding</h3><pre id="findingOutput"></pre>
-          <h3>Relatório</h3><pre id="reportOutput"></pre>
-          <details><summary>Recon e diagnóstico do runtime</summary><pre id="reconOutput"></pre></details>
+      <div id="setupGhost" class="setup-ghost" aria-hidden="true" hidden>Aguardando alvo para iniciar o scan.</div>
+
+      <div id="contextBar" class="context-bar" hidden>
+        <div><strong id="contextProgram"></strong><span id="contextMeta"></span></div>
+        <button id="contextNewAnalysis" class="secondary-button" type="button">Nova análise</button>
+      </div>
+
+      <section id="runtimeView" class="card runtime-stage" hidden aria-live="polite">
+        <div id="stageRail" class="stage-dots"></div>
+        <div class="runtime-progress"><span id="progressStageLabel">Aguardando eventos</span><span id="progressCounter">Etapa 1 de 6</span></div>
+
+        <div id="errorBanner" class="error-banner" hidden>
+          <strong>The runtime hit an error.</strong>
+          <span id="runtimeError"></span>
+          <button id="retryButton" class="retry-button" type="button">Retry</button>
         </div>
+
+        <details id="logsDetails" class="logs-panel" open>
+          <summary>Scan logs <span id="logCount">0 events</span></summary>
+          <div id="progressOutput" class="progress-feed" role="log" aria-live="polite" aria-atomic="false"></div>
+        </details>
+
+        <section id="findingReport" class="card finding-report" hidden>
+          <div class="report-heading">
+            <div>
+              <span class="overline">FINDING REPORT</span>
+              <h3>Structured reading</h3>
+            </div>
+            <span id="findingState" class="status-pill"></span>
+          </div>
+          <div id="findingMetrics" class="metric-grid"></div>
+          <div class="report-section">
+            <span class="section-label">EVIDENCE</span>
+            <div id="evidenceGrid" class="evidence-grid"></div>
+          </div>
+          <div id="blockingBox" class="blocking-box" hidden>
+            <span class="section-label">BLOCKING REASONS</span>
+            <div id="blockingReasons" class="reason-list"></div>
+          </div>
+          <div class="report-actions">
+            <button id="exportButton" class="secondary-button" type="button">Export JSONL</button>
+            <button id="reportNewAnalysis" class="primary-button compact-button" type="button">New analysis</button>
+          </div>
+        </section>
       </section>
     </section>
-
-    <footer><span>Fonte da verdade: <code>python -m defi_recon.cli</code></span><span>Fallback de verificação: <b>B → A → C</b></span></footer>
   </main>
   <script src="/app.js"></script>
 </body>

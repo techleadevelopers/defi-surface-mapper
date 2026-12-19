@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Any
 
 
@@ -81,7 +82,9 @@ def bind_idl_to_deployment(program_id: str, idl: dict[str, Any] | None,
         reasons.append("reproducible_build_hash_missing")
     if isinstance(drift_result, dict):
         drift_reason = drift_result.get("reason")
-        if drift_reason in {"verifier_unavailable", "build_failed", "build_hash_missing"}:
+        if drift_reason in {"verifier_unavailable", "build_tool_missing", "build_failed",
+                            "build_hash_missing", "base_image_missing", "image_unavailable",
+                            "solana_config_missing"}:
             reasons = [reason for reason in reasons if reason != "reproducible_build_hash_missing"]
             reasons.append(drift_reason)
         trusted_source_hash = (drift_result.get("source_bytecode_hash") or source_bytecode_hash or
@@ -94,6 +97,10 @@ def bind_idl_to_deployment(program_id: str, idl: dict[str, Any] | None,
             status = "unverified"
             reasons = [reason for reason in reasons if reason != "reproducible_build_hash_missing"]
             reasons.append("hash_mismatch")
+        elif drift_reason in {"base_image_missing", "image_unavailable", "solana_config_missing"}:
+            status = "unverified"
+            reasons = [reason for reason in reasons if reason != "reproducible_build_hash_missing"]
+            reasons.append(drift_reason)
         elif drift_result.get("status") in {"incompatible", "failed"}:
             status = "incompatible"
             reasons.append("external_drift_verifier_rejected")
@@ -325,6 +332,61 @@ def _docker_is_functional(env: dict[str, str]) -> dict[str, Any]:
     return {"available": True, "reason": None, "checks": checks}
 
 
+def _solana_config_status(env: dict[str, str]) -> dict[str, Any]:
+    """Report the Solana CLI config without making network or key assumptions."""
+    configured = (env.get("SOLANA_CONFIG_PATH") or env.get("SOLANA_CONFIG") or "").strip()
+    path = Path(configured).expanduser() if configured else Path.home() / ".config" / "solana" / "cli" / "config.yml"
+    if path.is_file():
+        return {"status": "present", "path": str(path)}
+    return {"status": "missing", "reason": "solana_config_missing", "path": str(path)}
+
+
+def _verification_output(result: subprocess.CompletedProcess[str] | Any) -> str:
+    return "\n".join(part for part in (getattr(result, "stdout", ""),
+                                          getattr(result, "stderr", "")) if part)
+
+
+def _verify_from_image(program_id: str, image: str, executable: str,
+                       binary: str | None, env: dict[str, str],
+                       docker_result: dict[str, Any],
+                       solana_config: dict[str, Any]) -> dict[str, Any]:
+    """Verify an already-built image when Docker is actually available."""
+    if not docker_result.get("available"):
+        return {"status": "unavailable", "compatible": None,
+                "verifier": "solana-verify", "reason": "image_unavailable",
+                "image": image, "docker": docker_result,
+                "solana_config": solana_config}
+    if not binary:
+        return {"status": "unavailable", "compatible": None,
+                "verifier": "solana-verify", "reason": "image_unavailable",
+                "image": image, "error": "verifier_unavailable",
+                "docker": docker_result, "solana_config": solana_config}
+    command = [str(binary), "verify-from-image", "-e", executable,
+               "-i", image, "-p", str(program_id)]
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True,
+                                   timeout=int(env.get("SOLANA_VERIFY_TIMEOUT", "900")),
+                                   check=False)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {"status": "unavailable", "compatible": None,
+                "verifier": "solana-verify", "reason": "image_unavailable",
+                "image": image, "error": type(exc).__name__, "command": command,
+                "docker": docker_result, "solana_config": solana_config}
+    output = _verification_output(completed)
+    built_hash = _extract_solana_verify_hash(output)
+    common = {"verifier": "solana-verify", "image": image,
+              "command": command, "returncode": completed.returncode,
+              "docker": docker_result, "solana_config": solana_config}
+    if completed.returncode != 0:
+        return {"status": "unavailable", "compatible": None,
+                "reason": "image_unavailable", "output_tail": output[-1000:], **common}
+    if not built_hash:
+        return {"status": "failed", "compatible": None,
+                "reason": "build_hash_missing", "output_tail": output[-1000:], **common}
+    return {"status": "ok", "compatible": True, "reason": "verified",
+            "source_bytecode_hash": built_hash, **common}
+
+
 def _sha256_file(path: str) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -407,7 +469,8 @@ def _local_reproducible_build(program_id: str, repo_url: str,
                     "bytecode_hash": onchain_hash, "docker": docker_result}
         return {"status": "ok", "compatible": True, "verifier": "local-build",
                 "source_bytecode_hash": built_hash, "bytecode_hash": onchain_hash,
-                "artifact": os.path.relpath(artifacts[0], repo_dir), "docker": docker_result}
+                "artifact": os.path.relpath(artifacts[0], repo_dir), "reason": "verified",
+                "docker": docker_result}
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)
 
@@ -418,24 +481,66 @@ def run_solana_verify_from_repo(program_id: str, repo_url: str | None,
     """Run solana-verify's reproducible-build verifier for a public repository."""
     env = env or {}
     docker_result = _docker_is_functional(env)
+    solana_config = _solana_config_status(env)
     if not repo_url:
         return {"status": "unavailable", "compatible": None,
-                "verifier": "solana-verify", "reason": "source_repo_missing"}
+                "verifier": "solana-verify", "reason": "source_repo_missing",
+                "solana_config": solana_config}
     onchain_hash = (deployment or {}).get("bytecode_hash")
-    if not docker_result["available"]:
-        return _local_reproducible_build(program_id, str(repo_url), deployment, env, docker_result)
-    binary = env.get("SOLANA_VERIFY_BIN") or shutil.which("solana-verify")
+    configured_binary = (env.get("SOLANA_VERIFY_BIN") or "").strip()
+    binary = configured_binary or shutil.which("solana-verify")
+    image = (env.get("SOLANA_VERIFY_IMAGE") or "").strip()
+    library_name = (env.get("SOLANA_VERIFY_LIBRARY_NAME") or "").strip()
+    executable = (env.get("SOLANA_VERIFY_IMAGE_EXECUTABLE") or "").strip()
+    if not executable:
+        executable = f"target/deploy/{library_name}.so" if library_name else "target/deploy/program.so"
+
+    if image and docker_result.get("available"):
+        image_result = _verify_from_image(program_id, image, executable, binary,
+                                          env, docker_result, solana_config)
+        if image_result.get("reason") == "verified":
+            if isinstance(onchain_hash, str) and _sha256(onchain_hash):
+                if image_result["source_bytecode_hash"].lower() == onchain_hash.lower():
+                    image_result["bytecode_hash"] = onchain_hash
+                    return image_result
+                image_result.update(status="incompatible", compatible=False,
+                                    reason="hash_mismatch", bytecode_hash=onchain_hash)
+                return image_result
+            image_result.update(status="unavailable", compatible=None,
+                                reason="deployed_elf_hash_missing")
+        elif image_result.get("reason") != "image_unavailable":
+            return image_result
+
+    diagnostics = {**docker_result, "solana_config": solana_config}
+    # ``verify-from-repo`` is a Docker-backed operation.  A binary may exist
+    # in PATH on Fly while the Docker daemon does not, but invoking it there
+    # only produces a misleading working-directory/base-image failure.  Use
+    # the deterministic local SBF build in that environment, even when an
+    # explicit verifier path was configured.  The only exception is an
+    # explicit operator disable, which must remain fail-closed.
+    if (not docker_result["available"] and
+            docker_result.get("reason") != "verifier_disabled"):
+        local = _local_reproducible_build(program_id, str(repo_url), deployment, env, diagnostics)
+        local.setdefault("solana_config", solana_config)
+        if image:
+            local["image"] = image
+            local["image_reason"] = "image_unavailable"
+        return local
     if not binary:
         return {"status": "unavailable", "compatible": None,
                 "verifier": "solana-verify", "reason": "verifier_unavailable",
-                "docker": docker_result}
+                "docker": docker_result, "solana_config": solana_config}
     command = [str(binary), "verify-from-repo", str(repo_url), "--program-id", str(program_id)]
-    library_name = (env.get("SOLANA_VERIFY_LIBRARY_NAME") or "").strip()
     if library_name:
         # A workspace may contain several Solana programs.  Never select one
         # heuristically: an operator-supplied library name is the only safe
         # way to bind the reproducible build to the requested program.
         command.extend(["--library-name", library_name])
+    base_image = (env.get("SOLANA_VERIFY_BASE_IMAGE") or
+                  (deployment or {}).get("solana_verify_base_image") or
+                  (deployment or {}).get("base_image") or "").strip()
+    if base_image:
+        command.extend(["--base-image", base_image])
     try:
         completed = subprocess.run(command, capture_output=True, text=True,
                                    timeout=int(env.get("SOLANA_VERIFY_TIMEOUT", "900")),
@@ -443,26 +548,32 @@ def run_solana_verify_from_repo(program_id: str, repo_url: str | None,
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         reason = "verifier_unavailable" if isinstance(exc, FileNotFoundError) else "build_failed"
         return {"status": "failed", "compatible": None, "verifier": "solana-verify",
-                "reason": reason, "error": type(exc).__name__, "command": command}
-    output = "\n".join(part for part in (completed.stdout, completed.stderr) if part)
+                "reason": reason, "error": type(exc).__name__, "command": command,
+                "docker": docker_result, "solana_config": solana_config}
+    output = _verification_output(completed)
     built_hash = _extract_solana_verify_hash(output)
     if completed.returncode != 0:
+        reason = "base_image_missing" if "failed to determine solana version" in output.lower() else "build_failed"
         return {"status": "failed", "compatible": None, "verifier": "solana-verify",
-                "reason": "build_failed", "returncode": completed.returncode,
-                "output_tail": output[-1000:], "command": command}
+                "reason": reason, "returncode": completed.returncode,
+                "output_tail": output[-1000:], "command": command,
+                "docker": docker_result, "solana_config": solana_config}
     if not built_hash:
         return {"status": "failed", "compatible": None, "verifier": "solana-verify",
                 "reason": "build_hash_missing", "returncode": completed.returncode,
-                "output_tail": output[-1000:], "command": command}
+                "output_tail": output[-1000:], "command": command,
+                "docker": docker_result, "solana_config": solana_config}
     if not isinstance(onchain_hash, str) or not _sha256(onchain_hash):
         return {"status": "unavailable", "compatible": None, "verifier": "solana-verify",
                 "reason": "deployed_elf_hash_missing", "source_bytecode_hash": built_hash,
-                "command": command}
+                "command": command, "docker": docker_result, "solana_config": solana_config}
     if built_hash.lower() != onchain_hash.lower():
         return {"status": "incompatible", "compatible": False, "verifier": "solana-verify",
                 "reason": "hash_mismatch", "source_bytecode_hash": built_hash,
                 "bytecode_hash": onchain_hash, "returncode": completed.returncode,
-                "command": command}
+                "command": command, "docker": docker_result, "solana_config": solana_config}
     return {"status": "ok", "compatible": True, "verifier": "solana-verify",
             "source_bytecode_hash": built_hash, "bytecode_hash": onchain_hash,
-            "returncode": completed.returncode, "command": command}
+            "returncode": completed.returncode, "command": command,
+            "reason": "verified", "docker": docker_result,
+            "solana_config": solana_config}

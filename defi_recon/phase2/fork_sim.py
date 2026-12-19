@@ -544,7 +544,13 @@ def _autonomous_result_to_simulation(result: dict[str, Any], *, fork_name: str,
 
 
 def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) -> SimulationResult:
-    if case.get("_ai_enabled") is False:
+    deterministic_fork = (
+        case.get("_ai_enabled") is False and
+        case.get("_deterministic_fork_enabled") is True and
+        str(case.get("protocol") or "").lower() == "hylo" and
+        bool(case.get("p3_executables")) and not dry_run
+    )
+    if case.get("_ai_enabled") is False and not deterministic_fork:
         return SimulationResult(
             fork="dry_run" if dry_run else "local", status="inconclusive",
             error=str(case.get("ai_disabled_reason") or "ai_disabled"),
@@ -552,6 +558,20 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
             verification_level_reason="real_protocol_sequence_required",
             autonomous_mode="ANALYSIS_READY", ai_enabled=False,
             ai_disabled_reason=str(case.get("ai_disabled_reason") or "ai_disabled"),
+            ai_security_analysis=dict(case.get("ai_security_analysis") or {}),
+            ai_generation=dict(case.get("ai_generation") or {}),
+            p3_executable=dict(case.get("p3_executable") or {}),
+            p3_executables=list(case.get("p3_executables") or []),
+        )
+    if case.get("_analysis_only") and not dry_run:
+        blocking = list(case.get("execution_blocking") or [])
+        return SimulationResult(
+            fork="local", status="inconclusive",
+            error=blocking[0] if blocking else "execution_prerequisites_missing",
+            verification_level="synthetic_simulation",
+            verification_level_reason="execution_prerequisites_missing",
+            autonomous_mode="ANALYSIS_READY", ai_enabled=bool(case.get("_ai_enabled", True)),
+            ai_disabled_reason=case.get("ai_disabled_reason"),
             ai_security_analysis=dict(case.get("ai_security_analysis") or {}),
             ai_generation=dict(case.get("ai_generation") or {}),
             p3_executable=dict(case.get("p3_executable") or {}),
