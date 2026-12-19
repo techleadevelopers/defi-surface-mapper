@@ -34,7 +34,10 @@ def _executor(**overrides):
         "sender": lambda signed, url: "tx-signature",
         "liquidity_provider": lambda keypair, url, liquidity: True,
         "independent_validator": lambda before, after, plan: {"passed": True},
-        "economic_calculator": lambda before, after, plan: {"net_usd": 1.0, "artificial_conditions": False},
+        "economic_calculator": lambda before, after, plan: {
+            "pnl_usd": 2.0, "fees_costs_usd": 0.2, "slippage_usd": 0.3,
+            "capital_usd": 0.5, "artificial_conditions": False,
+        },
     }
     kwargs.update(overrides)
     return LocalForkAttackExecutor(**kwargs)
