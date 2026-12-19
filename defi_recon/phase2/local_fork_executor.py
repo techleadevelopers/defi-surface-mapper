@@ -20,6 +20,9 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from .fork_sim import _resource_preexec, _script_memory_mb, _script_timeout
+from .independent_verification import (executor_state_diff,
+                                       recalculate_economic_assessment,
+                                       recalculate_independent_validation)
 
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -246,24 +249,34 @@ class LocalForkAttackExecutor:
             if not after:
                 results.append({"status": "candidate", "fallback_used": "C", "error": "observed_state_missing"})
                 continue
-            observed = _state_diff(before, after)
+            observed = executor_state_diff(before, after)
             evidence = [{"source": "executor_fork_rpc", "before": before, "after": after,
                          "executor_state_diff": observed, "transaction": sent}]
-            independent = self.independent_validator(before, after, plan) if callable(self.independent_validator) else {}
-            economic = self.economic_calculator(before, after, plan) if callable(self.economic_calculator) else {}
-            artificial = economic.get("artificial_conditions", True) if isinstance(economic, dict) else True
-            valid_net = isinstance(economic, dict) and isinstance(economic.get("net_usd"), (int, float)) \
-                and math.isfinite(float(economic["net_usd"])) and economic["net_usd"] > 0
-            passed = isinstance(independent, dict) and independent.get("passed") is True
-            valid = bool(observed and evidence and passed and valid_net and artificial is False)
-            results.append({"status": "verified" if valid else "candidate",
-                            "fallback_used": "B" if valid else "C",
-                            "verification_level": "real_verification" if valid else "synthetic_simulation",
-                            "error": None if valid else "independent_validation_or_economic_gate_failed",
+            independent = recalculate_independent_validation(
+                before, after, evidence, invariant_checker=self.independent_validator, plan=plan)
+            checker = independent.get("invariant") if isinstance(independent, dict) else {}
+            invariant_violated = bool(checker.get("invariant_violated", True)) \
+                if isinstance(checker, dict) and checker.get("passed") is True else False
+            declared_economic = self.economic_calculator(before, after, plan) \
+                if callable(self.economic_calculator) else {}
+            economic = recalculate_economic_assessment(
+                declared_economic, independent_validation=independent,
+                observed_state=observed, evidence=evidence,
+                invariant_violated=invariant_violated,
+                artificial_conditions=(declared_economic.get("artificial_conditions", True)
+                                       if isinstance(declared_economic, dict) else True),
+                data_source=(case or {}).get("data_source") or "operator_script",
+                reference_only=bool((case or {}).get("reference_only", False)))
+            economic_confirmed = economic.get("state") == "economic_impact_confirmed"
+            invariant_confirmed = economic.get("state") == "verified_invariant"
+            results.append({"status": "verified" if economic_confirmed else ("verified_invariant" if invariant_confirmed else "candidate"),
+                            "fallback_used": "B" if economic_confirmed else "C",
+                            "verification_level": "real_verification" if economic_confirmed else "synthetic_simulation",
+                            "error": None if (economic_confirmed or invariant_confirmed) else "independent_validation_or_economic_gate_failed",
                             "observed_state": observed, "simulation_evidence": evidence,
-                            "independent_validation": independent or {},
-                            "economic_assessment": economic or {},
-                            "artificial_conditions": artificial})
+                            "independent_validation": independent,
+                            "economic_assessment": economic,
+                            "artificial_conditions": economic.get("artificial_conditions", True)})
         verified = [item for item in results if item.get("status") == "verified"]
         return ForkExecution(status="verified" if verified else "candidate",
                              fallback_used="B" if verified else "C",
