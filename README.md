@@ -880,6 +880,22 @@ $env:HYLO_FORK_RESET_COMMAND = "python scripts/hylo_reset_local.py"
 python -m defi_recon.cli autonomous --program-id HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn --architecture token_contract --repo-url https://github.com/hylo-so/sdk --protocol hylo --no-dry-run
 ```
 
+#### Resolução de artefatos e execução universal
+
+O modo `autonomous` tenta os artefatos nesta ordem: IDL on-chain pelo índice
+público configurado em `SOLANA_IDLS_URL` (por padrão `idl.solana.com`), aliases
+oficiais do catálogo, caminhos convencionais do repositório informado e os
+resolvers RPC/índice já configurados. O source é capturado separadamente do
+IDL. Um repositório 404 gera `repo_unavailable`; ausência de IDL gera
+`idl_unavailable`; nenhum dos dois é inventado.
+
+A IA pode gerar hipóteses a partir do IDL e do source, mas não substitui um
+adapter de execução. Para promover uma hipótese a exploração verificada ainda
+são obrigatórios decoder, contas concretas, args tipados, liquidez local,
+reset do fork e evidência independente. Sem esses artefatos, o resultado
+`operator_sequence_required` permanece C, mesmo quando a análise do contrato e
+as hipóteses da IA estão disponíveis.
+
 `FORK_URL=mainnet-beta` Ã© apenas a origem read-only dos `--clone` do
 `solana-test-validator`; transaÃ§Ãµes usam sempre `FORK_RPC_URL` local. O
 comando de liquidez deve provisionar saldo legÃ­timo e o reset deve restaurar o
