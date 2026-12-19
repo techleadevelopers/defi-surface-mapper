@@ -9,6 +9,7 @@ import re
 import hashlib
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +76,48 @@ from .storage import get_storage, write_jsonl, load_jsonl
 from .metrics import calculate_metrics_from_paths
 from .report import finding_report, terminal_scan_progress, terminal_scan_report
 from .models import ReconRecord, RiskSurface, MintInfo, ProgramInfo, PoolInfo, AuditFinding, PublicIncident
+
+
+_TERMINAL_SYMBOL_FALLBACKS = {
+    "\u2b22": "*", "\u2b21": "*", "\u26a0": "!", "\u26a1": "*", "\u25c7": "~",
+    "\u2219": "-", "\u2014": "-", "\u00b7": "|", "\u2500": "-",
+}
+
+
+def _terminal_safe_text(value: str) -> str:
+    """Keep the rich UI on UTF-8 terminals and fall back on Windows charmap."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        value.encode(encoding)
+        return value
+    except UnicodeEncodeError:
+        for source, target in _TERMINAL_SYMBOL_FALLBACKS.items():
+            value = value.replace(source, target)
+        return value.encode(encoding, errors="replace").decode(encoding, errors="replace")
+
+def _print_animated_progress(
+    finding: dict[str, Any], env: dict[str, str], *, step_delay_ms: int = 1000,
+    no_animation: bool = False,
+) -> None:
+    """Render milestones progressively only when stdout is an interactive TTY."""
+    is_tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+    delay = max(0.0, min(int(step_delay_ms), 10000) / 1000.0)
+    if no_animation or not is_tty:
+        for line in terminal_scan_progress(finding, include_start=False).splitlines():
+            print(_terminal_safe_text(line), flush=True)
+        return
+    frames = ("\u2b22", "\u2b21", "\u2b22")
+    for line in terminal_scan_progress(finding, include_start=False).splitlines():
+        if line.startswith(("\u2b22", "\u26a0", "\u26a1", "\u25c7")):
+            body = line[1:]
+            for frame in frames:
+                print(_terminal_safe_text(frame + body), end="\r", flush=True)
+                time.sleep(0.45 / len(frames))
+            print(_terminal_safe_text(line), flush=True)
+        else:
+            print(_terminal_safe_text(line), flush=True)
+        if delay:
+            time.sleep(delay)
 
 
 SOLANA_BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -469,6 +512,7 @@ def load_env() -> dict:
         "INCIDENT_DEFILLAMA_ENABLED", "INCIDENT_REKT_ENABLED", "INCIDENT_GOOGLE_NEWS_ENABLED",
         "INCIDENT_GITHUB_ENABLED", "INCIDENT_HELIUS_ENABLED",
         "DEFI_RECON_STORAGE", "DEFI_RECON_SQLITE_PATH", "DATABASE_URL", "DRY_RUN", "LOG_LEVEL",
+        "DEFI_RECON_UI_DELAY",
         "TEMPORAL_ENABLED", "TEMPORAL_SLOT_RANGE", "TEMPORAL_LOOKBACK_SLOTS",
         "PRECISION_VERIFY_THRESHOLD", "PRECISION_EVIDENCE_QUALITY_MIN", "PRECISION_VERIFIABILITY_MIN",
     ) + tuple(f"SOLANA_RPC_URL_{i}" for i in range(1, 8))
@@ -1396,8 +1440,12 @@ def cmd_autonomous(args, cfg, env):
         print(json.dumps(output, ensure_ascii=False, sort_keys=True, indent=None))
         return
     if findings:
-        print(terminal_scan_progress(findings[0], include_start=False))
-        print(terminal_scan_report(findings[0], persisted_path))
+        _print_animated_progress(
+            findings[0], env,
+            step_delay_ms=getattr(args, "step_delay_ms", 1000),
+            no_animation=getattr(args, "no_animation", False),
+        )
+        print(_terminal_safe_text(terminal_scan_report(findings[0], persisted_path)), flush=True)
     else:
         print(f"Scan complete. No finding persisted for {program_id}.")
 
@@ -1441,6 +1489,10 @@ def main(argv=None):
     au.add_argument("--no-dry-run", action="store_true")
     au.add_argument("--surfpool", action="store_true")
     au.add_argument("--json", action="store_true")
+    au.add_argument("--step-delay-ms", type=int, default=1000,
+                    help="delay between terminal milestones when stdout is a TTY")
+    au.add_argument("--no-animation", action="store_true",
+                    help="disable terminal animation and delays")
     o = sub.add_parser("override")
     osub = o.add_subparsers(dest="override_cmd", required=True)
     oa = osub.add_parser("add")
