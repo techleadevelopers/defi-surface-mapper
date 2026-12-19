@@ -73,7 +73,7 @@ from .phase2.verification import verify_finding
 from .phase2.wallet_hardening import redact_secrets
 from .storage import get_storage, write_jsonl, load_jsonl
 from .metrics import calculate_metrics_from_paths
-from .report import finding_report
+from .report import finding_report, terminal_scan_progress, terminal_scan_report
 from .models import ReconRecord, RiskSurface, MintInfo, ProgramInfo, PoolInfo, AuditFinding, PublicIncident
 
 
@@ -1308,9 +1308,10 @@ def cmd_verify(args, cfg, env):
             out = args.out if getattr(args, "out", None) and len(selected) == 1 \
                 else f"findings_{safe_id}.jsonl"
             n = _persist_records(env, "findings", out, [finding])
-            findings.append(_finding_json(finding))
+            finding_json = _finding_json(finding)
+            findings.append(finding_json)
             if not json_mode:
-                print(f"[verify] {n} finding -> {out}")
+                print(terminal_scan_report(finding_json, out))
         if json_mode:
             print(json.dumps({"findings": findings, "total": len(findings)}, ensure_ascii=False, sort_keys=True, default=str))
         else:
@@ -1334,9 +1335,9 @@ def cmd_verify(args, cfg, env):
     if json_mode:
         print(json.dumps(_finding_json(finding), ensure_ascii=False, sort_keys=True, default=str))
     else:
-        print(f"[verify] {n} finding -> {out}")
-        print(finding_report(finding.to_dict()))
-        print(json.dumps(finding.to_dict(), indent=2, ensure_ascii=False))
+        finding_json = _finding_json(finding)
+        print(terminal_scan_progress(finding_json))
+        print(terminal_scan_report(finding_json, out))
 
 
 def cmd_autonomous(args, cfg, env):
@@ -1356,6 +1357,8 @@ def cmd_autonomous(args, cfg, env):
             raise ValueError("case must be a JSON object")
         case = {**supplied, **{key: value for key, value in case.items()
                               if value is not None and value != {}}}
+    if not getattr(args, "json", False):
+        print(f"Starting DeFi Surface Mapper for {program_id} on Solana", flush=True)
     # Keep all existing enrichment, IDL loading, planning, state resolution and
     # fail-closed verification gates. The command is only an input adapter.
     # Nested commands have standalone JSON output. Autonomous must emit one
@@ -1385,8 +1388,18 @@ def cmd_autonomous(args, cfg, env):
                 if finding.get("protocol_id") == program_id
                 or program_id in (finding.get("program_ids") or [])
                 or finding.get("id") == program_id]
+    persisted_path = f"findings_{program_id}.jsonl"
+    if findings:
+        _persist_records(env, "findings", persisted_path, findings)
     output = {"input": case, "findings": findings, "fallback_policy": "B -> A -> C"}
-    print(json.dumps(output, ensure_ascii=False, sort_keys=True, indent=None))
+    if getattr(args, "json", False):
+        print(json.dumps(output, ensure_ascii=False, sort_keys=True, indent=None))
+        return
+    if findings:
+        print(terminal_scan_progress(findings[0], include_start=False))
+        print(terminal_scan_report(findings[0], persisted_path))
+    else:
+        print(f"Scan complete. No finding persisted for {program_id}.")
 
 
 def cmd_storage_import(args, env):
@@ -1427,6 +1440,7 @@ def main(argv=None):
     au.add_argument("--dry-run", action="store_true")
     au.add_argument("--no-dry-run", action="store_true")
     au.add_argument("--surfpool", action="store_true")
+    au.add_argument("--json", action="store_true")
     o = sub.add_parser("override")
     osub = o.add_subparsers(dest="override_cmd", required=True)
     oa = osub.add_parser("add")
