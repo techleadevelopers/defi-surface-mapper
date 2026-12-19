@@ -11,6 +11,7 @@ from defi_recon.phase1.onchain_binding import (
 )
 from defi_recon.phase2.fork_sim import _independent_validation, run_simulation
 from defi_recon.phase2.p3_generator import generate_security_hypotheses
+from defi_recon.phase2 import p3_generator
 from defi_recon.phase2.scorer import canonical_scan_result
 from defi_recon.phase2 import verification
 from defi_recon.report import terminal_scan_report
@@ -61,6 +62,33 @@ def test_ai_provider_timeout_is_explicitly_unavailable():
     )
     assert result["status"] == "unavailable"
     assert result["provider_attempts"][0]["diagnostic"]["error_category"] == "network_timeout"
+
+
+def test_ai_fallback_continues_after_provider_503(monkeypatch):
+    calls = []
+    content = json.dumps({"hypotheses": [{
+        "id": "h1", "title": "fee control", "surface": "fees",
+        "instruction_names": ["mint"], "preconditions": [],
+        "expected_observation": "fee changes", "refutation_criterion": "no change",
+        "confidence": "low"
+    }]})
+
+    def fake_call(provider, body, env):
+        calls.append(provider)
+        if provider == "gemini":
+            return {"provider": provider, "status": "unavailable",
+                    "error": "provider_http_error", "http_status": 503}
+        return {"choices": [{"message": {"content": content}}]}
+
+    monkeypatch.setattr(p3_generator, "_call_provider", fake_call)
+    result = generate_security_hypotheses(
+        idl={"instructions": [{"name": "mint", "args": []}]},
+        contract_analysis={}, risk_surface={}, source_snapshot={},
+        env={"AI_FALLBACK_ORDER": "gemini,groq", "GEMINI_API_KEY": "g",
+             "GROQ_API_KEY": "q"})
+    assert calls == ["gemini", "groq"]
+    assert result["status"] == "ready"
+    assert result["provider"] == "groq"
 
 
 def test_rpc_429_and_5xx_are_diagnosed(monkeypatch):
@@ -200,4 +228,3 @@ def test_cli_json_jsonl_and_terminal_share_canonical_state(tmp_path):
     assert persisted["scan_counters"] == payload["scan_counters"]
     assert "Scan state:      inconclusive" in report
     assert "Evidence stages:" in report
-

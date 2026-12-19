@@ -1,6 +1,8 @@
 import pytest
 
-from defi_recon.phase2.hypothesis_engine import build_hypothesis_inventory, materialize_hypotheses
+from defi_recon.phase2.hypothesis_engine import (build_hypothesis_inventory,
+                                                 executable_p3_from_inventory,
+                                                 materialize_hypotheses)
 from defi_recon.phase2.hylo import _b58encode
 
 
@@ -73,3 +75,22 @@ def test_five_hypotheses_are_all_reported():
     assert inventory["count"] == 5
     assert inventory["not_executable_count"] == 5
     assert len(inventory["plans"]) == 5
+
+
+def test_ready_inventory_plan_becomes_deterministic_p3_without_inference():
+    inventory = build_hypothesis_inventory([_hypothesis()], _idl(), resolved_accounts={
+        "pool": {"address": KEY, "owner": PROGRAM, "exists": True},
+        "authority": {"address": KEY, "owner": PROGRAM, "exists": True},
+    }, program_id=PROGRAM)
+    p3 = executable_p3_from_inventory(inventory)
+    assert len(p3) == 1
+    assert p3[0]["validation"]["source"] == "hypothesis_inventory"
+    assert p3[0]["instructions"][0]["name"] == "swapExactIn"
+    assert p3[0]["instructions"][0]["args"] == {"amount": 10}
+
+
+def test_descriptive_inventory_plan_never_becomes_deterministic_p3():
+    assert executable_p3_from_inventory({"plans": [{
+        "hypothesis_id": "h1", "status": "hypothesis_not_executable",
+        "instructions": [],
+    }]}) == []

@@ -62,7 +62,7 @@ from .phase1.temporal import snapshot, diff_snapshots, state_freshness
 from .phase1.queue import apply_queue
 from .phase1.precision import score_precision
 from .phase2.hypothesis import generate_hypotheses
-from .phase2.hypothesis_engine import build_hypothesis_inventory
+from .phase2.hypothesis_engine import build_hypothesis_inventory, executable_p3_from_inventory
 from .phase2.p3_generator import generate_security_hypotheses, generate_executable_p3_batch
 from .phase2.autonomous_sequence import build_sequence_plan
 from .phase2.static_analysis import analyze_static
@@ -519,9 +519,11 @@ def load_env() -> dict:
         "SAMBANOVA_API_KEY", "SAMBANOVA_MODEL", "SAMBANOVA_BASE_URL",
         "GITHUB_MODELS_API_KEY", "GITHUB_MODELS_MODEL", "GITHUB_MODELS_BASE_URL",
         "IA",
+        "DETERMINISTIC_FORK_ENABLED",
         "FORK_SLOT", "IDL_CACHE_DIR", "IDL_CACHE_TTL", "IDL_VERIFY_BIN", "IDL_DRIFT_BIN",
         "SOLANA_VERIFY_BIN", "SOLANA_VERIFY_TIMEOUT", "SOLANA_VERIFY_LIBRARY_NAME",
-        "SOLANA_VERIFY_DISABLE", "DOCKER_BIN", "DOCKER_CHECK_TIMEOUT_S",
+        "SOLANA_VERIFY_IMAGE", "SOLANA_VERIFY_IMAGE_EXECUTABLE", "SOLANA_VERIFY_BASE_IMAGE",
+        "SOLANA_CONFIG_PATH", "SOLANA_CONFIG", "SOLANA_VERIFY_DISABLE", "DOCKER_BIN", "DOCKER_CHECK_TIMEOUT_S",
         "SOLANA_VERIFY_MANIFEST_PATH", "CARGO_BUILD_SBF_BIN",
         "SOLSCAN_API_KEY", "SOLSCAN_AUTH_HEADER",
         "ENRICHMENT_FALLBACK_ORDER",
@@ -1159,6 +1161,12 @@ def _disabled_ai_result(reason: str, *, hypotheses: bool = False) -> dict[str, A
             "reason": reason, "count": 0}
 
 
+def _deterministic_fork_enabled(env: dict[str, Any]) -> bool:
+    return str(env.get("DETERMINISTIC_FORK_ENABLED", "false")).strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
 def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     sanitized_case, invalid_program_id = _sanitize_invalid_program_ids(case)
     sanitized_case = _select_verification_fallback(sanitized_case)
@@ -1211,22 +1219,26 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
             risk_surface=rec.get("risk_surface") or {},
             source_snapshot=rec.get("source_snapshot") if isinstance(rec.get("source_snapshot"), dict) else {},
             env=env)
-        if _ai_provider_failed(rec["ai_security_analysis"]):
+        if _ai_all_providers_failed(rec["ai_security_analysis"]):
+            # Keep provider_attempts/finish_reason in the finding for
+            # diagnosis, but stop the pipeline from pretending that an
+            # unusable model response is a successful AI phase.
+            ai_enabled, ai_reason = False, "all_providers_failed"
+            rec["ai_enabled"] = False
+            rec["_ai_enabled"] = False
+            rec["ai_disabled_reason"] = ai_reason
+            rec["ai_security_analysis"]["enabled"] = False
+            rec["ai_security_analysis"]["error"] = "all_providers_failed"
+            rec["ai_security_analysis"]["reason"] = "all_providers_failed"
+        elif _ai_provider_failed(rec["ai_security_analysis"]):
+            # Preserve the provider diagnostic and attempts. Replacing the
+            # generated result here hid whether fallback providers were tried.
             ai_enabled, ai_reason = False, "ai_error"
             rec["ai_enabled"] = False
             rec["_ai_enabled"] = False
             rec["ai_disabled_reason"] = ai_reason
-            rec["ai_security_analysis"] = _disabled_ai_result(ai_reason, hypotheses=True)
-        elif _ai_all_providers_failed(rec["ai_security_analysis"]):
-            # Keep provider_attempts/finish_reason in the finding for
-            # diagnosis, but stop the pipeline from pretending that an
-            # unusable model response is a successful AI phase.
-            rec["ai_enabled"] = False
-            rec["_ai_enabled"] = False
-            rec["ai_disabled_reason"] = "all_providers_failed"
             rec["ai_security_analysis"]["enabled"] = False
-            rec["ai_security_analysis"]["error"] = "all_providers_failed"
-            rec["ai_security_analysis"]["reason"] = "all_providers_failed"
+            rec["ai_security_analysis"]["reason"] = ai_reason
     else:
         rec["ai_security_analysis"] = _disabled_ai_result(ai_reason or "ai_disabled", hypotheses=True)
     # Preserve every hypothesis in a materialisation inventory.  AI output is
@@ -1247,8 +1259,40 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
         resolved_accounts=resolved_accounts if isinstance(resolved_accounts, dict) else None,
         program_id=rec.get("program_id"),
     )
+    deterministic_fork = (
+        not ai_enabled and _deterministic_fork_enabled(env) and
+        str(rec.get("protocol") or "").lower() == "hylo"
+    )
+    rec["_deterministic_fork_enabled"] = deterministic_fork
+    if deterministic_fork:
+        rec["p3_executables"] = executable_p3_from_inventory(rec["hypothesis_inventory"])
+        rec["p3_executable"] = rec["p3_executables"][0] if rec["p3_executables"] else {}
+        rec["deterministic_fork"] = {
+            "enabled": True,
+            "ready_count": len(rec["p3_executables"]),
+            "source": "hypothesis_inventory",
+        }
     if not ai_enabled:
         rec["ai_generation"] = _disabled_ai_result(ai_reason or "ai_disabled")
+        if deterministic_fork:
+            rec["ai_generation"].update({
+                "source": "deterministic", "mode": "LOCAL_FORK_ONLY",
+                "count": len(rec.get("p3_executables") or []),
+            })
+    compatibility = rec.get("idl_compatibility") if isinstance(rec.get("idl_compatibility"), dict) else {}
+    planner = rec.get("autonomous_sequence_plan") if isinstance(rec.get("autonomous_sequence_plan"), dict) else {}
+    execution_blocking: list[str] = []
+    if compatibility.get("status") not in {"compatible", "verified"}:
+        execution_blocking.append("idl_bytecode_compatibility_unverified")
+    if planner.get("status") != "ready":
+        execution_blocking.append(str(planner.get("reason") or "operator_sequence_required"))
+    if (str(rec.get("protocol") or "").lower() == "sanctum" and
+            not rec.get("operator_sequence") and not rec.get("p3_executables")):
+        execution_blocking.append("operator_sequence_required")
+    if not dry_run and execution_blocking:
+        rec["_analysis_only"] = True
+        rec["autonomous_mode"] = "ANALYSIS_READY"
+        rec["execution_blocking"] = list(dict.fromkeys(execution_blocking))
     if dry_run and ai_enabled and str(rec.get("protocol") or "").lower() == "hylo":
         rec["autonomous_mode"] = "ANALYSIS_READY"
         raw_accounts: dict[str, str] = {}
@@ -1308,6 +1352,10 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
         if not sim.ai_enabled:
             sim.verification_level = "synthetic_simulation"
             sim.verification_level_reason = "real_protocol_sequence_required"
+    # The planner is computed before provider execution. Preserve it even
+    # when AI or fork execution fails, otherwise the final finding reports
+    # Planner=N/A and hides a real planning decision.
+    sim.autonomous_sequence_plan = dict(rec.get("autonomous_sequence_plan") or {})
     sim.ai_enabled = bool(rec.get("ai_enabled", True))
     sim.ai_disabled_reason = rec.get("ai_disabled_reason")
     sim.fallback_used = rec.get("_fallback_used")

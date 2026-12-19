@@ -137,7 +137,7 @@ def _provider_config(provider: str, env: dict[str, str]) -> tuple[str, str, str]
         "gemini": ("GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_BASE_URL",
                    "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta"),
         "groq": ("GROQ_API_KEY", "GROQ_MODEL", "GROQ_BASE_URL",
-                 "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1"),
+                 "openai/gpt-oss-120b", "https://api.groq.com/openai/v1"),
         "openrouter": ("OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OPENROUTER_BASE_URL",
                        "deepseek/deepseek-r1:free", "https://openrouter.ai/api/v1"),
         "mistral": ("MISTRAL_API_KEY", "MISTRAL_MODEL", "MISTRAL_BASE_URL",
@@ -579,5 +579,6 @@ def generate_security_hypotheses(*, idl: dict[str, Any],
     last = attempts[-1] if attempts else {}
     final_status = "unavailable" if attempts and all(item.get("status") == "unavailable" for item in attempts) else ("invalid" if attempts else "unavailable")
     return {"status": final_status,
+            "provider": last.get("provider"),
             "error": last.get("error") or "ai_provider_exhausted", "hypotheses": [],
             "provider_attempts": attempts}

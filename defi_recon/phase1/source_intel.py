@@ -1382,7 +1382,11 @@ def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dic
                 record.get("resolution_source") in (None, "none", "unresolved")):
             record["resolution_source"] = cascade["resolution_source"]
             record["resolution_evidence"] = True
-        result = inspect_public_source(prog.get("repo_url"), prog.get("program_id") or prog.get("id", ""), env)
+        # Autonomous/manual inputs carry the repository on the parent record;
+        # do not mark provenance unavailable merely because the normalized
+        # program entry does not duplicate that field.
+        source_repo = prog.get("repo_url") or record.get("repo_url")
+        result = inspect_public_source(source_repo, prog.get("program_id") or prog.get("id", ""), env)
         prog["source_status"] = result["status"]
         repository_evidence = next((item for item in result.get("evidence", [])
                                     if isinstance(item, dict) and item.get("type") == "repository"), {})
@@ -1405,7 +1409,7 @@ def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dic
         prog["program_data"] = deployment.get("program_data", prog.get("program_data"))
         prog["upgrade_authority"] = deployment.get("upgrade_authority", prog.get("upgrade_authority"))
         prog["deployment_evidence"].append(deployment)
-        verifier_repo = prog.get("repo_url") or record.get("repo_url")
+        verifier_repo = source_repo or record.get("source_repo_url")
         drift = run_solana_verify_from_repo(
             prog.get("program_id", ""), verifier_repo, deployment, env)
         if drift.get("source_bytecode_hash"):
@@ -1415,7 +1419,7 @@ def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dic
             None, drift)
         prog["evidence_provenance"] = assess_evidence_provenance(
             prog.get("program_id", ""), record.get("idl"), deployment,
-            {**result, "repo_url": prog.get("repo_url"), "commit_hash": prog.get("source_commit")},
+            {**result, "repo_url": source_repo, "commit_hash": prog.get("source_commit")},
             prog["idl_compatibility"])
         record["evidence_provenance"] = prog["evidence_provenance"]
         prog["verified_deployment"] = bool(

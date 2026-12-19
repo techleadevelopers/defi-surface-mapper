@@ -200,4 +200,44 @@ def build_hypothesis_inventory(hypotheses: list[Any], idl: dict[str, Any],
             "plans": plans}
 
 
-__all__ = ["HypothesisPlan", "materialize_hypotheses", "build_hypothesis_inventory"]
+def executable_p3_from_inventory(inventory: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Convert only ready deterministic plans into validated P3-shaped data.
+
+    No instruction, argument, account, or amount is inferred here. Plans that
+    are descriptive or incomplete remain candidates and cannot reach a fork.
+    """
+    if not isinstance(inventory, dict):
+        return []
+    output: list[dict[str, Any]] = []
+    for plan in inventory.get("plans") or []:
+        if not isinstance(plan, dict) or plan.get("status") != "ready":
+            continue
+        steps = plan.get("instructions")
+        if not isinstance(steps, list) or not steps:
+            continue
+        instructions: list[dict[str, Any]] = []
+        sequence: list[dict[str, Any]] = []
+        for step in steps:
+            if not isinstance(step, dict):
+                break
+            name, args, accounts = step.get("instruction"), step.get("args"), step.get("accounts")
+            if not isinstance(name, str) or not isinstance(args, dict) or not isinstance(accounts, list):
+                break
+            instructions.append({"name": name, "args": args, "accounts": accounts})
+            sequence.append({"instruction": name, "args": args, "accounts": accounts})
+        else:
+            identifier = str(plan.get("hypothesis_id") or f"deterministic_{len(output) + 1}")
+            output.append({
+                "id": identifier, "exploit_id": identifier,
+                "exploit_name": "Deterministic local-fork validation",
+                "instructions": instructions, "sequence": sequence,
+                "invariant": plan.get("invariant"),
+                "refutation_criterion": plan.get("refutation_criterion"),
+                "expected_cost": plan.get("expected_cost") or {},
+                "validation": {"status": "deterministic_plan", "source": "hypothesis_inventory"},
+            })
+    return output
+
+
+__all__ = ["HypothesisPlan", "materialize_hypotheses", "build_hypothesis_inventory",
+           "executable_p3_from_inventory"]

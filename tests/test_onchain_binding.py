@@ -162,6 +162,16 @@ def test_solana_verify_build_failure_is_fail_closed(monkeypatch):
     assert result["reason"] == "build_failed"
 
 
+def test_build_tool_missing_is_preserved_in_idl_compatibility():
+    result = bind_idl_to_deployment(
+        PROGRAM_ID, {"address": PROGRAM_ID, "instructions": [{"name": "mint"}]},
+        {"bytecode_hash": "a" * 64},
+        drift_result={"status": "unavailable", "reason": "build_tool_missing",
+                      "verifier": "local-build"})
+    assert result["reason"] == "build_tool_missing"
+    assert "reproducible_build_hash_missing" not in result["reasons"]
+
+
 def test_docker_unavailable_skips_solana_verify_and_uses_local_fallback(monkeypatch):
     calls = []
     monkeypatch.setattr(onchain_binding, "_docker_is_functional",
@@ -177,6 +187,74 @@ def test_docker_unavailable_skips_solana_verify_and_uses_local_fallback(monkeypa
                                          {"bytecode_hash": "a" * 64}, {})
     assert result["reason"] == "hash_mismatch"
     assert calls[0][-1]["reason"] == "docker_unavailable"
+
+
+def test_docker_unavailable_ignores_explicit_verifier_and_uses_local_fallback(monkeypatch):
+    calls = []
+    monkeypatch.setattr(onchain_binding, "_docker_is_functional",
+                        lambda env: {"available": False, "reason": "docker_unavailable", "checks": []})
+    monkeypatch.setattr(onchain_binding, "_local_reproducible_build",
+                        lambda *args: calls.append(args) or {
+                            "status": "unavailable", "compatible": None,
+                            "verifier": "local-build", "reason": "build_tool_missing",
+                            "docker": args[-1]})
+    monkeypatch.setattr(onchain_binding.subprocess, "run",
+                        lambda *args, **kwargs: pytest.fail("solana-verify must not run without Docker"))
+    result = run_solana_verify_from_repo(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64},
+        {"SOLANA_VERIFY_BIN": "/usr/local/bin/solana-verify"})
+    assert result["reason"] == "build_tool_missing"
+    assert calls
+
+
+def test_verify_from_repo_passes_base_image_and_reports_verified(monkeypatch):
+    class Completed:
+        returncode = 0
+        stdout = f"Executable hash: {'a' * 64}"
+        stderr = ""
+
+    seen = []
+    monkeypatch.setattr(onchain_binding.subprocess, "run",
+                        lambda command, **kwargs: seen.append(command) or Completed())
+    result = run_solana_verify_from_repo(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64},
+        {"SOLANA_VERIFY_BIN": "solana-verify",
+         "SOLANA_VERIFY_LIBRARY_NAME": "inf1_ctl_program",
+         "SOLANA_VERIFY_BASE_IMAGE": "solanafoundation/solana-verifiable-build:3.1.5"})
+    assert result["reason"] == "verified"
+    assert "--base-image" in seen[0]
+    assert seen[0][-1] == "solanafoundation/solana-verifiable-build:3.1.5"
+
+
+def test_missing_base_image_is_distinguished(monkeypatch):
+    class Completed:
+        returncode = 1
+        stdout = ""
+        stderr = "Failed to determine Solana version"
+
+    monkeypatch.setattr(onchain_binding.subprocess, "run", lambda *args, **kwargs: Completed())
+    result = run_solana_verify_from_repo(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64},
+        {"SOLANA_VERIFY_BIN": "solana-verify"})
+    assert result["reason"] == "base_image_missing"
+
+
+def test_image_configured_without_docker_is_reported_and_local_build_is_used(monkeypatch):
+    monkeypatch.setattr(onchain_binding, "_docker_is_functional",
+                        lambda env: {"available": False, "reason": "docker_unavailable", "checks": []})
+    monkeypatch.setattr(onchain_binding, "_local_reproducible_build",
+                        lambda *args: {"status": "incompatible", "compatible": False,
+                                       "verifier": "local-build", "reason": "hash_mismatch"})
+    result = run_solana_verify_from_repo(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64},
+        {"SOLANA_VERIFY_IMAGE": "registry.example/inf:verified"})
+    assert result["reason"] == "hash_mismatch"
+    assert result["image_reason"] == "image_unavailable"
+
+
+def test_missing_solana_config_is_diagnostic(tmp_path):
+    result = onchain_binding._solana_config_status({"SOLANA_CONFIG_PATH": str(tmp_path / "missing.yml")})
+    assert result["reason"] == "solana_config_missing"
 
 
 def test_local_build_hash_mismatch_is_fail_closed(monkeypatch, tmp_path):
