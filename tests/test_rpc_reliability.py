@@ -6,6 +6,7 @@ from defi_recon.rpc_client import (
     read_with_failover,
     rpc_request,
 )
+from defi_recon.phase2 import verification
 
 
 class Response:
@@ -151,3 +152,12 @@ def test_configuration_precedence_includes_primary_and_marks_independence():
     assert sources[0]["endpoint"] == "https://mainnet.helius-rpc.com/"
     assert sources[0]["independence_key"] != sources[1]["independence_key"]
 
+
+def test_empty_retry_environment_uses_safe_default(monkeypatch):
+    monkeypatch.setattr(verification.requests, "post",
+                        lambda *a, **k: Response({"result": {"value": None}}))
+    result = verification.check_onchain_observation(
+        {"pools": [{"account": "ACCOUNT"}]},
+        {"SOLANA_RPC_URL": "https://rpc.example.invalid", "RPC_MAX_RETRIES": ""},
+    )
+    assert result["status"] == "inferred_from_case"
