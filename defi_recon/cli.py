@@ -798,6 +798,48 @@ def _normalize_case(case: dict) -> dict:
     return rec
 
 
+def _non_program_reason(record: dict[str, Any]) -> str | None:
+    """Return a terminal reason when RPC proved the target is not executable."""
+    for program in record.get("programs") or []:
+        if not isinstance(program, dict):
+            continue
+        for evidence in program.get("deployment_evidence") or []:
+            if not isinstance(evidence, dict):
+                continue
+            account_type = evidence.get("account_type")
+            status = str(evidence.get("status") or "")
+            executable = evidence.get("program_account_executable")
+            if (account_type and account_type != "program_account" and
+                    (status in {"missing", "not_program", "invalid_elf"} or executable is False)):
+                return "program_account_missing" if (status == "missing" or account_type == "missing_account") else "not_program_account"
+    return None
+
+
+def _apply_non_program_gate(record: dict[str, Any], reason: str) -> None:
+    """Clear program-only analysis after an explicit non-program observation."""
+    record["non_program_target"] = True
+    record["non_program_reason"] = reason
+    record["architecture"] = "unknown"
+    record["architecture_basis"] = "onchain_not_program"
+    record["architecture_verified"] = False
+    record["risk_surface"] = {}
+    record["contract_analysis"] = {}
+    record["source_snapshot"] = {}
+    record["repo_url"] = None
+    record["source_repo_url"] = None
+    record["idl_url"] = None
+    record["idl_repo_url"] = None
+    record["artifact_source"] = None
+    record["idl"] = {}
+    record["idl_resolution_status"] = "not_applicable"
+    record["artifact_blocking_reasons"] = [reason]
+    record["ai_enabled"] = False
+    record["_ai_enabled"] = False
+    record["ai_disabled_reason"] = reason
+    record["execution_blocking"] = [reason]
+    record["autonomous_mode"] = "ANALYSIS_READY"
+
+
 def _known_fork_accounts(candidate: dict, entity: dict) -> list[str]:
     """Collect explicitly identified accounts; never synthesize addresses."""
     values = list(candidate.get("fork_accounts") or [])
@@ -1178,6 +1220,9 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     sanitized_case, invalid_program_id = _sanitize_invalid_program_ids(case)
     sanitized_case = _select_verification_fallback(sanitized_case)
     rec = _normalize_case(sanitized_case)
+    non_program_reason = _non_program_reason(rec)
+    if non_program_reason:
+        _apply_non_program_gate(rec, non_program_reason)
     if not rec.get("idl_resolution_status"):
         artifact_evidence = [item for item in (rec.get("search_evidence") or [])
                              if isinstance(item, dict) and item.get("source") == "protocol_idl"]
@@ -1207,12 +1252,18 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
                     if isinstance(item, dict) and isinstance(item.get("idl_compatibility"), dict)]
         if bindings:
             rec["idl_compatibility"] = bindings[0]
-    hs = generate_hypotheses(rec)
+    hs = [] if non_program_reason else generate_hypotheses(rec)
     rec["autonomous_sequence_plan"] = build_sequence_plan(
         rec, hs, allow_unverified_binding=(str(rec.get("protocol") or "").lower() == "hylo")
     ).to_dict()
+    if non_program_reason:
+        rec["autonomous_sequence_plan"] = {
+            "status": "insufficient", "reason": non_program_reason,
+            "missing": ["executable_program"], "hypotheses": 0,
+        }
     ev = analyze_static(rec, hs)
-    ai_enabled, ai_reason = _ai_request_enabled(env)
+    ai_enabled, ai_reason = ((False, non_program_reason)
+                             if non_program_reason else _ai_request_enabled(env))
     rec["ai_enabled"] = ai_enabled
     rec["_ai_enabled"] = ai_enabled
     rec["ai_disabled_reason"] = ai_reason

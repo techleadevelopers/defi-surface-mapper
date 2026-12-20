@@ -1466,6 +1466,14 @@ def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dic
             # and never let a verifier result turn it into a program finding.
             drift = {"status": "unavailable", "reason": "not_program_account",
                      "verifier": "local-build"}
+            # A non-executable account is not a source/build target. Do not
+            # present an operator repository as source intake for it.
+            prog["source_status"] = "not_applicable"
+            prog["source_available"] = False
+            prog["source_commit"] = None
+            prog["source_evidence"] = [deployment]
+            prog["verified_source"] = False
+            source_repo = None
         else:
             drift = run_solana_verify_from_repo(
                 prog.get("program_id", ""), verifier_repo, deployment, env)

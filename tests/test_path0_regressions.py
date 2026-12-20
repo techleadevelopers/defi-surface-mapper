@@ -1,6 +1,9 @@
 from defi_recon.phase1 import source_intel
+from defi_recon.phase1 import onchain_binding
 from defi_recon.phase2 import verification
 from defi_recon.models import SimulationResult, verification_level_for_simulation
+from defi_recon import cli
+from defi_recon.report import terminal_scan_progress
 
 
 def test_public_github_metadata_does_not_require_token(monkeypatch):
@@ -68,3 +71,44 @@ def test_executable_program_deployment_retains_program_account_type(monkeypatch)
     result = source_intel.inspect_program_deployment("rpc", "PROGRAM")
     assert result["account_type"] == "program_account"
     assert result["program_account_executable"] is True
+
+
+def test_non_program_deployment_is_terminal_for_autonomous_analysis():
+    record = {"programs": [{"deployment_evidence": [{
+        "status": "not_program", "account_type": "token_mint_account",
+        "program_account_executable": False,
+    }]}]}
+    reason = cli._non_program_reason(record)
+    assert reason == "not_program_account"
+    cli._apply_non_program_gate(record, reason)
+    assert record["architecture"] == "unknown"
+    assert record["contract_analysis"] == {}
+    assert record["risk_surface"] == {}
+    assert record["ai_enabled"] is False
+    assert record["execution_blocking"] == ["not_program_account"]
+
+
+def test_platform_tools_sdk_resolves_nested_volume_layout(tmp_path):
+    sdk = tmp_path / "v1.52" / "platform-tools" / "platform-tools-sdk" / "sbf"
+    sdk.mkdir(parents=True)
+    assert onchain_binding._sbf_sdk_path({
+        "SOLANA_PLATFORM_TOOLS_DIR": str(tmp_path),
+        "SBF_SDK_PATH": str(tmp_path / "missing"),
+    }) == str(sdk)
+
+
+def test_report_does_not_emit_bytecode_for_non_program():
+    finding = {
+        "program_ids": ["MINT"], "autonomous_mode": "ANALYSIS_READY",
+        "simulation": {"fork": "local"}, "programs": [],
+        "deployment_binding": {"programs": [{
+            "deployment_evidence": [{"account_type": "token_mint_account"}]
+        }]},
+        "architecture": "unknown", "architecture_basis": "onchain_not_program",
+        "contract_analysis": {}, "scan_state": "not_assessed",
+        "severity": "info", "state": "not_assessed", "fallback_used": "C",
+        "verification_level": "recon_only", "verification_gates": {},
+    }
+    output = terminal_scan_progress(finding)
+    assert "Account intake: target is not an executable program" in output
+    assert "Bytecode intake" not in output

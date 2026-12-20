@@ -84,7 +84,13 @@ def terminal_scan_progress(finding: dict[str, Any], *, include_start: bool = Tru
     lines.append(f"\u2219  Mode={_first(finding.get('autonomous_mode') or simulation.get('autonomous_mode'))} Fork={_first(simulation.get('fork'))}")
     if finding.get("onchain_observation"):
         lines.append("\u2b22  Fetched program account from live RPC")
-    if programs:
+    executable_program = any(
+        isinstance(program, dict) and any(
+            isinstance(item, dict) and item.get("account_type") == "program_account"
+            for item in (program.get("deployment_evidence") or [])
+        ) for program in programs
+    )
+    if programs and executable_program:
         lines.append("\u2b22  Bytecode intake")
         evidence = programs[0].get("deployment_evidence") if isinstance(programs[0], dict) else []
         evidence = evidence[0] if isinstance(evidence, list) and evidence and isinstance(evidence[0], dict) else {}
@@ -98,6 +104,8 @@ def terminal_scan_progress(finding: dict[str, Any], *, include_start: bool = Tru
             summary.insert(1 if summary else 0, f"bytecode_hash={str(bytecode_hash)[:16]}...")
         if summary:
             lines.append(f"\u26a0  Bytecode summary: {(' ' + chr(0x00b7) + ' ').join(summary)}")
+    elif programs:
+        lines.append("\u2219  Account intake: target is not an executable program; program analysis skipped")
     repo = finding.get("idl_repo_url") or finding.get("source_repo_url") or finding.get("repo_url")
     if repo:
         lines.append(f"\u2b22  Source intake: {str(repo).rstrip('/').rsplit('/', 1)[-1]}")

@@ -471,6 +471,25 @@ def _platform_tools_rust_bin(env: dict[str, str]) -> str | None:
     return None
 
 
+def _sbf_sdk_path(env: dict[str, str]) -> str | None:
+    """Resolve the SDK in either supported volume extraction layout."""
+    configured = str(env.get("SBF_SDK_PATH") or "").strip()
+    if configured and os.path.isdir(configured):
+        return configured
+    root = str(env.get("SOLANA_PLATFORM_TOOLS_DIR") or "").strip()
+    if not root:
+        return None
+    candidates = [
+        Path(root) / "v1.52" / "platform-tools-sdk" / "sbf",
+        Path(root) / "v1.52" / "platform-tools" / "platform-tools-sdk" / "sbf",
+        Path(root) / "platform-tools-sdk" / "sbf",
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return str(candidate)
+    return None
+
+
 def _toolchain_diagnostics(env: dict[str, str]) -> tuple[dict[str, str | None], dict[str, Any]]:
     effective_path = env.get("PATH") or os.environ.get("PATH", "")
     platform_rust_bin = _platform_tools_rust_bin(env)
@@ -642,8 +661,8 @@ def _local_reproducible_build(program_id: str, repo_url: str,
         # A mounted SDK is already provisioned and must not trigger the
         # network installer.  The standalone platform-tools Cargo/Rust pair
         # also avoids rustup creating links below the root-owned image path.
-        sbf_sdk = str(build_env.get("SBF_SDK_PATH") or env.get("SBF_SDK_PATH") or "").strip()
-        if sbf_sdk and os.path.isdir(sbf_sdk):
+        sbf_sdk = _sbf_sdk_path(build_env)
+        if sbf_sdk:
             command[1:1] = ["--skip-tools-install", "--no-rustup-override", "--sbf-sdk", sbf_sdk]
         try:
             built = subprocess.run(command, cwd=repo_dir, env=build_env,
