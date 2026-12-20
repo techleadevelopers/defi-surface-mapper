@@ -9,7 +9,21 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SOLANA_ROOT=/opt/solana \
     RUSTUP_HOME=/home/app/.rustup \
     CARGO_HOME=/home/app/.cargo \
-    SOLANA_PLATFORM_TOOLS_DIR=/home/app/.cache/solana \
+    SOLANA_PLATFORM_TOOLS_DIR=/data/solana-platform-tools \
+    SBF_SDK_PATH=/data/solana-platform-tools/v1.52/platform-tools-sdk/sbf \
+    CARGO_BUILD_SBF_BIN=/opt/solana/active_release/bin/cargo-build-sbf \
+    SOLANA_VERIFY_BIN=/usr/local/bin/solana-verify \
+    SOLANA_VERIFY_TIMEOUT=900 \
+    LOG_LEVEL=INFO \
+    IA=true \
+    DRY_RUN=false \
+    DEFI_RECON_STORAGE=jsonl \
+    FORK_URL=https://api.mainnet-beta.solana.com \
+    FORK_CLONE_ACCOUNTS=true \
+    FORK_SCRIPT_TIMEOUT_S=60 \
+    FORK_SCRIPT_MEMORY_MB=512 \
+    RPC_MAX_RETRIES=2 \
+    DOCKER_CHECK_TIMEOUT_S=15 \
     PATH=/opt/rust/cargo/bin:/opt/solana/active_release/bin:$PATH
 
 RUN apt-get update \
@@ -58,4 +72,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)"
 
-CMD ["python", "-m", "defi_recon.cli", "serve", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["sh", "-c", "exec python -m defi_recon.cli serve --host 0.0.0.0 --port ${PORT:-8080}"]
