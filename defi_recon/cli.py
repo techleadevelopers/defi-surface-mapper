@@ -1371,9 +1371,13 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
         sim.fallback_used = "C"
         rec["_fallback_used"] = "C"
         rec["_fallback_reason"] = "real_protocol_sequence_required"
-    if sim.fallback_used == "C" and not dry_run:
+    if (sim.fallback_used == "C" and not dry_run and
+            getattr(sim, "exploit_results", None)):
         sim.verification_level = "synthetic_simulation"
         sim.verification_level_reason = "real_protocol_sequence_required"
+    elif sim.fallback_used == "C" and not dry_run:
+        sim.verification_level = "recon_only"
+        sim.verification_level_reason = "no_scenarios_executed"
     elif sim.fallback_used == "A" and sim.verification_level != "real_verification":
         sim.verification_level_reason = rec.get("_fallback_reason") or "operator_script_not_verified"
     elif sim.fallback_used == "B" and sim.verification_level != "real_verification":

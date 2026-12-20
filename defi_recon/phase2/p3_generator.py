@@ -271,7 +271,8 @@ def _validate_hypotheses(parsed: Any, names: list[str], maximum: int,
                          diagnostics: dict[str, Any]) -> dict[str, Any]:
     raw_items = parsed.get("hypotheses") if isinstance(parsed, dict) else None
     if isinstance(raw_items, list) and not raw_items:
-        return {"status": "valid_empty", "error": None, "hypotheses": [], "count": 0, **diagnostics}
+        return {"status": "valid_empty", "error": None, "reason": "provider_returned_empty",
+                "hypotheses": [], "count": 0, **diagnostics}
     if not isinstance(raw_items, list) or len(raw_items) > maximum:
         return {"status": "invalid", "error": "hypothesis_schema_invalid", "hypotheses": [], **diagnostics}
     allowed = set(names)

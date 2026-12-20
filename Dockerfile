@@ -48,9 +48,10 @@ COPY . .
 
 RUN useradd --create-home --shell /bin/bash app \
     && mkdir -p /home/app/.cargo \
-    && mkdir -p /home/app/.cache/solana \
-    && mkdir -p /home/app/.local/share/solana \
+    && mkdir -p /home/app/.cache /home/app/.local/share/solana \
     && chown -R app:app /app /home/app
+RUN ln -s /data/solana-platform-tools /home/app/.cache/solana \
+    && chown -h app:app /home/app/.cache/solana
 USER app
 
 EXPOSE 8080
