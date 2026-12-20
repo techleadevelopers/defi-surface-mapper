@@ -408,6 +408,8 @@ def generate_executable_p3(*, descriptive: dict[str, Any], idl: dict[str, Any],
                            risk_surface: dict[str, Any], accounts: dict[str, Any],
                            env: dict[str, str], http_post: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Ask OpenRouter for a proposal, then strictly parse it; never execute it."""
+    if not isinstance(idl, dict) or not isinstance(idl.get("instructions"), list) or not idl["instructions"]:
+        return {"status": "unavailable", "error": "idl_missing_or_empty"}
     if not _configured_provider(env):
         return {"status": "unavailable", "error": "openrouter_api_key_missing"}
     try:
@@ -466,6 +468,8 @@ def generate_executable_p3_batch(*, descriptive: dict[str, Any], idl: dict[str, 
                                  accounts: dict[str, Any], env: dict[str, str],
                                  http_post: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Ask OpenRouter for bounded exploit candidates; never executes them."""
+    if not isinstance(idl, dict) or not isinstance(idl.get("instructions"), list) or not idl["instructions"]:
+        return {"status": "unavailable", "error": "idl_missing_or_empty"}
     if not _configured_provider(env):
         return {"status": "unavailable", "error": "openrouter_api_key_missing"}
     try:
@@ -527,6 +531,8 @@ def generate_security_hypotheses(*, idl: dict[str, Any],
                                  env: dict[str, str],
                                  http_post: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Generate bounded, non-executable security hypotheses for any IDL."""
+    if not isinstance(idl, dict) or not isinstance(idl.get("instructions"), list) or not idl["instructions"]:
+        return {"status": "unavailable", "error": "idl_missing_or_empty", "hypotheses": []}
     if not _configured_provider(env):
         return {"status": "unavailable", "error": "openrouter_api_key_missing", "hypotheses": []}
     try:

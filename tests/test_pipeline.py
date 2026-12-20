@@ -194,6 +194,14 @@ def test_unresolved_is_unknown_not_token_only():
     assert classify_architecture({"resolution": "unresolved", "mints": [], "programs": []}) == "unknown"
 
 
+def test_program_surface_names_do_not_prove_token_contract_architecture():
+    record = {"resolution": "resolved", "programs": [{"program_id": "PROGRAM"}],
+              "mints": [], "contract_analysis": {
+                  "surfaces": {"fees": ["set_fee"], "oracle_pricing": ["set_oracle"]}
+              }}
+    assert classify_architecture(record) == "unknown"
+
+
 def test_github_code_search_incomplete_is_inconclusive(monkeypatch):
     from defi_recon.phase1 import source_intel
 
@@ -963,12 +971,76 @@ def test_source_statuses_and_deployment_failure():
     assert inspect_program_deployment("", "P")["status"] == "retrieval_failed"
 
 
+def test_mint_account_is_not_a_program_deployment(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    mint = bytes(82)
+
+    def rpc(_url, _method, _params):
+        return {"result": {"context": {"slot": 10}, "value": {
+            "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+            "executable": False,
+            "data": [base64.b64encode(mint).decode(), "base64"],
+        }}}
+
+    monkeypatch.setattr(source_intel, "_rpc", rpc)
+    result = inspect_program_deployment("rpc", "PROGRAM")
+    assert result["status"] == "not_program"
+    assert result["account_type"] == "token_mint_account"
+    assert result["bytecode_hash"] is None
+
+
+def test_missing_account_is_not_a_non_executable_program(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    monkeypatch.setattr(source_intel, "_rpc",
+                        lambda _url, _method, _params: {"result": {"context": {"slot": 11}, "value": None}})
+    result = inspect_program_deployment("rpc", "PROGRAM")
+    assert result["status"] == "missing"
+    assert result["account_type"] == "missing_account"
+
+
+def test_invalid_program_data_elf_is_not_hashed_as_deployment(monkeypatch):
+    from defi_recon.phase1 import source_intel
+    raw = (3).to_bytes(4, "little") + (1).to_bytes(8, "little") + b"\x00" + bytes(32) + b"not-an-elf"
+
+    def rpc(_url, _method, params):
+        address = params[0]
+        if address == "PROGRAM":
+            return {"result": {"context": {"slot": 10}, "value": {
+                "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+                "executable": True,
+                "data": [base64.b64encode(b"\x03" + bytes(44)).decode(), "base64"],
+            }}}
+        return {"result": {"context": {"slot": 10}, "value": {
+            "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+            "data": [base64.b64encode(raw).decode(), "base64"],
+        }}}
+
+    monkeypatch.setattr(source_intel, "_rpc", rpc)
+    result = inspect_program_deployment("rpc", "PROGRAM", "PROGRAM_DATA")
+    assert result["status"] == "invalid_elf"
+    assert result["elf_valid"] is False
+    assert result["bytecode_hash"] is None
+
+
 def test_discovery_rpc_provenance(monkeypatch):
     from defi_recon.phase1 import discovery
     monkeypatch.setattr(discovery, "_rpc_call", lambda *args: {"result": [{"pubkey": "POOL"}]})
     program_id = "11111111111111111111111111111111"
     result = discover_from_rpc_program("rpc", program_id)
     assert result[0]["provenance"]["owner"] == program_id
+
+
+def test_discovery_deduplicates_same_rpc_provider(monkeypatch):
+    from defi_recon.phase1 import discovery
+    calls = []
+    monkeypatch.setattr(discovery, "_rpc_call",
+                        lambda url, *_args: (calls.append(url) or {"result": []}))
+    discovery.discover_from_incidents(
+        [{"program_id": "11111111111111111111111111111111", "source": "incident"}],
+        {"SOLANA_RPC_URL": "https://mainnet.helius-rpc.com/?api-key=one",
+         "SOLANA_RPC_URL_1": "https://mainnet.helius-rpc.com/?api-key=two"},
+    )
+    assert calls == ["https://mainnet.helius-rpc.com/?api-key=one"]
 
 
 def test_open_recon_launchpad_preserves_source_slot_and_separates_inventory(monkeypatch):

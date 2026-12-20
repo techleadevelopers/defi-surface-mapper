@@ -22,22 +22,29 @@ def configured_rpc_sources(env: dict[str, str] | None, *, include_public: bool =
     sources: list[dict[str, Any]] = []
     names = [("primary", "SOLANA_RPC_URL")] + [
         (f"secondary_{index}", f"SOLANA_RPC_URL_{index}") for index in range(1, 8)]
-    seen: set[str] = set()
+    # URL uniqueness is not provider independence. Two Helius URLs (or the
+    # same provider with different query strings) are one provider for
+    # failover/health accounting and must not be counted twice.
+    seen_urls: set[str] = set()
+    seen_providers: set[str] = set()
     for role, variable in names:
         url = str(env.get(variable) or "").strip()
-        if not url or url in seen:
+        provider = rpc_provider_id(url) if url else ""
+        if not url or url in seen_urls or provider in seen_providers:
             continue
-        seen.add(url)
-        sources.append({"role": role, "name": rpc_provider_id(url), "provider_id": rpc_provider_id(url),
+        seen_urls.add(url)
+        seen_providers.add(provider)
+        sources.append({"role": role, "name": provider, "provider_id": provider,
                         "env_var": variable, "url": url, "read_only": True,
-                        "endpoint": safe_endpoint(url), "independence_key": rpc_provider_id(url)})
+                        "endpoint": safe_endpoint(url), "independence_key": provider})
     if include_public:
         url = str(env.get("SOLANA_RPC_PUBLIC_URL") or "").strip()
-        if url and url not in seen:
-            sources.append({"role": "public_diagnostic", "name": rpc_provider_id(url),
-                            "provider_id": rpc_provider_id(url), "env_var": "SOLANA_RPC_PUBLIC_URL",
+        provider = rpc_provider_id(url) if url else ""
+        if url and url not in seen_urls and provider not in seen_providers:
+            sources.append({"role": "public_diagnostic", "name": provider,
+                            "provider_id": provider, "env_var": "SOLANA_RPC_PUBLIC_URL",
                             "url": url, "read_only": True, "endpoint": safe_endpoint(url),
-                            "independence_key": rpc_provider_id(url)})
+                            "independence_key": provider})
     return sources
 
 

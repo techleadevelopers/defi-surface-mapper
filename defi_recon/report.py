@@ -217,6 +217,8 @@ def terminal_scan_report(finding: dict[str, Any], persisted: str | None = None) 
             if verifier.get("returncode") is not None:
                 detail += f" · returncode={verifier['returncode']}"
             lines.append(f"Verifier detail:  {detail}")
+            if verifier.get("output_tail"):
+                lines.append(f"Verifier output:  {str(verifier['output_tail'])[-800:]}")
     provenance = finding.get("evidence_provenance") if isinstance(finding.get("evidence_provenance"), dict) else {}
     if provenance: lines.append(f"Provenance:      {_first(provenance.get('status'))} ({_csv(provenance.get('reasons'), 'N/A')})")
     lines.append(f"Planner:         {_first(planner.get('status'))} (missing: {_csv(planner.get('missing'))})")

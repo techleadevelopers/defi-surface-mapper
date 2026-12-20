@@ -325,12 +325,12 @@ def verification_level_for_simulation(simulation: Any) -> tuple[str, str]:
     fallback_used = getattr(simulation, "fallback_used", None)
     if status == "dry_run":
         return "recon_only", error or ("dry_run" if status == "dry_run" else "simulation_unavailable")
-    # C is deliberately a fail-closed synthetic path.  Keep that contract
-    # even when the executor is unavailable or the selected template returns
-    # no result; otherwise finalize_finding can silently downgrade C to the
-    # generic recon-only level.
+    # C is a fail-closed fallback, not proof that a synthetic simulation ran.
+    # Only label it synthetic when there is an actual result to report.
     if fallback_used == "C":
-        return "synthetic_simulation", "real_protocol_sequence_required"
+        if getattr(simulation, "exploit_results", None):
+            return "synthetic_simulation", "real_protocol_sequence_required"
+        return "recon_only", "no_scenarios_executed"
     if status == "unavailable":
         return "recon_only", error or "simulation_unavailable"
     if data_source == "synthetic_fixture" or getattr(simulation, "reference_only", False):

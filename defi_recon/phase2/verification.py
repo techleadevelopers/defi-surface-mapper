@@ -160,8 +160,14 @@ def summarize_rpc_diagnostics(diagnostics: list[dict[str, Any]],
     for provider in providers.values():
         values = provider.pop("latencies_ms")
         provider["latency_ms"] = round(sum(values) / len(values), 3) if values else None
-    return {"primary_provider": next((item.get("provider_id") for item in (sources or []) if item.get("role") == "primary"), None),
-            "secondary_providers": [item.get("provider_id") for item in (sources or []) if str(item.get("role", "")).startswith("secondary")],
+    primary = next((item.get("provider_id") for item in (sources or []) if item.get("role") == "primary"), None)
+    secondary = []
+    for item in (sources or []):
+        provider_id = item.get("provider_id")
+        if str(item.get("role", "")).startswith("secondary") and provider_id and provider_id not in secondary:
+            secondary.append(provider_id)
+    return {"primary_provider": primary,
+            "secondary_providers": secondary,
             "providers": list(providers.values()),
             "successful_checks": sum(item["successful_checks"] for item in providers.values()),
             "failed_checks": sum(item["failed_checks"] for item in providers.values()),

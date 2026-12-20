@@ -10,6 +10,7 @@ import os
 import base64
 from typing import Any
 
+from ..rpc_client import configured_rpc_sources
 from .source_intel import is_valid_solana_address
 
 try:
@@ -100,10 +101,7 @@ def discover_from_incidents(incidents: list[dict[str, Any]], env: dict[str, str]
         candidates.extend(incident_to_candidates(incident, env))
     if not resolve_onchain:
         return candidates
-    rpc_urls = []
-    if env:
-        rpc_urls = [env.get("SOLANA_RPC_URL", "")] + [env.get(f"SOLANA_RPC_URL_{i}", "") for i in range(1, 8)]
-    rpc_urls = list(dict.fromkeys(url for url in rpc_urls if url))
+    rpc_urls = [item["url"] for item in configured_rpc_sources(env)]
     for candidate in candidates:
         for rpc_url in rpc_urls:
             try:
@@ -330,8 +328,7 @@ def run_discovery(config: dict, env: dict, diagnostics: list[dict] | None = None
     source = source or configured_source or "all"
     if source not in {"all", "rpc", "github"}:
         raise ValueError(f"unsupported discovery source: {source}")
-    rpc_urls = [env.get("SOLANA_RPC_URL", "")] + [env.get(f"SOLANA_RPC_URL_{i}", "") for i in range(1, 8)]
-    rpc_urls = list(dict.fromkeys(url for url in rpc_urls if url))
+    rpc_urls = [item["url"] for item in configured_rpc_sources(env)]
     all_cands: list[dict] = []
     src_cfg = config.get("phase1", {}).get("discovery", {}).get("sources", [])
     diagnostics = diagnostics if diagnostics is not None else []

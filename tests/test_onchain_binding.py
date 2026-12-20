@@ -29,7 +29,7 @@ def functional_docker_for_existing_verifier_tests(monkeypatch):
 
 def test_program_data_hash_is_elf_hash_and_keeps_authority(monkeypatch):
     authority = bytes(range(32))
-    elf = b"ELF-local-fork-bytecode"
+    elf = b"\x7fELF" + b"local-fork-bytecode"
     raw_program_data = (3).to_bytes(4, "little") + (1234).to_bytes(8, "little") + b"\x01" + authority + elf
     program_raw = (2).to_bytes(4, "little") + bytes([7]) * 32
     responses = {
@@ -289,7 +289,8 @@ def test_local_build_hash_mismatch_is_fail_closed(monkeypatch, tmp_path):
     monkeypatch.setattr(onchain_binding.subprocess, "run", fake_run)
     result = onchain_binding._local_reproducible_build(
         PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64},
-        {"SOLANA_VERIFY_LIBRARY_NAME": "inf1_ctl_program"},
+            {"SOLANA_VERIFY_LIBRARY_NAME": "inf1_ctl_program",
+             "SOLANA_VERIFY_MANIFEST_PATH": "controller/program/Cargo.toml"},
         {"available": False, "reason": "docker_unavailable", "checks": []})
     assert result["reason"] == "hash_mismatch"
     assert result["verifier"] == "local-build"
@@ -298,6 +299,7 @@ def test_local_build_hash_mismatch_is_fail_closed(monkeypatch, tmp_path):
 def test_local_build_missing_cargo_is_fail_closed(monkeypatch):
     monkeypatch.setattr(onchain_binding.shutil, "which",
                         lambda name: "cargo-build-sbf" if name == "cargo-build-sbf" else None)
+    monkeypatch.setattr(onchain_binding.os, "access", lambda path, mode: True)
     monkeypatch.setattr(onchain_binding.subprocess, "run",
                         lambda *args, **kwargs: pytest.fail("build must not run without cargo"))
     result = onchain_binding._local_reproducible_build(
@@ -309,6 +311,7 @@ def test_local_build_missing_cargo_is_fail_closed(monkeypatch):
 def test_local_build_missing_cargo_build_sbf_is_fail_closed(monkeypatch):
     monkeypatch.setattr(onchain_binding.shutil, "which",
                         lambda name: "cargo" if name == "cargo" else None)
+    monkeypatch.setattr(onchain_binding.os, "access", lambda path, mode: True)
     monkeypatch.setattr(onchain_binding.subprocess, "run",
                         lambda *args, **kwargs: pytest.fail("build must not run without cargo-build-sbf"))
     result = onchain_binding._local_reproducible_build(
@@ -317,16 +320,45 @@ def test_local_build_missing_cargo_build_sbf_is_fail_closed(monkeypatch):
     assert result["reason"] == "build_tool_missing"
 
 
+def test_explicit_tool_path_is_not_replaced_by_path_fallback(monkeypatch):
+    monkeypatch.setattr(onchain_binding.shutil, "which", lambda name: "PATH-" + name)
+    resolved, evidence = onchain_binding._executable_diagnostic(
+        "cargo-build-sbf", "/configured/cargo-build-sbf")
+    assert resolved == "/configured/cargo-build-sbf"
+    assert evidence["resolution"] == "configured"
+    assert evidence["exists"] is False
+    assert evidence["executable"] is False
+
+
+def test_local_build_records_toolchain_paths(monkeypatch):
+    monkeypatch.setattr(onchain_binding.shutil, "which",
+                        lambda name: {"cargo": "/bin/cargo",
+                                      "cargo-build-sbf": "/bin/cargo-build-sbf",
+                                      "git": "/bin/git"}.get(name))
+    monkeypatch.setattr(onchain_binding.os.path, "isfile", lambda path: True)
+    monkeypatch.setattr(onchain_binding.os, "access", lambda path, mode: True)
+    monkeypatch.setattr(onchain_binding.subprocess, "run",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(
+                            PermissionError("clone unavailable")))
+    result = onchain_binding._local_reproducible_build(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64}, {},
+        {"available": False, "reason": "docker_unavailable", "checks": []})
+    assert result["reason"] == "build_tool_missing"
+    assert result["toolchain"]["executables"]["cargo"]["resolved"] == "/bin/cargo"
+    assert result["toolchain"]["executables"]["cargo_build_sbf"]["executable"] is True
+
+
 def test_local_build_non_executable_cargo_build_sbf_is_fail_closed(monkeypatch):
     monkeypatch.setattr(onchain_binding.shutil, "which",
                         lambda name: name if name in {"cargo", "cargo-build-sbf"} else None)
-    monkeypatch.setattr(onchain_binding.os, "access", lambda path, mode: False)
+    monkeypatch.setattr(onchain_binding.os, "access",
+                        lambda path, mode: False)
     monkeypatch.setattr(onchain_binding.subprocess, "run",
                         lambda *args, **kwargs: pytest.fail("build must not run without execute permission"))
     result = onchain_binding._local_reproducible_build(
         PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64}, {},
         {"available": False, "reason": "docker_unavailable", "checks": []})
-    assert result["reason"] == "build_tool_missing"
+    assert result["reason"] == "permission_error"
 
 
 def test_local_build_permission_error_is_fail_closed(monkeypatch):
@@ -350,8 +382,122 @@ def test_local_build_permission_error_is_fail_closed(monkeypatch):
     result = onchain_binding._local_reproducible_build(
         PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64}, {},
         {"available": False, "reason": "docker_unavailable", "checks": []})
-    assert result["reason"] == "build_tool_missing"
+    assert result["reason"] == "permission_error"
     assert result["phase"] == "cargo_build_sbf"
+
+
+def test_local_build_permission_in_child_log_is_build_failed(monkeypatch):
+    monkeypatch.setattr(onchain_binding.shutil, "which",
+                        lambda name: name if name in {"cargo", "cargo-build-sbf", "git"} else None)
+    monkeypatch.setattr(onchain_binding.os.path, "isfile", lambda path: True)
+    monkeypatch.setattr(onchain_binding.os, "access", lambda path, mode: True)
+    calls = 0
+
+    def fake_run(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            destination = args[0][-1]
+            os.makedirs(os.path.join(destination, "controller", "program"), exist_ok=True)
+            with open(os.path.join(destination, "controller", "program", "Cargo.toml"), "w") as handle:
+                handle.write("[package]\nname='x'\n")
+            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        assert kwargs["env"]["CARGO_HOME"] == "/home/app/.cargo"
+        assert kwargs["env"]["RUSTUP_HOME"] == "/opt/rust/rustup"
+        assert kwargs["env"]["SOLANA_PLATFORM_TOOLS_DIR"] == "/home/app/.cache/solana"
+        assert kwargs["env"]["HOME"] == "/home/app"
+        assert kwargs["env"]["XDG_CACHE_HOME"] == "/home/app/.cache"
+        assert kwargs["env"]["SOLANA_ROOT"] == "/opt/solana"
+        assert kwargs["env"]["CARGO_BUILD_SBF_BIN"] == "cargo-build-sbf"
+        return type("Completed", (), {"returncode": 1, "stdout": "", "stderr": "permission denied in dependency"})()
+
+    monkeypatch.setattr(onchain_binding.subprocess, "run", fake_run)
+    result = onchain_binding._local_reproducible_build(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64}, {},
+        {"available": False, "reason": "docker_unavailable", "checks": []})
+    assert result["reason"] == "build_failed"
+
+
+def test_build_process_preserves_adversarial_home_and_runtime_cache_paths():
+    process_env = onchain_binding._build_process_env(
+        {"PATH": "/opt/rust/cargo/bin:/opt/solana/active_release/bin",
+         "HOME": "/root", "XDG_CACHE_HOME": "/root/.cache",
+         "SOLANA_ROOT": "/opt/solana"},
+        "/opt/rust/cargo/bin/cargo",
+        "/opt/solana/active_release/bin/cargo-build-sbf")
+    assert process_env["HOME"] == "/root"
+    assert process_env["XDG_CACHE_HOME"] == "/root/.cache"
+    assert process_env["SOLANA_ROOT"] == "/opt/solana"
+    assert "/opt/rust/cargo/bin" in process_env["PATH"]
+    assert "/opt/solana/active_release/bin" in process_env["PATH"]
+
+
+def test_platform_tools_cargo_is_preferred_over_rustup_proxy(tmp_path):
+    bundle = tmp_path / "v1.52" / "platform-tools" / "rust" / "bin"
+    bundle.mkdir(parents=True)
+    cargo = bundle / "cargo"
+    cargo.write_text("cargo")
+    cargo.chmod(0o755)
+    env = {"PATH": "/opt/rust/cargo/bin", "SOLANA_PLATFORM_TOOLS_DIR": str(tmp_path)}
+    assert onchain_binding._platform_tools_rust_bin(env) == str(bundle)
+    process_env = onchain_binding._build_process_env(
+        env, "/opt/rust/cargo/bin/cargo", "/opt/solana/active_release/bin/cargo-build-sbf")
+    assert str(bundle) in process_env["PATH"].split(os.pathsep)
+
+
+def test_local_build_tool_outside_path_is_explicit(monkeypatch):
+    monkeypatch.setattr(onchain_binding.shutil, "which", lambda name, path=None: None)
+    monkeypatch.setattr(onchain_binding.os.path, "isfile",
+                        lambda path: path == "/opt/solana/active_release/bin/cargo-build-sbf")
+    monkeypatch.setattr(onchain_binding.os, "access", lambda path, mode: True)
+    result = onchain_binding._local_reproducible_build(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64},
+        {"PATH": "/opt/rust/cargo/bin"},
+        {"available": False, "reason": "docker_unavailable", "checks": []})
+    assert result["reason"] == "tool_missing_no_path"
+    assert result["tool"] == "cargo_build_sbf"
+
+
+def test_configured_missing_absolute_sbf_is_build_tool_missing_not_permission(monkeypatch):
+    monkeypatch.setattr(onchain_binding.shutil, "which", lambda name, path=None: {
+        "cargo": "/opt/rust/cargo/bin/cargo", "git": "/usr/bin/git"}.get(name))
+    monkeypatch.setattr(onchain_binding.os.path, "isfile", lambda path: False)
+    monkeypatch.setattr(onchain_binding.os, "access",
+                        lambda path, mode: path == "/opt/rust/cargo/bin/cargo")
+    result = onchain_binding._local_reproducible_build(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64},
+        {"CARGO_BUILD_SBF_BIN": "/opt/solana/active_release/bin/cargo-build-sbf"},
+        {"available": False, "reason": "docker_unavailable", "checks": []})
+    assert result["reason"] == "build_tool_missing"
+    assert result["tool"] == "cargo_build_sbf"
+    assert "uid" in result["toolchain"] and "euid" in result["toolchain"]
+    assert result["toolchain"]["executables"]["cargo_build_sbf"]["exists"] is False
+
+
+def test_started_sbf_process_failure_is_build_failed_even_if_output_mentions_missing_file(monkeypatch):
+    monkeypatch.setattr(onchain_binding.shutil, "which", lambda name, path=None: name)
+    monkeypatch.setattr(onchain_binding.os.path, "isfile", lambda path: True)
+    monkeypatch.setattr(onchain_binding.os, "access", lambda path, mode: True)
+    calls = 0
+
+    def fake_run(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            destination = args[0][-1]
+            os.makedirs(os.path.join(destination, "controller", "program"), exist_ok=True)
+            with open(os.path.join(destination, "controller", "program", "Cargo.toml"), "w") as handle:
+                handle.write("[package]\nname='x'\n")
+            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        return type("Completed", (), {"returncode": 1, "stdout": "", "stderr": "No such file or directory"})()
+
+    monkeypatch.setattr(onchain_binding.subprocess, "run", fake_run)
+    result = onchain_binding._local_reproducible_build(
+        PROGRAM_ID, "https://github.com/example/inf", {"bytecode_hash": "a" * 64},
+        {"SOLANA_VERIFY_MANIFEST_PATH": "controller/program/Cargo.toml"},
+        {"available": False, "reason": "docker_unavailable", "checks": []})
+    assert result["reason"] == "build_failed"
+    assert result["status"] == "failed"
 
 
 def test_embedded_verifier_promotes_reproducible_build(monkeypatch):

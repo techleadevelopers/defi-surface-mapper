@@ -55,6 +55,17 @@ def test_ai_valid_empty_hypothesis_result_is_distinct_from_invalid_response():
     assert result["count"] == 0
 
 
+def test_ai_does_not_call_provider_without_idl():
+    def fail(*args, **kwargs):
+        raise AssertionError("provider must not be called without an IDL")
+
+    result = generate_security_hypotheses(
+        idl={}, contract_analysis={}, risk_surface={}, source_snapshot={},
+        env={"OPENROUTER_API_KEY": "sk-or-v1-test"}, http_post=fail,
+    )
+    assert result == {"status": "unavailable", "error": "idl_missing_or_empty", "hypotheses": []}
+
+
 def test_ai_transport_failure_keeps_category_and_final_outcome():
     def post(*args, **kwargs):
         raise TimeoutError("provider timeout")

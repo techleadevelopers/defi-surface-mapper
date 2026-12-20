@@ -14,3 +14,4 @@ venv
 findings_*
 *_findings
 frontend/node_modules
+platform-tools-*.tar.bz2

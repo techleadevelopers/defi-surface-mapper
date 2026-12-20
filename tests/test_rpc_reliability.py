@@ -153,6 +153,16 @@ def test_configuration_precedence_includes_primary_and_marks_independence():
     assert sources[0]["independence_key"] != sources[1]["independence_key"]
 
 
+def test_same_provider_is_not_counted_as_independent_secondary():
+    sources = configured_rpc_sources({
+        "SOLANA_RPC_URL": "https://mainnet.helius-rpc.com/?api-key=one",
+        "SOLANA_RPC_URL_1": "https://mainnet.helius-rpc.com/?api-key=two",
+        "SOLANA_RPC_URL_2": "https://api.mainnet-beta.solana.com",
+    })
+    assert [item["provider_id"] for item in sources] == ["helius", "solana_public"]
+    assert [item["role"] for item in sources] == ["primary", "secondary_2"]
+
+
 def test_empty_retry_environment_uses_safe_default(monkeypatch):
     monkeypatch.setattr(verification.requests, "post",
                         lambda *a, **k: Response({"result": {"value": None}}))

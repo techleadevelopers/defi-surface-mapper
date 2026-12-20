@@ -524,7 +524,9 @@ def load_env() -> dict:
         "SOLANA_VERIFY_BIN", "SOLANA_VERIFY_TIMEOUT", "SOLANA_VERIFY_LIBRARY_NAME",
         "SOLANA_VERIFY_IMAGE", "SOLANA_VERIFY_IMAGE_EXECUTABLE", "SOLANA_VERIFY_BASE_IMAGE",
         "SOLANA_CONFIG_PATH", "SOLANA_CONFIG", "SOLANA_VERIFY_DISABLE", "DOCKER_BIN", "DOCKER_CHECK_TIMEOUT_S",
-        "SOLANA_VERIFY_MANIFEST_PATH", "CARGO_BUILD_SBF_BIN",
+        "SOLANA_VERIFY_MANIFEST_PATH", "CARGO_BUILD_SBF_BIN", "CARGO_BIN",
+        "CARGO_HOME", "RUSTUP_HOME", "SOLANA_PLATFORM_TOOLS_DIR", "HOME", "XDG_CACHE_HOME",
+        "SOLANA_ROOT", "PATH",
         "SOLSCAN_API_KEY", "SOLSCAN_AUTH_HEADER",
         "ENRICHMENT_FALLBACK_ORDER",
         "INCIDENT_DEFILLAMA_ENABLED", "INCIDENT_REKT_ENABLED", "INCIDENT_GOOGLE_NEWS_ENABLED",
@@ -1019,10 +1021,10 @@ def cmd_recon(args, cfg, env):
             [item for item in (rec.get("program_ids") or []) if isinstance(item, str) and item]))
         rec["simulation_script"] = rec.get("simulation_script")
         rec["contract_analysis"] = analyze_token_contract(rec.get("idl"), rec.get("source_snapshot"))
-        if (c.get("architecture") in (None, "", "unknown") and
-                set(rec["contract_analysis"].get("surfaces", {})) &
-                {"minting", "burning", "authority", "freeze_pause", "fees", "upgrades"}):
-            rec["architecture"] = "token_contract"
+        # Surface names are not an architecture proof. A generic executable
+        # program may expose fees, authorities, or oracle pricing without
+        # being a token contract. Keep the inventory and require an explicit
+        # label/independent identity before assigning token_contract.
         rs = extract_risk_surface(rec)
         rec["risk_surface"] = rs.__dict__
         rec["dependency_graph"] = build_dependency_graph(rec)

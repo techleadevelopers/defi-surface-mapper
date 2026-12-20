@@ -10,12 +10,13 @@
   <main class="shell" id="appShell" data-ui-state="setup">
     <div class="topbar">
       <span class="topbar-label">DeHunt</span>
-      <div class="health"><span id="healthDot"></span><span id="healthText">runtime local</span></div>
+      <div class="health"><span id="healthText">API</span></div>
     </div>
 
     <section class="stage-shell">
       <form id="analysisForm" class="card setup-card">
         <div class="card-heading">
+          <span id="healthDot" class="card-health-dot" aria-hidden="true"></span>
           <div>
             <h2>DeHunt Analysis</h2>
             <p>Define the on-chain target to be investigated in the official runtime.</p>
@@ -77,13 +78,16 @@
       <div id="setupGhost" class="setup-ghost" aria-hidden="true" hidden>Aguardando alvo para iniciar o scan.</div>
 
       <div id="contextBar" class="context-bar" hidden>
-        <div><strong id="contextProgram"></strong><span id="contextMeta"></span></div>
+        <div class="context-copy"><strong id="contextProgram"></strong><span id="contextMeta"></span></div>
         <button id="contextNewAnalysis" class="secondary-button" type="button">Nova análise</button>
       </div>
 
       <section id="runtimeView" class="card runtime-stage" hidden aria-live="polite">
         <div id="stageRail" class="stage-dots"></div>
-        <div class="runtime-progress"><span id="progressStageLabel">Aguardando eventos</span><span id="progressCounter">Etapa 1 de 6</span></div>
+        <div class="runtime-progress">
+          <span id="progressStageLabel">Aguardando eventos</span>
+          <span id="progressCounter">Etapa 1 de 6</span>
+        </div>
 
         <div id="errorBanner" class="error-banner" hidden>
           <strong>The runtime hit an error.</strong>
@@ -96,7 +100,7 @@
           <div id="progressOutput" class="progress-feed" role="log" aria-live="polite" aria-atomic="false"></div>
         </details>
 
-        <section id="findingReport" class="card finding-report" hidden>
+        <section id="findingReport" class="finding-report" hidden>
           <div class="report-heading">
             <div>
               <span class="overline">FINDING REPORT</span>
@@ -120,6 +124,12 @@
         </section>
       </section>
     </section>
+
+    <footer class="site-footer">
+      <span class="footer-brand">DeHunt</span>
+      <span class="footer-sep">—</span>
+      <span class="footer-text">Blockchain Security</span>
+    </footer>
   </main>
   <script src="/app.js"></script>
 </body>

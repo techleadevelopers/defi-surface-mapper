@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -395,82 +396,288 @@ def _sha256_file(path: str) -> str:
     return digest.hexdigest()
 
 
+def _cargo_metadata(manifest: str) -> dict[str, Any]:
+    try:
+        with open(manifest, "rb") as handle:
+            payload = tomllib.load(handle)
+        return payload if isinstance(payload, dict) else {}
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _cargo_target_name(manifest: str) -> str | None:
+    metadata = _cargo_metadata(manifest)
+    lib = metadata.get("lib") if isinstance(metadata.get("lib"), dict) else {}
+    package = metadata.get("package") if isinstance(metadata.get("package"), dict) else {}
+    name = lib.get("name") or package.get("name")
+    return str(name).strip() if name else None
+
+
+def _executable_diagnostic(name: str, configured: str | None = None,
+                           path: str | None = None) -> tuple[str | None, dict[str, Any]]:
+    """Resolve one executable without silently falling back from an explicit path.
+
+    Fly runs the service as ``app``.  Keeping this evidence in the verifier
+    result makes a missing inherited PATH distinguishable from a failed SBF
+    compilation, and prevents a configured absolute path from being ignored.
+    """
+    configured = (configured or "").strip()
+    effective_path = path if path is not None else os.environ.get("PATH", "")
+    if configured:
+        resolved = configured
+    else:
+        try:
+            resolved = shutil.which(name, path=effective_path)
+        except TypeError:  # compatibility with narrow test doubles
+            resolved = shutil.which(name)
+    # ``shutil.which`` already guarantees a PATH-resolved executable in the
+    # real runtime.  Keep the explicit ``isfile`` check for operator supplied
+    # absolute paths, where a stale configuration must be reported as missing.
+    exists = bool(resolved and (os.path.isfile(resolved) if configured else True))
+    executable = bool(resolved and os.access(resolved, os.X_OK))
+    return resolved, {
+        "name": name,
+        "configured": configured or None,
+        "resolved": resolved,
+        "resolution": "configured" if configured else ("path" if resolved else "missing"),
+        "exists": exists,
+        "executable": executable,
+        "path": effective_path,
+    }
+
+
+def _platform_tools_rust_bin(env: dict[str, str]) -> str | None:
+    """Find the standalone Cargo shipped with the mounted platform-tools.
+
+    The image's ``cargo`` is a rustup proxy.  As an unprivileged Fly user it
+    can try to update a read-only RUSTUP_HOME before running metadata.  The
+    SBF platform-tools bundle includes its own Cargo/Rust binaries, so prefer
+    that directory when the bundle is available on the runtime volume.
+    """
+    root = (env.get("SOLANA_PLATFORM_TOOLS_DIR") or "").strip()
+    if not root:
+        return None
+    candidates = [Path(root) / "rust" / "bin"]
+    try:
+        candidates.extend(sorted(Path(root).glob("v*/platform-tools/rust/bin"), reverse=True))
+    except OSError:
+        return None
+    for candidate in candidates:
+        cargo = candidate / "cargo"
+        if cargo.is_file() and os.access(cargo, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _toolchain_diagnostics(env: dict[str, str]) -> tuple[dict[str, str | None], dict[str, Any]]:
+    effective_path = env.get("PATH") or os.environ.get("PATH", "")
+    platform_rust_bin = _platform_tools_rust_bin(env)
+    if platform_rust_bin:
+        effective_path = os.pathsep.join((platform_rust_bin, effective_path))
+    cargo, cargo_diag = _executable_diagnostic("cargo", env.get("CARGO_BIN"), effective_path)
+    cargo_build_sbf, sbf_diag = _executable_diagnostic(
+        "cargo-build-sbf", env.get("CARGO_BUILD_SBF_BIN"), effective_path)
+    git, git_diag = _executable_diagnostic("git", env.get("GIT_BIN"), effective_path)
+    uid = getattr(os, "getuid", lambda: None)()
+    euid = getattr(os, "geteuid", lambda: None)()
+    gid = getattr(os, "getgid", lambda: None)()
+    return {"cargo": cargo, "cargo_build_sbf": cargo_build_sbf, "git": git}, {
+        "user": os.environ.get("USER") or os.environ.get("USERNAME"),
+        "uid": uid,
+        "euid": euid,
+        "gid": gid,
+        "path": effective_path,
+        "home": env.get("HOME") or os.environ.get("HOME"),
+        "xdg_cache_home": env.get("XDG_CACHE_HOME") or os.environ.get("XDG_CACHE_HOME"),
+        "solana_root": env.get("SOLANA_ROOT") or os.environ.get("SOLANA_ROOT"),
+        "platform_tools_rust_bin": platform_rust_bin,
+        "executables": {"cargo": cargo_diag, "cargo_build_sbf": sbf_diag, "git": git_diag},
+    }
+
+
+def _build_process_env(env: dict[str, str], cargo: str, cargo_build_sbf: str) -> dict[str, str]:
+    """Create the exact environment inherited by cargo-build-sbf.
+
+    The service configuration is an allowlist and may not contain process
+    variables inherited from Docker.  SBF is a wrapper, so both its directory
+    and Cargo/rustup homes must be explicit in the child environment.
+    """
+    process_env = os.environ.copy()
+    path = env.get("PATH") or process_env.get("PATH", "")
+    for key in ("CARGO_HOME", "RUSTUP_HOME", "HOME", "XDG_CACHE_HOME", "SOLANA_ROOT",
+                "SOLANA_PLATFORM_TOOLS_DIR"):
+        if env.get(key):
+            process_env[key] = str(env[key])
+    # The installed toolchain is read-only for the unprivileged Fly user;
+    # Cargo must keep its git registry/cache in an app-writable directory.
+    process_env.setdefault("CARGO_HOME", "/home/app/.cargo")
+    process_env.setdefault("RUSTUP_HOME", "/opt/rust/rustup")
+    process_env.setdefault("XDG_CACHE_HOME", "/home/app/.cache")
+    process_env.setdefault("SOLANA_ROOT", "/opt/solana")
+    process_env.setdefault("SOLANA_PLATFORM_TOOLS_DIR", "/home/app/.cache/solana")
+    process_env.setdefault("HOME", "/home/app")
+    platform_rust_bin = _platform_tools_rust_bin(process_env)
+    directories = [platform_rust_bin, os.path.dirname(str(cargo)), os.path.dirname(str(cargo_build_sbf)),
+                   "/usr/local/bin"]
+    process_env["PATH"] = os.pathsep.join(dict.fromkeys(
+        part for part in directories + [path] if part))
+    process_env["CARGO_BUILD_SBF_BIN"] = str(cargo_build_sbf)
+    return process_env
+
+
+def _discover_manifest(repo_dir: str, program_id: str,
+                       library_name: str) -> tuple[str | None, str | None, str | None]:
+    """Resolve a unique Solana Cargo target without choosing a random workspace member."""
+    manifests: list[str] = []
+    for root, dirs, files in os.walk(repo_dir):
+        dirs[:] = [name for name in dirs if name not in {".git", "target", "node_modules"}]
+        if "Cargo.toml" in files:
+            manifests.append(os.path.join(root, "Cargo.toml"))
+    if library_name:
+        wanted = library_name.replace("-", "_")
+        matches = [path for path in manifests
+                   if (_cargo_target_name(path) or "").replace("-", "_") == wanted]
+        if len(matches) == 1:
+            return matches[0], _cargo_target_name(matches[0]), None
+        return None, None, "library_target_ambiguous" if len(matches) > 1 else "library_target_missing"
+
+    program_matches = []
+    for path in manifests:
+        source_dir = os.path.join(os.path.dirname(path), "src")
+        for filename in ("lib.rs", "main.rs"):
+            source = os.path.join(source_dir, filename)
+            try:
+                if os.path.isfile(source) and program_id in Path(source).read_text(encoding="utf-8"):  # noqa: SIM115
+                    program_matches.append(path)
+                    break
+            except (OSError, UnicodeError):
+                continue
+    if len(program_matches) == 1:
+        path = program_matches[0]
+        return path, _cargo_target_name(path), None
+    if len(manifests) == 1:
+        return manifests[0], _cargo_target_name(manifests[0]), None
+    return None, None, "manifest_ambiguous"
+
+
 def _local_reproducible_build(program_id: str, repo_url: str,
                               deployment: dict[str, Any] | None,
                               env: dict[str, str],
                               docker_result: dict[str, Any]) -> dict[str, Any]:
     """Build a specifically configured local SBF target after Docker fallback."""
     onchain_hash = (deployment or {}).get("bytecode_hash")
-    manifest_rel = (env.get("SOLANA_VERIFY_MANIFEST_PATH") or
-                    "controller/program/Cargo.toml").strip()
-    cargo = env.get("CARGO_BIN") or shutil.which("cargo")
-    cargo_build_sbf = env.get("CARGO_BUILD_SBF_BIN") or shutil.which("cargo-build-sbf")
-    if (not cargo or not cargo_build_sbf or
-            not os.access(cargo_build_sbf, os.X_OK)):
+    manifest_rel = (env.get("SOLANA_VERIFY_MANIFEST_PATH") or "").strip()
+    requested_library = (env.get("SOLANA_VERIFY_LIBRARY_NAME") or "").strip()
+    tools, toolchain = _toolchain_diagnostics(env)
+    cargo = tools["cargo"]
+    cargo_build_sbf = tools["cargo_build_sbf"]
+    git = tools["git"]
+    base_evidence = {"docker": docker_result, "toolchain": toolchain}
+    executable_checks = toolchain["executables"]
+    missing_explicit = next((name for name in ("cargo", "cargo_build_sbf")
+                             if executable_checks[name]["configured"] and
+                             not executable_checks[name]["exists"]), None)
+    bad_permissions = next((name for name in ("cargo", "cargo_build_sbf")
+                            if executable_checks[name]["exists"] and
+                            not executable_checks[name]["executable"]), None)
+    missing_from_path = next((name for name in ("cargo", "cargo_build_sbf")
+                              if not executable_checks[name]["resolved"] and
+                              os.path.isfile({
+                                  "cargo": "/opt/rust/cargo/bin/cargo",
+                                  "cargo_build_sbf": "/opt/solana/active_release/bin/cargo-build-sbf",
+                              }[name])), None)
+    if bad_permissions or missing_explicit or missing_from_path or not cargo or not cargo_build_sbf:
+        reason = ("permission_error" if bad_permissions else
+                  "build_tool_missing" if missing_explicit else
+                  "tool_missing_no_path" if missing_from_path else "build_tool_missing")
         return {"status": "unavailable", "compatible": None, "verifier": "local-build",
-                "reason": "build_tool_missing", "docker": docker_result}
+                "reason": reason, "tool": bad_permissions or missing_explicit or missing_from_path,
+                **base_evidence}
     temp_root = tempfile.mkdtemp(prefix="solana-local-build-")
     repo_dir = os.path.join(temp_root, "repo")
-    clone_command = [shutil.which("git") or "git", "clone", "--depth", "1", repo_url, repo_dir]
+    clone_command = [str(git or "git"), "clone", "--depth", "1", repo_url, repo_dir]
+    build_env = _build_process_env(env, str(cargo), str(cargo_build_sbf))
+    # cargo-build-sbf is a wrapper and invokes cargo by name.  An explicit
+    # CARGO_BIN must therefore affect both the preflight and the child process.
+    cargo_dir = os.path.dirname(str(cargo))
+    sbf_dir = os.path.dirname(str(cargo_build_sbf))
+    build_env["PATH"] = os.pathsep.join(
+        part for part in (cargo_dir, sbf_dir, build_env.get("PATH", "")) if part)
     try:
         try:
             cloned = subprocess.run(clone_command, capture_output=True, text=True,
+                                    env=build_env,
                                     timeout=float(env.get("SOLANA_VERIFY_TIMEOUT") or 900), check=False)
         except (PermissionError, FileNotFoundError) as exc:
             return {"status": "unavailable", "compatible": None, "verifier": "local-build",
                     "reason": "build_tool_missing", "phase": "clone",
-                    "error": type(exc).__name__, "docker": docker_result}
+                    "error": type(exc).__name__, **base_evidence}
         clone_output = "\n".join(part for part in (cloned.stdout, cloned.stderr) if part)
         if cloned.returncode != 0:
             return {"status": "failed", "compatible": None, "verifier": "local-build",
                     "reason": "build_failed", "phase": "clone", "output_tail": clone_output[-1000:],
-                    "docker": docker_result}
-        manifest = os.path.join(repo_dir, manifest_rel.replace("/", os.sep))
-        if not os.path.isfile(manifest):
+                    **base_evidence}
+        if manifest_rel:
+            manifest = os.path.join(repo_dir, manifest_rel.replace("/", os.sep))
+            discovered_library = _cargo_target_name(manifest) if os.path.isfile(manifest) else None
+            discovery_reason = None if os.path.isfile(manifest) else "manifest_missing"
+        else:
+            manifest, discovered_library, discovery_reason = _discover_manifest(
+                repo_dir, program_id, requested_library)
+        if not manifest or not os.path.isfile(manifest):
             return {"status": "failed", "compatible": None, "verifier": "local-build",
-                    "reason": "build_failed", "phase": "manifest", "manifest_path": manifest_rel,
-                    "docker": docker_result}
+                    "reason": "build_failed", "phase": "manifest", "manifest_path": manifest_rel or None,
+                    "discovery_reason": discovery_reason,
+                    **base_evidence}
+        effective_library = requested_library or discovered_library
         command = [str(cargo_build_sbf), "--manifest-path", manifest]
         try:
-            built = subprocess.run(command, cwd=repo_dir, capture_output=True, text=True,
+            built = subprocess.run(command, cwd=repo_dir, env=build_env,
+                                   capture_output=True, text=True,
                                    timeout=float(env.get("SOLANA_VERIFY_TIMEOUT") or 900), check=False)
         except (PermissionError, FileNotFoundError) as exc:
             return {"status": "unavailable", "compatible": None, "verifier": "local-build",
-                    "reason": "build_tool_missing", "phase": "cargo_build_sbf",
-                    "error": type(exc).__name__, "docker": docker_result}
+                    "reason": "permission_error" if isinstance(exc, PermissionError) else "build_tool_missing",
+                    "phase": "cargo_build_sbf",
+                    "error": type(exc).__name__, "command": command, **base_evidence}
         output = "\n".join(part for part in (built.stdout, built.stderr) if part)
         if built.returncode != 0:
-            reason = "build_tool_missing" if "no such command" in output.lower() else "build_failed"
-            return {"status": "unavailable" if reason == "build_tool_missing" else "failed",
-                    "compatible": None, "verifier": "local-build", "reason": reason,
+            return {"status": "failed",
+                    "compatible": None, "verifier": "local-build", "reason": "build_failed",
                     "phase": "cargo_build_sbf", "returncode": built.returncode,
-                    "output_tail": output[-1000:], "docker": docker_result}
+                    "output_tail": output[-1000:], "manifest_path": os.path.relpath(manifest, repo_dir),
+                    "library_name": effective_library, "command": command, **base_evidence}
         deploy_dir = os.path.join(repo_dir, "target", "deploy")
         artifacts = []
         if os.path.isdir(deploy_dir):
             for root, _, names in os.walk(deploy_dir):
                 artifacts.extend(os.path.join(root, name) for name in names if name.endswith(".so"))
-        library_name = (env.get("SOLANA_VERIFY_LIBRARY_NAME") or "").strip()
-        if library_name:
-            names = {library_name, library_name.replace("-", "_")}
+        if effective_library:
+            names = {effective_library, effective_library.replace("-", "_")}
             artifacts = [p for p in artifacts if os.path.splitext(os.path.basename(p))[0] in names]
         if len(artifacts) != 1:
             return {"status": "failed", "compatible": None, "verifier": "local-build",
                     "reason": "build_failed", "phase": "artifact", "artifact_count": len(artifacts),
-                    "docker": docker_result}
+                    "manifest_path": os.path.relpath(manifest, repo_dir),
+                    "library_name": effective_library,
+                    **base_evidence}
         built_hash = _sha256_file(artifacts[0])
         if not isinstance(onchain_hash, str) or not _sha256(onchain_hash):
             return {"status": "unavailable", "compatible": None, "verifier": "local-build",
                     "reason": "deployed_elf_hash_missing", "source_bytecode_hash": built_hash,
-                    "docker": docker_result}
+                    "manifest_path": os.path.relpath(manifest, repo_dir),
+                    "library_name": effective_library, **base_evidence}
         if built_hash.lower() != onchain_hash.lower():
             return {"status": "incompatible", "compatible": False, "verifier": "local-build",
                     "reason": "hash_mismatch", "source_bytecode_hash": built_hash,
-                    "bytecode_hash": onchain_hash, "docker": docker_result}
+                    "bytecode_hash": onchain_hash, "manifest_path": os.path.relpath(manifest, repo_dir),
+                    "library_name": effective_library, **base_evidence}
         return {"status": "ok", "compatible": True, "verifier": "local-build",
                 "source_bytecode_hash": built_hash, "bytecode_hash": onchain_hash,
                 "artifact": os.path.relpath(artifacts[0], repo_dir), "reason": "verified",
-                "docker": docker_result}
+                "manifest_path": os.path.relpath(manifest, repo_dir),
+                "library_name": effective_library,
+                **base_evidence}
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)
 
@@ -482,13 +689,13 @@ def run_solana_verify_from_repo(program_id: str, repo_url: str | None,
     env = env or {}
     docker_result = _docker_is_functional(env)
     solana_config = _solana_config_status(env)
+    configured_binary = (env.get("SOLANA_VERIFY_BIN") or "").strip()
+    binary, verifier_tool = _executable_diagnostic("solana-verify", configured_binary)
     if not repo_url:
         return {"status": "unavailable", "compatible": None,
                 "verifier": "solana-verify", "reason": "source_repo_missing",
-                "solana_config": solana_config}
+                "solana_config": solana_config, "verifier_tool": verifier_tool}
     onchain_hash = (deployment or {}).get("bytecode_hash")
-    configured_binary = (env.get("SOLANA_VERIFY_BIN") or "").strip()
-    binary = configured_binary or shutil.which("solana-verify")
     image = (env.get("SOLANA_VERIFY_IMAGE") or "").strip()
     library_name = (env.get("SOLANA_VERIFY_LIBRARY_NAME") or "").strip()
     executable = (env.get("SOLANA_VERIFY_IMAGE_EXECUTABLE") or "").strip()
@@ -511,7 +718,8 @@ def run_solana_verify_from_repo(program_id: str, repo_url: str | None,
         elif image_result.get("reason") != "image_unavailable":
             return image_result
 
-    diagnostics = {**docker_result, "solana_config": solana_config}
+    diagnostics = {**docker_result, "solana_config": solana_config,
+                   "verifier_tool": verifier_tool}
     # ``verify-from-repo`` is a Docker-backed operation.  A binary may exist
     # in PATH on Fly while the Docker daemon does not, but invoking it there
     # only produces a misleading working-directory/base-image failure.  Use

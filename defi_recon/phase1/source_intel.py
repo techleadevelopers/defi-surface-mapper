@@ -51,13 +51,17 @@ _PROTOCOL_TITLE_NOISE = {"explained", "cross", "solana", "exploit", "hack", "inc
                          "attack", "breach", "vulnerability", "discloses", "disclosure"}
 
 
-def fetch_github_repo_meta(repo: str, token: str) -> dict | None:
-    if not token or requests is None:
+def fetch_github_repo_meta(repo: str, token: str = "") -> dict | None:
+    # Public repository metadata must remain available without a PAT.
+    if requests is None:
         return None
     try:
+        headers = {"User-Agent": "defi-recon"}
+        if token:
+            headers["Authorization"] = f"token {token}"
         response = requests.get(
             f"https://api.github.com/repos/{repo}",
-            headers={"Authorization": f"token {token}", "User-Agent": "defi-recon"},
+            headers=headers,
             timeout=30,
         )
         response.raise_for_status()
@@ -67,7 +71,7 @@ def fetch_github_repo_meta(repo: str, token: str) -> dict | None:
         branch = metadata.get("default_branch") or "main"
         commit_response = requests.get(
             f"https://api.github.com/repos/{repo}/commits/{quote(str(branch), safe='')}",
-            headers={"Authorization": f"token {token}", "User-Agent": "defi-recon"},
+            headers=headers,
             timeout=30,
         )
         if commit_response.ok:
@@ -107,6 +111,12 @@ def _base58_decode(value: str) -> bytes:
 
 OTTER_VERIFY_PROGRAM_ID = "verifycLy8mB96wd9wqq3WDXQwM4oU6r42Th37Db9fC"
 SOLANA_BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+TOKEN_PROGRAM_IDS = {
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "TokenzQdBNbLqP5VEhdkAS6EPFQY5c8w8fNwYh6h7X3",
+}
+UPGRADEABLE_LOADER_ID = "BPFLoaderUpgradeab1e11111111111111111111111"
+LEGACY_LOADER_ID = "BPFLoader2111111111111111111111111111111111"
 
 
 def is_valid_solana_address(value: Any) -> bool:
@@ -407,21 +417,54 @@ def inspect_program_deployment(rpc_url: str, program_id: str,
         rpc_result = result.get("result") or {}
         value = rpc_result.get("value") or {}
         observed_slot = (rpc_result.get("context") or {}).get("slot")
+        if not value:
+            return {"status": "missing", "account_type": "missing_account",
+                    "program_data": None, "bytecode_hash": None,
+                    "program_account_owner": None,
+                    "program_account_executable": False,
+                    "loader": None, "observed_slot": observed_slot,
+                    "evidence": [{"type": "program_account", "program_id": program_id,
+                                  "account_exists": False}]}
         data = value.get("data") or []
         encoded = data[0] if isinstance(data, list) and data else None
         raw = base64.b64decode(encoded) if encoded else b""
         derived_program_data = parse_program_data_address(raw)
+        owner = value.get("owner")
+        executable = value.get("executable") is True
+        if executable:
+            account_type = "program_account"
+        elif owner in TOKEN_PROGRAM_IDS and len(raw) == 82:
+            account_type = "token_mint_account"
+        elif owner in TOKEN_PROGRAM_IDS and len(raw) >= 165:
+            account_type = "token_account"
+        elif raw[:4] == b"\x03\x00\x00\x00" and parse_program_data(raw).get("valid"):
+            account_type = "program_data_account"
+        else:
+            account_type = "account"
+        loader_type = ("upgradeable_loader" if owner == UPGRADEABLE_LOADER_ID else
+                       "legacy_loader" if owner == LEGACY_LOADER_ID else
+                       "unknown_loader")
         evidence.append({"type": "program_account", "program_id": program_id,
-                         "owner": value.get("owner"), "executable": value.get("executable"),
+                         "owner": owner, "executable": executable,
+                         "account_type": account_type,
+                         "loader_type": loader_type,
                          "lamports": value.get("lamports"),
                          "program_data_derived": derived_program_data})
+        if not executable:
+            return {"status": "not_program", "account_type": account_type,
+                    "program_data": None, "bytecode_hash": None,
+                    "program_account_owner": owner,
+                    "program_account_executable": False,
+                    "loader": owner, "observed_slot": observed_slot,
+                    "evidence": evidence,
+                    "reason": "account_not_executable"}
         program_data = program_data or derived_program_data
         result_data: dict[str, Any] = {"status": "available" if value else "missing",
                                        "program_data": program_data, "bytecode_hash": None,
                                        "program_account_hash": hashlib.sha256(raw).hexdigest() if raw else None,
-                                       "program_account_owner": value.get("owner"),
-                                       "program_account_executable": value.get("executable"),
-                                       "loader": value.get("owner"),
+                                       "program_account_owner": owner,
+                                       "program_account_executable": executable,
+                                       "loader": owner,
                                        "observed_slot": observed_slot,
                                        "fork_slot": fork_slot,
                                        "evidence": evidence}
@@ -435,6 +478,12 @@ def inspect_program_deployment(rpc_url: str, program_id: str,
             parsed = parse_program_data(pd_raw)
             result_data.update({key: parsed.get(key) for key in
                                 ("bytecode_hash", "program_data_hash", "deployed_slot", "elf_size")})
+            elf = pd_raw[45:] if len(pd_raw) >= 45 else b""
+            elf_valid = bool(parsed.get("valid") and elf.startswith(b"\x7fELF"))
+            result_data["elf_valid"] = elf_valid
+            if parsed.get("valid") and not elf_valid:
+                result_data["status"] = "invalid_elf"
+                result_data["bytecode_hash"] = None
             result_data["upgrade_authority"] = parsed.get("upgrade_authority")
             result_data["program_data_evidence"] = {"address": program_data,
                                                      "owner": pd_value.get("owner"),
@@ -1410,8 +1459,15 @@ def attach_source_intel(record: dict[str, Any], env: dict[str, str], config: dic
         prog["upgrade_authority"] = deployment.get("upgrade_authority", prog.get("upgrade_authority"))
         prog["deployment_evidence"].append(deployment)
         verifier_repo = source_repo or record.get("source_repo_url")
-        drift = run_solana_verify_from_repo(
-            prog.get("program_id", ""), verifier_repo, deployment, env)
+        if deployment.get("account_type") != "program_account":
+            # A Mint, Token Account, ProgramData account, or arbitrary account
+            # is not an executable deployment. Never clone/build source for it
+            # and never let a verifier result turn it into a program finding.
+            drift = {"status": "unavailable", "reason": "not_program_account",
+                     "verifier": "local-build"}
+        else:
+            drift = run_solana_verify_from_repo(
+                prog.get("program_id", ""), verifier_repo, deployment, env)
         if drift.get("source_bytecode_hash"):
             prog["source_bytecode_hash"] = drift["source_bytecode_hash"]
         prog["idl_compatibility"] = bind_idl_to_deployment(

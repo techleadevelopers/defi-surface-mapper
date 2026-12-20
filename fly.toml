@@ -18,10 +18,8 @@ primary_region = 'iad'
   SOLANA_VERIFY_TIMEOUT = '900'
   SOLANA_VERIFY_BIN = '/usr/local/bin/solana-verify'
   CARGO_BUILD_SBF_BIN = '/opt/solana/active_release/bin/cargo-build-sbf'
+  SOLANA_PLATFORM_TOOLS_DIR = '/data/solana-platform-tools'
   DOCKER_CHECK_TIMEOUT_S = '15'
-  SOLANA_VERIFY_MANIFEST_PATH = 'controller/program/Cargo.toml'
-  SOLANA_VERIFY_LIBRARY_NAME = 'inf1_ctl_program'
-  SOLANA_VERIFY_BASE_IMAGE = 'solanafoundation/solana-verifiable-build:3.1.5'
 
 [http_service]
   internal_port = 8080
@@ -30,6 +28,10 @@ primary_region = 'iad'
   auto_start_machines = true
   min_machines_running = 1
   processes = ['app']
+
+[[mounts]]
+  source = 'solana_tools'
+  destination = '/data'
 
 [[vm]]
   memory = '2gb'

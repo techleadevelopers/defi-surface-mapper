@@ -4,8 +4,12 @@ ARG SOLANA_VERIFY_URL=https://raw.githubusercontent.com/techleadevelopers/defi-s
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080 \
+    HOME=/home/app \
+    XDG_CACHE_HOME=/home/app/.cache \
+    SOLANA_ROOT=/opt/solana \
     RUSTUP_HOME=/opt/rust/rustup \
-    CARGO_HOME=/opt/rust/cargo \
+    CARGO_HOME=/home/app/.cargo \
+    SOLANA_PLATFORM_TOOLS_DIR=/home/app/.cache/solana \
     PATH=/opt/rust/cargo/bin:/opt/solana/active_release/bin:$PATH
 
 RUN apt-get update \
@@ -23,11 +27,13 @@ RUN mkdir -p /opt/rust \
 
 # Solana CLI (Agave) — instala cargo-build-sbf, solana, solana-test-validator, etc.
 ARG SOLANA_RELEASE=v3.1.5
-RUN sh -c "$(curl -fsSL https://release.anza.xyz/${SOLANA_RELEASE}/install)" \
+RUN HOME=/root sh -c "$(curl -fsSL https://release.anza.xyz/${SOLANA_RELEASE}/install)" \
     && mkdir -p /opt/solana \
-    && cp -a /root/.local/share/solana/install/. /opt/solana/ \
+    && cp -aL /root/.local/share/solana/install/. /opt/solana/ \
     && chmod -R a+rX /opt/solana
 
+# Provision platform-tools while the image builder is root.  cargo-build-sbf
+# otherwise tries to download them on the first Fly request as user app.
 # solana-verify (binário pré-compilado do raw do repo — sem cargo install)
 RUN curl -fsSL "${SOLANA_VERIFY_URL}" -o /tmp/solana-verify.zip \
     && unzip -q /tmp/solana-verify.zip solana-verify -d /usr/local/bin/ \
@@ -41,7 +47,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 RUN useradd --create-home --shell /bin/bash app \
-    && chown -R app:app /app
+    && mkdir -p /home/app/.cargo \
+    && mkdir -p /home/app/.cache/solana \
+    && mkdir -p /home/app/.local/share/solana \
+    && chown -R app:app /app /home/app
 USER app
 
 EXPOSE 8080

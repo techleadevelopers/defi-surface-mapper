@@ -1084,6 +1084,40 @@ calcula o SHA-256 do ELF, preservando `program_data`, `deployed_slot` e
 `upgrade_authority`. O IDL recebe um hash canônico e pode ser cacheado em
 `IDL_CACHE_DIR/<program_id>/<slot>/<idl_hash>.json`.
 
+### Reproducible build on Fly
+
+The container installs Rust/Cargo in `/opt/rust/cargo/bin`, the Solana
+toolchain (including `cargo-build-sbf`) in `/opt/solana/active_release/bin`,
+and runs as the non-root `app` user. The Dockerfile applies `a+rX` to both
+directories and defines `PATH`. Diagnose a Fly machine with:
+
+```sh
+whoami
+which cargo
+which cargo-build-sbf
+which solana-verify
+printf '%s\n' "$PATH"
+```
+
+When set, `CARGO_BUILD_SBF_BIN` and `SOLANA_VERIFY_BIN` are absolute paths and
+are used as-is. The verifier records configured/resolved paths, `exists`,
+`executable`, user, and `PATH`; the directory containing `CARGO_BIN` is also
+added to the child `PATH` because `cargo-build-sbf` is a wrapper that invokes
+`cargo`. Without an explicit value, resolution uses `PATH`.
+
+Local builds discover `Cargo.toml` only when there is one unambiguous target
+(or when `SOLANA_VERIFY_MANIFEST_PATH`/`SOLANA_VERIFY_LIBRARY_NAME` is set);
+ambiguity is `build_failed` with `discovery_reason`. `build_tool_missing`
+means a tool is absent, non-executable, or cannot start; `build_failed` means
+the tool started but clone, discovery, compilation, or artifact selection
+failed; `docker_unavailable` means Docker cannot be used; and `hash_mismatch`
+means the produced ELF differs from the on-chain ELF. Only an equal hash can
+promote `idl_compatibility=verified`. Without it, the planner stays
+`insufficient` and hypotheses cannot become executions. `N=0` exploit results
+are valid when attempts are recorded; promotion requires observed state,
+simulation evidence, independent validation, positive economics, and
+`artificial_conditions=false`.
+
 RPC não prova sozinho que cada instrução do IDL corresponde ao bytecode. Por
 isso `idl_compatibility` só é `compatible` com hash de build reproduzível que
 coincida com o ELF; divergência é `incompatible` e ausência de prova é
