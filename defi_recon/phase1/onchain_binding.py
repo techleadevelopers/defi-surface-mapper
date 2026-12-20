@@ -460,6 +460,8 @@ def _platform_tools_rust_bin(env: dict[str, str]) -> str | None:
     candidates = [Path(root) / "rust" / "bin"]
     try:
         candidates.extend(sorted(Path(root).glob("v*/platform-tools/rust/bin"), reverse=True))
+        candidates.extend(sorted(Path(root).glob(
+            "v*/platform-tools-sdk/sbf/dependencies/platform-tools/rust/bin"), reverse=True))
     except OSError:
         return None
     for candidate in candidates:
@@ -505,18 +507,24 @@ def _build_process_env(env: dict[str, str], cargo: str, cargo_build_sbf: str) ->
     process_env = os.environ.copy()
     path = env.get("PATH") or process_env.get("PATH", "")
     for key in ("CARGO_HOME", "RUSTUP_HOME", "HOME", "XDG_CACHE_HOME", "SOLANA_ROOT",
-                "SOLANA_PLATFORM_TOOLS_DIR"):
+                "SOLANA_PLATFORM_TOOLS_DIR", "SBF_SDK_PATH"):
         if env.get(key):
             process_env[key] = str(env[key])
     # The installed toolchain is read-only for the unprivileged Fly user;
     # Cargo must keep its git registry/cache in an app-writable directory.
     process_env.setdefault("CARGO_HOME", "/home/app/.cargo")
-    process_env.setdefault("RUSTUP_HOME", "/opt/rust/rustup")
+    process_env.setdefault("RUSTUP_HOME", "/home/app/.rustup")
     process_env.setdefault("XDG_CACHE_HOME", "/home/app/.cache")
     process_env.setdefault("SOLANA_ROOT", "/opt/solana")
     process_env.setdefault("SOLANA_PLATFORM_TOOLS_DIR", "/home/app/.cache/solana")
     process_env.setdefault("HOME", "/home/app")
     platform_rust_bin = _platform_tools_rust_bin(process_env)
+    if platform_rust_bin:
+        # Avoid the image's rustup proxy: its RUSTUP_HOME is intentionally
+        # not writable by the application user.  The mounted platform-tools
+        # bundle contains the exact Cargo/Rust pair required by SBF.
+        process_env.setdefault("CARGO", os.path.join(platform_rust_bin, "cargo"))
+        process_env.setdefault("RUSTC", os.path.join(platform_rust_bin, "rustc"))
     directories = [platform_rust_bin, os.path.dirname(str(cargo)), os.path.dirname(str(cargo_build_sbf)),
                    "/usr/local/bin"]
     process_env["PATH"] = os.pathsep.join(dict.fromkeys(
@@ -631,6 +639,12 @@ def _local_reproducible_build(program_id: str, repo_url: str,
                     **base_evidence}
         effective_library = requested_library or discovered_library
         command = [str(cargo_build_sbf), "--manifest-path", manifest]
+        # A mounted SDK is already provisioned and must not trigger the
+        # network installer.  The standalone platform-tools Cargo/Rust pair
+        # also avoids rustup creating links below the root-owned image path.
+        sbf_sdk = str(build_env.get("SBF_SDK_PATH") or env.get("SBF_SDK_PATH") or "").strip()
+        if sbf_sdk and os.path.isdir(sbf_sdk):
+            command[1:1] = ["--skip-tools-install", "--no-rustup-override", "--sbf-sdk", sbf_sdk]
         try:
             built = subprocess.run(command, cwd=repo_dir, env=build_env,
                                    capture_output=True, text=True,

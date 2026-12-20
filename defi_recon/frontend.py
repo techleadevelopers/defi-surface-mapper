@@ -285,17 +285,38 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         cursor = 0
+        last_heartbeat = time.monotonic()
         while True:
             with _RUNS_LOCK:
                 events = list(state["events"])
                 done = bool(state.get("done"))
             for event in events[cursor:]:
                 body = ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
-                self.wfile.write(body)
-                self.wfile.flush()
+                try:
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    return
             cursor = len(events)
             if done and cursor >= len(events):
                 break
+            # The CLI performs discovery/build work before it can emit its
+            # canonical milestones.  Keep the SSE connection alive through
+            # Fly's idle proxy timeout and show an honest running state; this
+            # is deliberately not a completed scan stage.
+            now = time.monotonic()
+            if now - last_heartbeat >= 10:
+                heartbeat = {
+                    "type": "progress", "stage": "runtime", "status": "running",
+                    "message": "Runtime calculando; aguardando a próxima etapa…",
+                }
+                body = ("data: " + json.dumps(heartbeat, ensure_ascii=False) + "\n\n").encode("utf-8")
+                try:
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                last_heartbeat = now
             time.sleep(0.1)
 
     def do_POST(self) -> None:  # noqa: N802

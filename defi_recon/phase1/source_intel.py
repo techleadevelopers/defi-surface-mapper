@@ -460,6 +460,7 @@ def inspect_program_deployment(rpc_url: str, program_id: str,
                     "reason": "account_not_executable"}
         program_data = program_data or derived_program_data
         result_data: dict[str, Any] = {"status": "available" if value else "missing",
+                                       "account_type": account_type,
                                        "program_data": program_data, "bytecode_hash": None,
                                        "program_account_hash": hashlib.sha256(raw).hexdigest() if raw else None,
                                        "program_account_owner": owner,

@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/home/app \
     XDG_CACHE_HOME=/home/app/.cache \
     SOLANA_ROOT=/opt/solana \
-    RUSTUP_HOME=/opt/rust/rustup \
+    RUSTUP_HOME=/home/app/.rustup \
     CARGO_HOME=/home/app/.cargo \
     SOLANA_PLATFORM_TOOLS_DIR=/home/app/.cache/solana \
     PATH=/opt/rust/cargo/bin:/opt/solana/active_release/bin:$PATH
@@ -47,7 +47,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 RUN useradd --create-home --shell /bin/bash app \
-    && mkdir -p /home/app/.cargo \
+    && mkdir -p /home/app/.cargo /home/app/.rustup \
     && mkdir -p /home/app/.cache /home/app/.local/share/solana \
     && chown -R app:app /app /home/app
 RUN ln -s /data/solana-platform-tools /home/app/.cache/solana \

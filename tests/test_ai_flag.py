@@ -30,7 +30,8 @@ def test_ia_false_skips_openrouter_and_stays_c(monkeypatch):
     assert finding.ai_generation["status"] == "disabled"
     assert finding.p3_executables == []
     assert finding.fallback_used == "C"
-    assert finding.verification_level == "synthetic_simulation"
+    assert finding.verification_level == "recon_only"
+    assert finding.verification_level_reason == "no_scenarios_executed"
 
 
 def test_ia_true_without_key_falls_back_without_openrouter(monkeypatch):

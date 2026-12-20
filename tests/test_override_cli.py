@@ -327,8 +327,8 @@ def test_verification_fallback_c_finding_is_synthetic_candidate(tmp_path, monkey
     )
     assert finding.state == "candidate"
     assert finding.fallback_used == "C"
-    assert finding.verification_level == "synthetic_simulation"
-    assert finding.verification_level_reason == "real_protocol_sequence_required"
+    assert finding.verification_level == "recon_only"
+    assert finding.verification_level_reason == "no_scenarios_executed"
 
 
 def test_complete_research_path_can_reach_real_verification(tmp_path, monkeypatch):
@@ -424,5 +424,5 @@ def test_unimplemented_generated_runner_is_demoted_to_c(tmp_path, monkeypatch):
     )
     assert finding.state == "candidate"
     assert finding.fallback_used == "C"
-    assert finding.verification_level == "synthetic_simulation"
-    assert finding.verification_level_reason == "real_protocol_sequence_required"
+    assert finding.verification_level == "recon_only"
+    assert finding.verification_level_reason == "no_scenarios_executed"

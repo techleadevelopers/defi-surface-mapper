@@ -525,7 +525,7 @@ def load_env() -> dict:
         "SOLANA_VERIFY_IMAGE", "SOLANA_VERIFY_IMAGE_EXECUTABLE", "SOLANA_VERIFY_BASE_IMAGE",
         "SOLANA_CONFIG_PATH", "SOLANA_CONFIG", "SOLANA_VERIFY_DISABLE", "DOCKER_BIN", "DOCKER_CHECK_TIMEOUT_S",
         "SOLANA_VERIFY_MANIFEST_PATH", "CARGO_BUILD_SBF_BIN", "CARGO_BIN",
-        "CARGO_HOME", "RUSTUP_HOME", "SOLANA_PLATFORM_TOOLS_DIR", "HOME", "XDG_CACHE_HOME",
+        "CARGO_HOME", "RUSTUP_HOME", "SOLANA_PLATFORM_TOOLS_DIR", "SBF_SDK_PATH", "HOME", "XDG_CACHE_HOME",
         "SOLANA_ROOT", "PATH",
         "SOLSCAN_API_KEY", "SOLSCAN_AUTH_HEADER",
         "ENRICHMENT_FALLBACK_ORDER",
@@ -1013,8 +1013,13 @@ def cmd_recon(args, cfg, env):
         if not runtime_rpc and not (is_pool_provider and pool_resolution and pool_resolution.get("status") == "resolved"):
             rec = attach_source_intel(rec, source_env, cfg)
         classified_architecture = classify_architecture(rec)
-        rec["architecture"] = c.get("architecture") if c.get("architecture") not in (None, "", "unknown") \
+        explicit_architecture = c.get("architecture") not in (None, "", "unknown")
+        rec["architecture"] = c.get("architecture") if explicit_architecture \
             else classified_architecture
+        rec["architecture_basis"] = ("operator_input_unverified" if explicit_architecture else
+                                      "metadata_inference_unverified" if classified_architecture not in {"unknown", "token_only"}
+                                      else "not_verified")
+        rec["architecture_verified"] = bool(c.get("architecture_verified", False))
         rec["program_ids"] = list(dict.fromkeys(
             [item.get("program_id") or item.get("id") for item in (rec.get("programs") or [])
              if isinstance(item, dict) and (item.get("program_id") or item.get("id"))] +

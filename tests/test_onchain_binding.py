@@ -403,7 +403,7 @@ def test_local_build_permission_in_child_log_is_build_failed(monkeypatch):
                 handle.write("[package]\nname='x'\n")
             return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
         assert kwargs["env"]["CARGO_HOME"] == "/home/app/.cargo"
-        assert kwargs["env"]["RUSTUP_HOME"] == "/opt/rust/rustup"
+        assert kwargs["env"]["RUSTUP_HOME"] == "/home/app/.rustup"
         assert kwargs["env"]["SOLANA_PLATFORM_TOOLS_DIR"] == "/home/app/.cache/solana"
         assert kwargs["env"]["HOME"] == "/home/app"
         assert kwargs["env"]["XDG_CACHE_HOME"] == "/home/app/.cache"
@@ -443,6 +443,8 @@ def test_platform_tools_cargo_is_preferred_over_rustup_proxy(tmp_path):
     process_env = onchain_binding._build_process_env(
         env, "/opt/rust/cargo/bin/cargo", "/opt/solana/active_release/bin/cargo-build-sbf")
     assert str(bundle) in process_env["PATH"].split(os.pathsep)
+    assert process_env["CARGO"] == str(bundle / "cargo")
+    assert process_env["RUSTC"] == str(bundle / "rustc")
 
 
 def test_local_build_tool_outside_path_is_explicit(monkeypatch):

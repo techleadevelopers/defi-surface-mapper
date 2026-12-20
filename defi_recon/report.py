@@ -154,7 +154,8 @@ def terminal_scan_progress(finding: dict[str, Any], *, include_start: bool = Tru
     lines.append("\u2b22  Offensive engine")
     confidence = finding.get("hypothesis_quality")
     confidence_text = f"{float(confidence) * 100:.0f}/100" if isinstance(confidence, (int, float)) else "N/A"
-    lines.append(f"\u2b22  Scan complete. Severity={_first(finding.get('severity')).upper()} Kind={_first(finding.get('architecture')).upper()} Confidence={confidence_text} | Offensive: N/A")
+    kind = _first(finding.get("architecture")).upper() if finding.get("architecture_verified") is True else "UNKNOWN"
+    lines.append(f"\u2b22  Scan complete. Severity={_first(finding.get('severity')).upper()} Kind={kind} Confidence={confidence_text} | Offensive: N/A")
     lines.append(f"\u2219  Scan state: {_scan_state(finding)}")
     gates = finding.get("verification_gates") if isinstance(finding.get("verification_gates"), dict) else {}
     lines.append(f"\u2b22  Analysis summary: state={_first(finding.get('state'))} \u00b7 fallback_used={_first(finding.get('fallback_used'))} \u00b7 verification_level={_first(finding.get('verification_level'))} \u00b7 blocking={_csv(gates.get('blocking_reasons'))}")
@@ -201,7 +202,7 @@ def terminal_scan_report(finding: dict[str, Any], persisted: str | None = None) 
         "\u2500\u2500 Scan Report \u2500" + "\u2500" * 45,
         f"Protocol:        {_first(finding.get('protocol_id'))}",
         f"Program ID:      {_first((finding.get('program_ids') or [None])[0])}",
-        f"Architecture:    {_first(finding.get('architecture'))}",
+        f"Architecture:    {_first(finding.get('architecture'))} ({_first(finding.get('architecture_basis'), 'not_verified')})",
         f"Mode:            {_first(finding.get('autonomous_mode') or simulation.get('autonomous_mode'))}",
         f"Fork:            {_first(simulation.get('fork'))}",
     ]

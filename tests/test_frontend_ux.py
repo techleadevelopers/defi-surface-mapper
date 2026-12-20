@@ -35,6 +35,8 @@ def test_execution_collapses_setup_and_keeps_stepper_and_terminal_primary():
     assert 'id="progressCounter"' in INDEX
     assert 'id="retryButton"' in INDEX
     assert "showRuntimeError(event.error)" in APP
+    assert '"status": "running"' in (ROOT / "defi_recon" / "frontend.py").read_text(encoding="utf-8")
+    assert "Runtime calculando" in (ROOT / "defi_recon" / "frontend.py").read_text(encoding="utf-8")
 
 
 def test_complete_promotes_structured_report_and_collapses_logs():

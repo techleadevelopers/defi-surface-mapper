@@ -40,7 +40,7 @@ def test_rpc_summary_deduplicates_secondary_provider_ids():
         {"role": "secondary_2", "provider_id": "helius"},
         {"role": "secondary_3", "provider_id": "quicknode"},
     ]
-    summary = verification._rpc_provider_summary([], sources=sources)
+    summary = verification.summarize_rpc_diagnostics([], sources=sources)
     assert summary["secondary_providers"] == ["helius", "quicknode"]
 
 
@@ -49,3 +49,22 @@ def test_fallback_c_without_results_is_not_called_synthetic_simulation():
     assert verification_level_for_simulation(simulation) == (
         "recon_only", "no_scenarios_executed"
     )
+
+
+def test_executable_program_deployment_retains_program_account_type(monkeypatch):
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    program = {
+        "context": {"slot": 10},
+        "value": {"owner": source_intel.UPGRADEABLE_LOADER_ID,
+                   "executable": True, "data": ["", "base64"]},
+    }
+    monkeypatch.setattr(source_intel, "_rpc", lambda *_args: {"result": program})
+    result = source_intel.inspect_program_deployment("rpc", "PROGRAM")
+    assert result["account_type"] == "program_account"
+    assert result["program_account_executable"] is True

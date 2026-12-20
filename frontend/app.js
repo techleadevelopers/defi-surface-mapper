@@ -38,7 +38,7 @@ function setHealth(ok) {
   const dot = document.querySelector('#healthDot');
   const text = document.querySelector('#healthText');
   if (dot) dot.className = ok ? 'ok' : 'bad';
-  if (text) text.textContent = ok ? 'runtime conectado' : 'runtime indisponível';
+  if (text) text.textContent = 'API';
 }
 
 async function health() {

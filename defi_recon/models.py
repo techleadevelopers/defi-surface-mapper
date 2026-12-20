@@ -248,6 +248,8 @@ class FindingRecord:
     protocol_id: str
     hypothesis: str
     architecture: str = "unknown"
+    architecture_basis: str = "not_verified"
+    architecture_verified: bool = False
     program_ids: list[str] = field(default_factory=list)
     risk_surface: dict[str, Any] = field(default_factory=dict)
     contract_analysis: dict[str, Any] = field(default_factory=dict)
