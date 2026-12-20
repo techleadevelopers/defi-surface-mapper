@@ -5,6 +5,26 @@ solana_id_findings/
 new_mint_findings/
 *_findings/
 
+# artefatos locais de teste (Codex)
+findings_*.jsonl
+*.jsonl
+
+# binários/artefatos grandes
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+platform-tools*
+
+# logs e bancos locais
+*.log
+*.db
+*.sqlite
+
+# pastas de dados/volume
+data/
+volumes/
+
 # memoria/cursor da coleta
 solana_ids.txt
 new_mints.txt
