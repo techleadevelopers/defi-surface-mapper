@@ -29,7 +29,16 @@ from .phase2.token_contract_catalog import (
 )
 from .rpc_client import configured_rpc_sources, provider_health, rpc_request
 from .storage import append_jsonl
-from .visitor_security import admin_login, fork_token_valid, guard
+from . import fork_runs
+from .visitor_security import (
+    admin_login,
+    admin_logout,
+    audit_event,
+    audit_record,
+    authenticated_email,
+    fork_token_valid,
+    guard,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +46,29 @@ FRONTEND_DIR = ROOT / "frontend"
 _RUNS: dict[str, dict[str, Any]] = {}
 _RUNS_LOCK = threading.Lock()
 _FORK_RUNS: dict[str, dict[str, Any]] = {}
+
+
+def _reason_class(reason: Any) -> str:
+    value = str(reason or "").lower()
+    operational = ("fork_", "rpc_", "validator", "timeout", "handler_",
+                   "no_real_fork_transaction", "receipt_not_verified")
+    if value.startswith(operational) or "unavailable" in value or "transaction" in value:
+        return "operational_failure"
+    return "scenario_precondition"
+
+
+def _persist_fork_state(run_id: str) -> None:
+    with _RUNS_LOCK:
+        state = dict(_FORK_RUNS[run_id])
+    fork_runs.put(state)
+
+
+def _stored_fork_state(run_id: str) -> dict[str, Any] | None:
+    state = fork_runs.get(run_id)
+    if state is not None:
+        return state
+    with _RUNS_LOCK:
+        return dict(_FORK_RUNS[run_id]) if run_id in _FORK_RUNS else None
 
 
 def _jsonl(path: Path) -> list[dict[str, Any]]:
@@ -336,6 +368,11 @@ def _fork_test_worker(run_id: str, payload: dict[str, Any]) -> None:
                       "techniques_applied": techniques_applied([item]),
                       "evidence": evidence, "scenario": item}
         evidence = result["evidence"]
+        full_reason = result.get("reason") or evidence.get("reason") or "unspecified"
+        result["reason"] = full_reason
+        evidence["reason"] = evidence.get("reason") or full_reason
+        evidence["reason_full"] = str(evidence["reason"])
+        evidence["reason_type"] = _reason_class(evidence["reason"])
         evidence["logs_findings_refs"] = evidence.get("logs_findings_refs") or [finding_path.name]
         result["evidence"] = evidence
         result["evidence"]["tx_signature"] = evidence.get("tx_signature_or_hash")
@@ -356,9 +393,13 @@ def _fork_test_worker(run_id: str, payload: dict[str, Any]) -> None:
             "not_executable": "O cenário não pôde ser executado com evidência real.",
         }[result["status"]]
         append_jsonl(str(finding_path), result)
+        audit_record("/api/fork/test", "fork_test_complete", subject=payload.get("_auth_subject", "anonymous"),
+                     program_id=program_id, scenario_id=scenario_id,
+                     result=result["status"], reason=result.get("reason"))
         with _RUNS_LOCK:
             state = _FORK_RUNS[run_id]
             state.update(done=True, status=result["status"], result=result, evidence=result["evidence"])
+        _persist_fork_state(run_id)
     except Exception as exc:
         result = {"status": "not_executable", "reason": f"fork_test_error:{type(exc).__name__}",
                   "program_id": program_id, "architecture": architecture,
@@ -369,6 +410,12 @@ def _fork_test_worker(run_id: str, payload: dict[str, Any]) -> None:
         with _RUNS_LOCK:
             _FORK_RUNS[run_id].update(done=True, status="not_executable", result=result,
                                       evidence=result["evidence"], error=type(exc).__name__)
+        result["evidence"]["reason_full"] = result["evidence"].get("reason")
+        result["evidence"]["reason_type"] = "operational_failure"
+        _persist_fork_state(run_id)
+        audit_record("/api/fork/test", "fork_test_complete", subject=payload.get("_auth_subject", "anonymous"),
+                     program_id=program_id, scenario_id=scenario_id,
+                     result="not_executable", reason=result["reason"])
 
 
 def start_fork_test(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -384,8 +431,10 @@ def start_fork_test(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     run_id = f"fork-{uuid.uuid4().hex}"
     with _RUNS_LOCK:
         _FORK_RUNS[run_id] = {"run_id": run_id, "done": False, "status": "queued",
-                              "created_at": time.time(), "program_id": program_id,
+                              "created_at": time.time(), "expires_at": time.time() + fork_runs.ttl_seconds(),
+                              "program_id": program_id,
                               "architecture": architecture, "scenario_id": scenario_id}
+    _persist_fork_state(run_id)
     threading.Thread(target=_fork_test_worker, args=(run_id, payload), daemon=True).start()
     return 202, {"ok": True, "run_id": run_id, "status": "queued"}
 
@@ -436,9 +485,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/api/fork/status/"):
             run_id = path.split("/")[-1]
-            with _RUNS_LOCK:
-                state = _FORK_RUNS.get(run_id)
-                response = dict(state) if state else None
+            state = _stored_fork_state(run_id)
+            if state and fork_runs.is_expired(state):
+                self._send(410, json.dumps({"ok": False, "error": "run_expired", "run_id": run_id,
+                                            "message": "Este run expirou; execute /api/fork/test novamente."}, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+                return
+            response = dict(state) if state else None
             if response is None:
                 self._send(404, b'{"ok":false,"error":"run_not_found"}', "application/json; charset=utf-8")
             else:
@@ -450,16 +502,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/api/fork/evidence/"):
             run_id = path.split("/")[-1]
-            with _RUNS_LOCK:
-                state = _FORK_RUNS.get(run_id)
-                response = {"ok": True, "run_id": run_id,
-                            "status": state.get("status") if state else None,
-                            "evidence": state.get("result") if state and state.get("done") else None}
+            state = _stored_fork_state(run_id)
+            if state and fork_runs.is_expired(state):
+                self._send(410, json.dumps({"ok": False, "error": "run_expired", "run_id": run_id,
+                                            "message": "Este run expirou; execute /api/fork/test novamente."}, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+                return
+            response = {"ok": True, "run_id": run_id,
+                        "status": state.get("status") if state else None,
+                        "evidence": state.get("result") if state and state.get("done") else None}
             if state is None:
                 self._send(404, b'{"ok":false,"error":"run_not_found"}', "application/json; charset=utf-8")
             else:
                 self._send(200, json.dumps(response, ensure_ascii=False).encode("utf-8"),
                            "application/json; charset=utf-8")
+            return
+        if path == "/api/auth/me":
+            email = authenticated_email(self)
+            has_bearer = bool(self.headers.get("Authorization", "").lower().startswith("bearer "))
+            if has_bearer and not email:
+                self._send(401, b'{"ok":false,"authenticated":false,"error":"invalid_session"}',
+                           "application/json; charset=utf-8")
+                return
+            self._send(200, json.dumps({"ok": True, "authenticated": bool(email),
+                                       "email": email, "admin": bool(email)}, ensure_ascii=False).encode("utf-8"),
+                       "application/json; charset=utf-8")
             return
         self._send(404, b'{"error":"not_found"}', "application/json; charset=utf-8")
 
@@ -509,7 +575,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
-        if path not in {"/api/analyze", "/api/autonomous/runs", "/api/fork/test", "/api/admin/login"}:
+        if path not in {"/api/analyze", "/api/autonomous/runs", "/api/fork/test",
+                        "/api/admin/login", "/api/auth/login", "/api/auth/logout"}:
             self._send(404, b'{"error":"not_found"}', "application/json; charset=utf-8")
             return
         try:
@@ -519,7 +586,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError
-            if path == "/api/admin/login":
+            if path in {"/api/admin/login", "/api/auth/login"}:
                 identity = guard(self, path)[3]
                 ok, token = admin_login(str(payload.get("email") or ""),
                                         str(payload.get("password") or ""), identity)
@@ -527,7 +594,8 @@ class Handler(BaseHTTPRequestHandler):
                     status, result = 401, {"ok": False, "error": "invalid_credentials",
                                            "message": "E-mail ou senha inválidos."}
                 else:
-                    status, result = 200, {"ok": True, "token": token, "message": "Login realizado."}
+                    status, result = 200, {"ok": True, "token": token, "message": "Login realizado.",
+                                           "user": {"email": str(payload.get("email")).strip().lower(), "admin": True}}
             else:
                 allowed, status, result, _ = guard(self, path, fork=path.startswith("/api/fork/"))
                 if path.startswith("/api/fork/") and not fork_token_valid(self):
@@ -538,10 +606,22 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(status, json.dumps(result, ensure_ascii=False).encode("utf-8"),
                                "application/json; charset=utf-8")
                     return
-                if path == "/api/autonomous/runs":
+                if path == "/api/auth/logout":
+                    identity = guard(self, path)[3]
+                    ok = admin_logout(self, identity)
+                    status, result = 200, {"ok": True, "logged_out": ok}
+                elif path == "/api/autonomous/runs":
                     status, result = start_autonomous(payload)
+                    if authenticated_email(self) == os.environ.get("ADMIN_EMAIL", "admin@example.com").strip().lower():
+                        result["admin_bypass"] = True
+                    audit_event(self, "scan_started", program_id=payload.get("program_id"),
+                                architecture=payload.get("architecture"), result="started",
+                                admin_bypass=bool(result.get("admin_bypass")))
                 elif path == "/api/fork/test":
+                    payload["_auth_subject"] = authenticated_email(self) or "fork-token-user"
                     status, result = start_fork_test(payload)
+                    audit_event(self, "fork_test_started", program_id=payload.get("program_id"),
+                                scenario_id=payload.get("scenario_id"), result=result.get("status", "queued"))
                 else:
                     status, result = analyze(payload)
         except (ValueError, json.JSONDecodeError):

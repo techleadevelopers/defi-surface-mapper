@@ -9,6 +9,16 @@ const contextMeta = document.querySelector('#contextMeta');
 const contextNewAnalysis = document.querySelector('#contextNewAnalysis');
 const runtimeView = document.querySelector('#runtimeView');
 const stageRail = document.querySelector('#stageRail');
+const progressOutput = document.querySelector('#progressOutput');
+const logsDetails = document.querySelector('#logsDetails');
+const logCount = document.querySelector('#logCount');
+const findingReport = document.querySelector('#findingReport');
+const findingMetrics = document.querySelector('#findingMetrics');
+const findingState = document.querySelector('#findingState');
+const evidenceGrid = document.querySelector('#evidenceGrid');
+const blockingBox = document.querySelector('#blockingBox');
+const blockingReasons = document.querySelector('#blockingReasons');
+const originNotes = document.querySelector('#originNotes');
 const errorBanner = document.querySelector('#errorBanner');
 const runtimeError = document.querySelector('#runtimeError');
 const progressCounter = document.querySelector('#progressCounter');
@@ -25,6 +35,10 @@ const proofExport = document.querySelector('#proofExport');
 const proofEnvironment = document.querySelector('#proofEnvironment');
 const proofTotals = document.querySelector('#proofTotals');
 const proofTechniques = document.querySelector('#proofTechniques');
+const reportNewAnalysis = document.querySelector('#reportNewAnalysis');
+const apiOverlay = document.querySelector('#apiOverlay');
+const apiLink = document.querySelector('#apiLink');
+const apiClose = document.querySelector('#apiClose');
 
 const architectureLabels = {
   token_contract: 'Contrato de token',
@@ -57,6 +71,52 @@ let currentPayload = null;
 let finalEvent = null;
 let currentStage = null;
 let completed = false;
+let eventCount = 0;
+const AUTH_TOKEN_KEY = 'dehunt_token';
+let authUser = null;
+
+function storedAuthToken() {
+  return localStorage.getItem(AUTH_TOKEN_KEY) || '';
+}
+
+function setAuthState(user) {
+  authUser = user && (user.authenticated || user.admin) ? {...user, authenticated: true} : null;
+  if (signInLink) signInLink.textContent = authUser?.admin ? 'Admin' : 'Sign In';
+  if (signInLink) {
+    signInLink.title = authUser?.admin ? `Logout (${authUser.email})` : 'Sign In';
+    signInLink.setAttribute('aria-label', authUser?.admin ? `Logout (${authUser.email})` : 'Sign In');
+  }
+}
+
+function clearAuthToken() {
+  localStorage.removeItem(AUTH_TOKEN_KEY);
+  sessionStorage.removeItem('dehunt_admin_session');
+  setAuthState(null);
+}
+
+async function restoreAuthSession() {
+  const token = storedAuthToken();
+  if (!token) {
+    setAuthState(null);
+    return;
+  }
+  try {
+    const response = await fetch('/api/auth/me', {
+      headers: {Authorization: `Bearer ${token}`},
+      cache: 'no-store',
+    });
+    const result = await response.json();
+    if (response.status === 401 || (response.ok && !result.authenticated)) {
+      clearAuthToken();
+      return;
+    }
+    if (!response.ok) return;
+    setAuthState(result);
+  } catch (_) {
+    // Keep the token through a transient network failure; the next reload can
+    // validate it again. Invalid/expired sessions are removed on 401 above.
+  }
+}
 
 function setHealth(ok) {
   const dot = document.querySelector('#healthDot');
@@ -113,7 +173,24 @@ function updateStage(stage) {
 
 function addProgress(event) {
   if (event.type !== 'progress') return;
+  eventCount += 1;
+  const previous = progressOutput?.querySelector('.progress-line.active');
+  if (previous) previous.classList.remove('active');
   updateStage(event.stage);
+  if (!progressOutput) return;
+  const line = document.createElement('div');
+  line.className = 'progress-line active';
+  const message = value(event.message, 'Executando runtime…');
+  const icon = event.icon ? String(event.icon) : '';
+  if (icon && message.startsWith(icon)) {
+    const iconNode = document.createElement('span');
+    iconNode.className = 'progress-icon';
+    iconNode.textContent = icon;
+    line.append(iconNode, document.createTextNode(message.slice(icon.length)));
+  } else line.textContent = message;
+  progressOutput.appendChild(line);
+  progressOutput.scrollTop = progressOutput.scrollHeight;
+  if (logCount) logCount.textContent = `${eventCount} ${eventCount === 1 ? 'evento' : 'eventos'}`;
 }
 
 function showExecution(payload) {
@@ -126,9 +203,14 @@ function showExecution(payload) {
   if (contextProgram) contextProgram.textContent = value(payload.program_id);
   if (contextMeta) contextMeta.textContent = [architectureLabels[payload.architecture] || 'Não disponível', payload.protocol].filter(Boolean).join(' · ');
   runtimeView.hidden = false;
+  if (findingReport) findingReport.hidden = true;
   if (errorBanner) errorBanner.hidden = true;
   currentStage = null;
   resetStages();
+  eventCount = 0;
+  if (progressOutput) progressOutput.textContent = '';
+  if (logCount) logCount.textContent = '0 eventos';
+  if (logsDetails) logsDetails.open = true;
   if (techniqueSummary) techniqueSummary.hidden = true;
   if (techniqueSummaryList) techniqueSummaryList.textContent = '';
   if (proofButton) proofButton.hidden = true;
@@ -148,6 +230,7 @@ function showSetup() {
   if (setupGhost) setupGhost.hidden = false;
   if (contextBar) contextBar.hidden = true;
   runtimeView.hidden = true;
+  if (findingReport) findingReport.hidden = true;
   if (proofOverlay) proofOverlay.hidden = true;
   if (errorBanner) errorBanner.hidden = true;
   errorBox.textContent = '';
@@ -161,17 +244,26 @@ function renderFinding(event) {
   const techniques = Array.isArray(finding.techniques_applied) ? finding.techniques_applied : [];
   if (techniqueSummary && techniqueSummaryList) {
     techniqueSummaryList.textContent = '';
+    const grouped = new Map();
     techniques.forEach(item => {
+      const label = item.label || 'Verificação de segurança';
+      const state = item.status || 'not_executable';
+      const reason = item.reason ? String(item.reason).replaceAll('_', ' ') : 'Motivo não disponível';
+      const key = `${label}|${state}|${reason}`;
+      const current = grouped.get(key) || { label, state, reason, count: 0 };
+      current.count += 1;
+      grouped.set(key, current);
+    });
+    grouped.forEach(item => {
       const row = document.createElement('div');
       row.className = 'technique-summary-row';
       const label = document.createElement('span');
-      label.textContent = item.label || 'Verificação de segurança';
+      label.textContent = item.label + (item.count > 1 ? ` (${item.count})` : '');
       const status = document.createElement('strong');
-      const state = item.status || 'not_executable';
-      status.className = `technique-summary-status ${state}`;
-      status.textContent = techniqueStatusLabels[state] || 'não disponível';
+      status.className = `technique-summary-status ${item.state}`;
+      status.textContent = techniqueStatusLabels[item.state] || 'não disponível';
       const reason = document.createElement('small');
-      reason.textContent = item.reason ? String(item.reason).replaceAll('_', ' ') : 'Motivo não disponível';
+      reason.textContent = `Motivo: ${item.reason}`;
       row.append(label, status, reason);
       techniqueSummaryList.appendChild(row);
     });
@@ -179,9 +271,30 @@ function renderFinding(event) {
     techniqueSummary.hidden = !techniques.length;
   }
 
+  const state = value(event.scan_state || finding.scan_state, 'não avaliado').replaceAll('_', ' ');
+  if (findingState) { findingState.textContent = state; findingState.className = `status-pill ${state.replaceAll(' ', '_')}`; }
+  if (findingMetrics) {
+    findingMetrics.textContent = '';
+    const addMetric = (label, content) => { const item = document.createElement('div'); item.className = 'metric'; item.innerHTML = '<span></span><strong></strong>'; item.querySelector('span').textContent = label; item.querySelector('strong').textContent = value(content, 'não avaliado'); findingMetrics.appendChild(item); };
+    addMetric('Situação', state);
+    addMetric('Severidade', String(event.severity || finding.severity || 'informativa').replaceAll('_', ' '));
+    addMetric('Explorações confirmadas', event.confirmed_exploits ?? finding.confirmed_exploits ?? 0);
+  }
+  if (evidenceGrid) {
+    evidenceGrid.textContent = '';
+    const provenance = finding.evidence_provenance || {};
+    [['Descoberta', finding.program_ids || finding.resolution_source ? 'disponível' : 'não avaliada'], ['Proveniência', provenance.status || 'não avaliada'], ['Validação no fork', finding.simulation?.status || finding.fork_receipt?.status || 'não executada']].forEach(([label, content]) => { const item = document.createElement('div'); item.className = 'evidence-item'; item.innerHTML = '<span></span><strong></strong>'; item.querySelector('span').textContent = label; item.querySelector('strong').textContent = String(content).replaceAll('_', ' '); evidenceGrid.appendChild(item); });
+  }
+  const rawReasons = [...(finding.verification_gates?.blocking_reasons || []), ...(finding.evidence_provenance?.reasons || [])].map(String).map(reason => humanReason(reason));
+  const reasons = [...new Set(rawReasons)];
+  if (blockingReasons && blockingBox) { blockingReasons.textContent = ''; reasons.forEach(reason => { const item = document.createElement('span'); item.className = 'reason-badge'; item.textContent = reason; blockingReasons.appendChild(item); }); blockingBox.hidden = !reasons.length; }
+  if (originNotes) { originNotes.textContent = ''; const note = document.createElement('p'); note.textContent = humanReason(finding.resolution_source || finding.evidence_provenance?.source || 'Origem não informada'); originNotes.appendChild(note); }
+
   finalEvent = event;
   if (proofButton) proofButton.hidden = false;
   completed = true;
+  if (findingReport) findingReport.hidden = false;
+  if (logsDetails) logsDetails.open = true;
   if (errorBanner) errorBanner.hidden = true;
 
   if (currentStage) {
@@ -210,8 +323,13 @@ function forkReceipt() {
 function renderForkProof() {
   const receipt = forkReceipt();
   const totals = receipt.totals || {};
+  const forkStart = receipt.fork_start || {};
+  const forkMessage = forkStart.started === true
+    ? (totals.transactions_executed ? 'Fork real iniciado; receipts RPC capturadas.' : 'Fork real iniciado, mas nenhuma transacao foi enviada: adaptador ausente.')
+    : `Fork real nao acionado: ${humanReason(forkStart.reason || 'fork_local_unavailable')}`;
   if (proofEnvironment) proofEnvironment.textContent = `Ambiente: ${receipt.environment || 'Cópia local do fork'} · Rede: ${receipt.network || 'mainnet beta'} · Bloco de referência: ${receipt.reference_slot ?? 'Não disponível'} · Arquivo: ${finalEvent?.finding_path || 'findings_program.jsonl'}`;
   if (proofTotals) proofTotals.textContent = `Tentados ${totals.attempted || 0} · Confirmados ${totals.confirmed || 0} · Inconclusivos ${totals.inconclusive || 0} · Não executáveis ${totals.not_executable || 0} · Não aplicáveis ${totals.not_applicable || 0} · Transações ${totals.transactions_executed || 0}`;
+  if (proofTotals) proofTotals.textContent = `${forkMessage} | ${proofTotals.textContent}`;
   if (proofTechniques) {
     proofTechniques.textContent = '';
     (receipt.techniques || []).forEach(item => {
@@ -321,6 +439,12 @@ form.addEventListener('submit', event => {
 });
 
 if (contextNewAnalysis) contextNewAnalysis.addEventListener('click', showSetup);
+if (reportNewAnalysis) reportNewAnalysis.addEventListener('click', showSetup);
+function openApi() { if (apiOverlay) apiOverlay.hidden = false; }
+function closeApi() { if (apiOverlay) apiOverlay.hidden = true; }
+apiLink?.addEventListener('click', openApi);
+apiClose?.addEventListener('click', closeApi);
+apiOverlay?.addEventListener('click', event => { if (event.target === apiOverlay) closeApi(); });
 
 document.querySelector('#retryButton')?.addEventListener('click', () => {
   if (currentPayload) {
@@ -366,5 +490,92 @@ async function visitorSignals() {
   const bytes = new TextEncoder().encode(raw);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   const fingerprint = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
-  return {'X-Visitor-Fingerprint': fingerprint, 'X-Visitor-Viewport': `${innerWidth}x${innerHeight}`};
+  const signals = {'X-Visitor-Fingerprint': fingerprint, 'X-Visitor-Viewport': `${innerWidth}x${innerHeight}`};
+  const session = storedAuthToken();
+  if (session) signals.Authorization = `Bearer ${session}`;
+  return signals;
 }
+
+// The supplied sign-in design uses these hooks for its animated border noise.
+function generateNoise(element, type) {
+  if (type === 'input') element.closest('.editor-field')?.classList.add('is-focused');
+  if (type === 'button') element.classList.add('is-hovered');
+}
+
+function removeNoise(element, type) {
+  if (type === 'input') element.closest('.editor-field')?.classList.remove('is-focused');
+  if (type === 'button') element.classList.remove('is-hovered');
+}
+
+const signInOverlay = document.querySelector('#signInOverlay');
+const signInLink = document.querySelector('#signInLink');
+const signInClose = document.querySelector('#signInClose');
+const signInForm = document.querySelector('#signInForm');
+const signInMessage = document.querySelector('#signInMessage');
+const registerLink = document.querySelector('#registerLink');
+const registerForm = document.querySelector('#registerForm');
+const registerMessage = document.querySelector('#registerMessage');
+function openSignIn() {
+  signInForm.hidden = false;
+  registerForm.hidden = true;
+  registerLink.hidden = false;
+  document.querySelector('#signInTitle').textContent = 'Login';
+  signInOverlay.hidden = false;
+  document.querySelector('#signInName')?.focus();
+}
+function closeSignIn() { signInOverlay.hidden = true; }
+signInLink?.addEventListener('click', async () => {
+  if (!authUser?.admin) {
+    openSignIn();
+    return;
+  }
+  const token = storedAuthToken();
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', ...(token ? {Authorization: `Bearer ${token}`} : {})},
+      body: '{}',
+    });
+  } finally {
+    clearAuthToken();
+  }
+});
+signInClose?.addEventListener('click', closeSignIn);
+signInOverlay?.addEventListener('click', event => { if (event.target === signInOverlay) closeSignIn(); });
+registerLink?.addEventListener('click', () => {
+  signInForm.hidden = true;
+  registerLink.hidden = true;
+  registerForm.hidden = false;
+  document.querySelector('#signInTitle').textContent = 'Register';
+  document.querySelector('#registerEmail')?.focus();
+});
+registerForm?.addEventListener('submit', event => {
+  event.preventDefault();
+  registerMessage.textContent = 'Registration is not enabled for visitor accounts yet.';
+});
+signInForm?.addEventListener('submit', async event => {
+  event.preventDefault();
+  signInMessage.className = 'sign-in-message';
+  signInMessage.textContent = 'Signing in…';
+  const formData = new FormData(signInForm);
+  try {
+    const signals = await visitorSignals();
+    const response = await fetch('/api/admin/login', {
+      method: 'POST', headers: {'Content-Type': 'application/json', ...signals},
+      body: JSON.stringify({email: formData.get('email'), password: formData.get('password')})
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message || 'Unable to sign in.');
+    localStorage.setItem(AUTH_TOKEN_KEY, result.token);
+    sessionStorage.removeItem('dehunt_admin_session');
+    setAuthState(result.user || {authenticated: true, admin: true, email: formData.get('email')});
+    signInMessage.className = 'sign-in-message success';
+    signInMessage.textContent = 'Signed in.';
+    signInLink.textContent = 'Admin';
+    setTimeout(closeSignIn, 500);
+  } catch (error) {
+    signInMessage.textContent = error.message || 'Unable to sign in.';
+  }
+});
+
+restoreAuthSession();

@@ -25,13 +25,15 @@ from http.server import BaseHTTPRequestHandler
 
 
 ROOT = Path(__file__).resolve().parents[1]
-AUDIT_PATH = Path(os.environ.get("VISITOR_AUDIT_LOG", str(ROOT / "visitor_security_audit.jsonl")))
+_audit_default = (Path(os.environ["RAILWAY_VOLUME_MOUNT_PATH"]) / "visitor_security_audit.jsonl"
+                  if os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") else ROOT / "visitor_security_audit.jsonl")
+AUDIT_PATH = Path(os.environ.get("VISITOR_AUDIT_LOG", str(_audit_default)))
 _LOCK = threading.RLock()
 _WINDOWS: dict[str, deque[float]] = defaultdict(deque)
 _FAILURES: dict[str, deque[float]] = defaultdict(deque)
 _PENALTIES: dict[str, tuple[int, float]] = {}
 _IDENTITIES: dict[str, deque[tuple[float, str, str]]] = defaultdict(deque)
-_SESSIONS: dict[str, tuple[float, str]] = {}
+_REVOKED_SESSIONS: set[str] = set()
 
 
 def _int_env(name: str, default: int) -> int:
@@ -44,6 +46,10 @@ def _int_env(name: str, default: int) -> int:
 def _hash(value: str) -> str:
     salt = os.environ.get("VISITOR_HASH_SALT", "defi-recon-visitor")
     return hashlib.sha256((salt + value).encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def _safe_compare(left: str, right: str) -> bool:
+    return hmac.compare_digest(left.encode("utf-8", "replace"), right.encode("utf-8", "replace"))
 
 
 def _audit(event: str, identity: dict[str, Any], **details: Any) -> None:
@@ -100,7 +106,7 @@ def identity_for(handler: BaseHTTPRequestHandler, route: str) -> dict[str, Any]:
 
 
 def _admin_email() -> str:
-    return os.environ.get("ADMIN_EMAIL", "paulo@dehunt.com").strip().lower()
+    return os.environ.get("ADMIN_EMAIL", "admin@example.com").strip().lower()
 
 
 def _verify_password(password: str, encoded: str) -> bool:
@@ -112,18 +118,60 @@ def _verify_password(password: str, encoded: str) -> bool:
         digest = "sha256" if parts[0].endswith("256") else "sha512"
         try:
             actual = hashlib.pbkdf2_hmac(digest, password.encode(), parts[2].encode(), int(parts[1]))
-            return hmac.compare_digest(base64.b64encode(actual).decode(), parts[3]) or \
-                hmac.compare_digest(actual.hex(), parts[3])
+            return _safe_compare(base64.b64encode(actual).decode(), parts[3]) or \
+                _safe_compare(actual.hex(), parts[3])
         except (ValueError, TypeError):
             return False
     if encoded.startswith("sha256$"):
-        return hmac.compare_digest(hashlib.sha256(password.encode()).hexdigest(), encoded[7:])
+        return _safe_compare(hashlib.sha256(password.encode()).hexdigest(), encoded[7:])
     # crypt supports bcrypt/$2b$ on Railway Linux without adding a dependency.
     try:
         import crypt  # type: ignore
-        return hmac.compare_digest(crypt.crypt(password, encoded), encoded)
+        return _safe_compare(crypt.crypt(password, encoded), encoded)
     except (ImportError, OSError):
         return False
+
+
+def _session_secret() -> bytes:
+    return os.environ.get("AUTH_SECRET", "").encode("utf-8")
+
+
+def _signed_session(email: str) -> str | None:
+    secret = _session_secret()
+    if not secret:
+        return None
+    expires = int(time.time()) + _int_env("ADMIN_SESSION_TTL_SECONDS", 86400)
+    nonce = secrets.token_urlsafe(18)
+    payload = f"{email.strip().lower()}|{expires}|{nonce}"
+    encoded = base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+    signature = hmac.new(secret, encoded.encode(), hashlib.sha256).hexdigest()
+    return f"{encoded}.{signature}"
+
+
+def _session_email(token: str) -> str | None:
+    secret = _session_secret()
+    if not secret or not token or "." not in token:
+        return None
+    encoded, signature = token.rsplit(".", 1)
+    expected = hmac.new(secret, encoded.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
+        email, expires, nonce = raw.split("|", 2)
+        if not nonce or int(expires) <= time.time():
+            return None
+    except (ValueError, UnicodeDecodeError):
+        return None
+    with _LOCK:
+        if token in _REVOKED_SESSIONS:
+            return None
+    return email.lower()
+
+
+def _bearer(handler: BaseHTTPRequestHandler) -> str:
+    header = handler.headers.get("Authorization", "")
+    return header[7:].strip() if header.lower().startswith("bearer ") else ""
 
 
 def admin_login(email: str, password: str, identity: dict[str, Any]) -> tuple[bool, str | None]:
@@ -134,31 +182,47 @@ def admin_login(email: str, password: str, identity: dict[str, Any]) -> tuple[bo
             _FAILURES[identity["ip_hash"]].append(time.time())
             _audit("admin_login_failed", identity, reason="invalid_credentials")
             return False, None
-        token = secrets.token_urlsafe(32)
-        _SESSIONS[token] = (time.time() + _int_env("ADMIN_SESSION_TTL_SECONDS", 86400), email.lower())
+        token = _signed_session(email)
+        if not token:
+            _audit("admin_login_failed", identity, reason="auth_secret_missing")
+            return False, None
         _audit("admin_login_success", identity, subject=email.lower())
         return True, token
 
 
 def is_admin(handler: BaseHTTPRequestHandler) -> bool:
-    header = handler.headers.get("Authorization", "")
-    token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    token = _bearer(handler)
     cookie = handler.headers.get("Cookie", "")
     if not token:
         match = re.search(r"(?:^|;\s*)admin_session=([^;]+)", cookie)
         token = match.group(1) if match else ""
+    return _session_email(token) == _admin_email()
+
+
+def authenticated_email(handler: BaseHTTPRequestHandler) -> str | None:
+    token = _bearer(handler)
+    if not token:
+        match = re.search(r"(?:^|;\s*)admin_session=([^;]+)", handler.headers.get("Cookie", ""))
+        token = match.group(1) if match else ""
+    return _session_email(token)
+
+
+def admin_logout(handler: BaseHTTPRequestHandler, identity: dict[str, Any]) -> bool:
+    token = _bearer(handler)
+    if not token:
+        match = re.search(r"(?:^|;\s*)admin_session=([^;]+)", handler.headers.get("Cookie", ""))
+        token = match.group(1) if match else ""
+    email = _session_email(token)
+    if not email:
+        return False
     with _LOCK:
-        session = _SESSIONS.get(token)
-        if not session:
-            return False
-        if session[0] <= time.time():
-            _SESSIONS.pop(token, None)
-            return False
-        return session[1] == _admin_email()
+        _REVOKED_SESSIONS.add(token)
+    _audit("admin_logout", identity, subject=email)
+    return True
 
 
 def _trim(queue: deque[float], now: float, seconds: int) -> None:
-    while queue and queue[0] <= now - seconds:
+    while queue and (queue[0][0] if isinstance(queue[0], tuple) else queue[0]) <= now - seconds:
         queue.popleft()
 
 
@@ -166,7 +230,8 @@ def guard(handler: BaseHTTPRequestHandler, route: str, *, fork: bool = False) ->
     identity = identity_for(handler, route)
     admin = is_admin(handler)
     now = time.time()
-    key = identity["ip_hash"] + ":" + str(identity.get("fingerprint_hash") or "none")
+    bearer_hash = _hash(_bearer(handler)) if _bearer(handler) else "none"
+    key = identity["ip_hash"] + ":" + str(identity.get("fingerprint_hash") or "none") + ":" + bearer_hash
     with _LOCK:
         identity_queue = _IDENTITIES[key]
         _trim(identity_queue, now, 3600)
@@ -183,10 +248,13 @@ def guard(handler: BaseHTTPRequestHandler, route: str, *, fork: bool = False) ->
         window = 60
         limit = _int_env("VISITOR_RATE_LIMIT_PER_MINUTE", 20)
         if fork:
-            limit = _int_env("FORK_RATE_LIMIT_PER_MINUTE", 5)
+            read_route = route.startswith("/api/fork/status/") or route.startswith("/api/fork/evidence/")
+            limit = _int_env("FORK_READ_RATE_LIMIT_PER_MINUTE", 120) if read_route else _int_env("FORK_RATE_LIMIT_PER_MINUTE", 5)
         elif handler.headers.get("Authorization", "").lower().startswith("bearer "):
             limit = _int_env("AUTH_RATE_LIMIT_PER_MINUTE", 120)
-        bucket = _WINDOWS[key + (":fork" if fork else ":api")]
+        # The primary quota is per IP.  The fingerprint is an additional
+        # signal, never a way to evade an IP quota by rotating browser state.
+        bucket = _WINDOWS[identity["ip_hash"] + (":fork" if fork else ":api")]
         _trim(bucket, now, window)
         if len(bucket) >= limit:
             level = 1 if len(bucket) < limit * 2 else 2
@@ -209,5 +277,12 @@ def fork_token_valid(handler: BaseHTTPRequestHandler) -> bool:
     expected = os.environ.get("FORK_TEST_TOKEN", "").strip()
     header = handler.headers.get("Authorization", "")
     return bool(expected and header.lower().startswith("bearer ") and
-                hmac.compare_digest(header[7:].strip(), expected))
+                _safe_compare(header[7:].strip(), expected))
 
+
+def audit_event(handler: BaseHTTPRequestHandler, event: str, **details: Any) -> None:
+    _audit(event, identity_for(handler, handler.path), subject=authenticated_email(handler) or "anonymous", **details)
+
+
+def audit_record(route: str, event: str, **details: Any) -> None:
+    _audit(event, {"route": route, "ip_hash": None, "fingerprint_hash": None}, **details)

@@ -116,10 +116,10 @@ RUN useradd --create-home --shell /bin/bash app \
     && chown -R app:app /app /home/app
 RUN mkdir -p /tmp/verifier-home /tmp/verifier-home/.cargo /tmp/verifier-home/.rustup /tmp/verifier-home/.cache \
     && chown -R app:app /tmp/verifier-home
-USER app
+USER root
 
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)"
 
-CMD ["sh", "-c", "exec python -m defi_recon.cli serve --host 0.0.0.0 --port ${PORT:-8080}"]
+CMD ["sh", "-c", "mkdir -p /data && chown -R app:app /data && exec su -s /bin/sh app -c 'exec python -m defi_recon.cli serve --host 0.0.0.0 --port ${PORT:-8080}'"]

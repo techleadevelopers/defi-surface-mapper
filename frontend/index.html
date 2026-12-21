@@ -10,7 +10,11 @@
   <main class="shell" id="appShell" data-ui-state="setup">
     <div class="topbar">
       <span class="topbar-label">DeHunt Analysis</span>
-      <div class="health"><span id="healthText">API</span></div>
+      <div class="topbar-actions">
+        <a class="sign-in-link" href="/docs">Docs</a>
+        <button id="signInLink" class="sign-in-link" type="button">Sign In</button>
+        <div class="health"><span id="healthText">API</span></div>
+      </div>
     </div>
 
     <section class="stage-shell">
@@ -103,19 +107,35 @@
           </span>
         </div>
 
-        <section id="techniqueSummary" class="technique-summary" hidden aria-live="polite">
-          <div class="technique-summary-heading">
-            <span class="section-label">TÉCNICAS AVALIADAS</span>
-            <span id="techniqueSummaryCount">0 técnicas</span>
-          </div>
-          <div id="techniqueSummaryList" class="technique-summary-list"></div>
-        </section>
-
         <div id="errorBanner" class="error-banner" hidden>
           <strong>The runtime hit an error.</strong>
           <span id="runtimeError"></span>
           <button id="retryButton" class="retry-button" type="button">Retry</button>
         </div>
+
+        <details id="logsDetails" class="logs-panel" open>
+          <summary>Logs do scan <span id="logCount">0 eventos</span></summary>
+          <div id="progressOutput" class="progress-feed" role="log" aria-live="polite" aria-atomic="false"></div>
+        </details>
+
+        <section id="findingReport" class="card finding-report" hidden>
+          <div class="report-heading">
+            <div><span class="overline">RELATÓRIO FINAL</span><h3>Resumo da análise</h3></div>
+            <span id="findingState" class="status-pill"></span>
+          </div>
+          <div id="findingMetrics" class="metric-grid"></div>
+          <div class="report-section"><span class="section-label">EVIDÊNCIAS</span><div id="evidenceGrid" class="evidence-grid"></div></div>
+          <div id="blockingBox" class="blocking-box" hidden><span class="section-label">PONTOS QUE IMPEDIRAM A ANÁLISE</span><div id="blockingReasons" class="reason-list"></div></div>
+          <div class="report-section"><span class="section-label">OBSERVAÇÕES DE ORIGEM</span><div id="originNotes" class="origin-notes"></div></div>
+          <details id="techniqueSummary" class="technique-summary" hidden>
+            <summary class="technique-summary-heading"><span class="section-label">TÉCNICAS APLICADAS</span><span id="techniqueSummaryCount">0 técnicas</span></summary>
+            <div id="techniqueSummaryList" class="technique-summary-list"></div>
+          </details>
+          <div class="report-actions">
+            <button id="exportButton" class="secondary-button" type="button">Exportar JSON</button>
+            <button id="reportNewAnalysis" class="primary-button compact-button" type="button">Nova análise</button>
+          </div>
+        </section>
 
       </section>
 
@@ -142,6 +162,96 @@
       <span class="footer-text">Blockchain Security</span>
     </footer>
   </main>
+  <div id="signInOverlay" class="sign-in-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="signInTitle">
+    <div class="container sign-in-container">
+      <button id="signInClose" class="sign-in-close" type="button" aria-label="Close">×</button>
+      <h1 id="signInTitle">Login</h1>
+      <form id="signInForm">
+        <div class="editor-field editor-field__textbox">
+          <div class="editor-field__label-container"><label class="editor-field__label" for="signInName">E-mail</label></div>
+          <div class="editor-field__container"><input id="signInName" name="email" type="text" class="editor-field__input" autocomplete="username" required onfocus="generateNoise(this, 'input')" onblur="removeNoise(this, 'input')"></div>
+          <span class="editor-field__bottom"></span><div class="editor-field__noise"></div>
+        </div>
+        <div class="editor-field editor-field__textbox">
+          <div class="editor-field__label-container"><label class="editor-field__label" for="signInPassword">Password</label></div>
+          <div class="editor-field__container"><input id="signInPassword" name="password" type="password" class="editor-field__input" autocomplete="current-password" required onfocus="generateNoise(this, 'input')" onblur="removeNoise(this, 'input')"></div>
+          <span class="editor-field__bottom"></span><div class="editor-field__noise"></div>
+        </div>
+        <button class="btn btn--primary sign-in-button" type="submit" onmouseover="generateNoise(this, 'button')" onmouseout="removeNoise(this, 'button')">
+          <span class="btn__container">Login</span><span class="btn__bottom"></span><span class="btn__noise"></span>
+        </button>
+        <p id="signInMessage" class="sign-in-message" role="alert"></p>
+      </form>
+      <button id="registerLink" class="register-link" type="button">Register</button>
+      <form id="registerForm" hidden>
+        <div class="editor-field editor-field__textbox">
+          <div class="editor-field__label-container"><label class="editor-field__label" for="registerEmail">E-mail</label></div>
+          <div class="editor-field__container"><input id="registerEmail" name="email" type="email" class="editor-field__input" autocomplete="email" required></div>
+          <span class="editor-field__bottom"></span><div class="editor-field__noise"></div>
+        </div>
+        <div class="editor-field editor-field__textbox">
+          <div class="editor-field__label-container"><label class="editor-field__label" for="registerFullName">Nome completo</label></div>
+          <div class="editor-field__container"><input id="registerFullName" name="full_name" type="text" class="editor-field__input" autocomplete="name" required></div>
+          <span class="editor-field__bottom"></span><div class="editor-field__noise"></div>
+        </div>
+        <div class="editor-field editor-field__textbox">
+          <div class="editor-field__label-container"><label class="editor-field__label" for="registerPassword">Password</label></div>
+          <div class="editor-field__container"><input id="registerPassword" name="password" type="password" class="editor-field__input" autocomplete="new-password" required></div>
+          <span class="editor-field__bottom"></span><div class="editor-field__noise"></div>
+        </div>
+        <button class="btn btn--primary sign-in-button" type="submit"><span class="btn__container">Create account</span><span class="btn__bottom"></span></button>
+        <p id="registerMessage" class="sign-in-message" role="alert"></p>
+      </form>
+    </div>
+  </div>
+  <div id="apiOverlay" class="api-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="apiTitle">
+    <section class="api-dialog">
+      <div class="api-heading">
+        <div><span class="overline">DEHUNT DEVELOPER API</span><h1 id="apiTitle">Como usar a API</h1></div>
+        <button id="apiClose" class="secondary-button compact-button" type="button">Fechar</button>
+      </div>
+      <p class="api-lead">Instale o pacote oficial e conecte sua aplicação ao runtime DeHunt.</p>
+
+      <section class="api-product-guide">
+        <div class="api-product-url"><span>Servidor DeHunt</span><code>https://dehunt-production.up.railway.app/</code></div>
+        <h2>Instalação</h2>
+        <pre><code>npm install dehunt-defi</code></pre>
+
+        <h2>Configuração</h2>
+        <pre><code>DEHUNT_API_URL=https://dehunt-production.up.railway.app/
+DEHUNT_ADMIN_EMAIL=paulo@dehunt.com
+DEHUNT_ADMIN_PASSWORD=sua-senha</code></pre>
+
+        <h2>Executar uma análise</h2>
+        <pre><code>import { DeHunt } from "dehunt-defi";
+
+const dehunt = new DeHunt({
+  baseUrl: "https://dehunt-production.up.railway.app/",
+  email: process.env.DEHUNT_ADMIN_EMAIL,
+  password: process.env.DEHUNT_ADMIN_PASSWORD,
+});
+
+const run = await dehunt.analysis.start({
+  programId: "SEU_PROGRAM_ID_SOLANA",
+  architecture: "token_contract",
+  repository: "https://github.com/org/protocol",
+  dryRun: true,
+});
+
+for await (const event of dehunt.analysis.events(run.runId)) {
+  console.log(event);
+}</code></pre>
+
+        <h2>Arquiteturas disponíveis</h2>
+        <div class="api-product-tags"><code>token_contract</code><code>amm</code><code>lending_cdp</code><code>stake_pool</code><code>bridge</code><code>launchpad</code></div>
+
+        <h2>Resultado</h2>
+        <p>O método <code>analysis.start()</code> retorna o identificador da execução. O fluxo de eventos informa o progresso e termina com o relatório final da análise.</p>
+        <p class="api-product-note">Mantenha a senha em variáveis de ambiente. O pacote usa a URL real do servidor DeHunt e não exige configuração de servidor local.</p>
+      </section>
+
+    </section>
+  </div>
   <script src="/app.js"></script>
 </body>
 </html>

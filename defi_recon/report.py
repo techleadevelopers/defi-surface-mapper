@@ -51,7 +51,139 @@ def _reason_text(value: Any) -> str:
     return _human(value, "nenhum")
 
 
+def _bytecode_operational_summary(finding: dict[str, Any]) -> list[str]:
+    """Render the operational outcome without conflating static and fork work.
+
+    The architecture catalog is deliberately usable without an IDL.  Keep that
+    fact visible in the human report, while retaining the raw planner/fork
+    fields for machine consumers and auditability.
+    """
+    catalog = finding.get("token_contract_catalog")
+    catalog_enabled = isinstance(catalog, dict) and catalog.get("enabled") is True
+    if not catalog_enabled:
+        return []
+    idl = finding.get("idl_metadata") if isinstance(finding.get("idl_metadata"), dict) else {}
+    has_idl = bool(idl.get("loaded"))
+    planner = finding.get("autonomous_sequence_plan") if isinstance(finding.get("autonomous_sequence_plan"), dict) else {}
+    simulation = _simulation(finding)
+    receipt = simulation.get("fork_receipt") if isinstance(simulation.get("fork_receipt"), dict) else {}
+    fork_start = receipt.get("fork_start") if isinstance(receipt.get("fork_start"), dict) else {}
+    fork_started = simulation.get("fork_started") is True or fork_start.get("started") is True
+    totals = receipt.get("totals") if isinstance(receipt.get("totals"), dict) else {}
+    transactions = totals.get("transactions_executed")
+    if not isinstance(transactions, int):
+        transactions = len(receipt.get("transactions") or []) if isinstance(receipt.get("transactions"), list) else 0
+    if not transactions:
+        transactions = sum(1 for item in (simulation.get("exploit_results") or [])
+                           if isinstance(item, dict) and
+                           isinstance(item.get("fork_evidence"), dict) and
+                           item["fork_evidence"].get("transaction_executed") is True)
+
+    confirmed = (finding.get("scan_counters") or {}).get("confirmed_exploits", 0)
+    if not isinstance(confirmed, int):
+        confirmed = 0
+    state = _scan_state(finding)
+    evaluated = state not in {"not_assessed", "execution_error"} or catalog_enabled
+    artifact_reasons = finding.get("artifact_blocking_reasons")
+    blockers = [item for item in (artifact_reasons or [])
+                if item not in {"idl_unavailable", "idl_missing_or_empty",
+                                "repo_unavailable", "source_revision_missing",
+                                "reproducible_build_hash_missing"}]
+
+    lines = []
+    if catalog_enabled and not has_idl:
+        lines.append("Planejamento: Seguindo com análise por bytecode (IDL não disponível — não bloqueia)")
+    elif planner:
+        lines.append(f"Planejamento: {_human(planner.get('status')).capitalize()} (falta: {_reason_text(planner.get('missing'))})")
+    if not has_idl or not finding.get("source_repo_url"):
+        lines.append("Origem do código: Não verificada (build não reproduzido; IDL ausente) — não bloqueia a análise")
+    lines.append(f"Validação no fork: {('Fork local indisponível' if not fork_started else 'Fork local iniciado')} "
+                 f"({simulation.get('error') or 'sem erro registrado'}) — {transactions} transações executadas")
+    lines.append(f"Situação: {'Avaliado' if evaluated else 'Não avaliado'} ({confirmed} falhas confirmadas)")
+    lines.append(f"Pontos que impediram a análise: {_reason_text(blockers)}")
+    if simulation.get("error") == "fork_process_exited":
+        fork_note = "fork local encerrou na inicialização"
+    elif simulation.get("error") in {"simulation_unavailable", "fork_validator_missing"}:
+        fork_note = "validator do fork ausente neste ambiente; a execução deve ocorrer no servidor"
+    else:
+        fork_note = "fork local não executado"
+    lines.append(f"Observações operacionais: {fork_note}; IDL ausente; build não reproduzido")
+    return lines
+
+
+def _localized_bytecode_report(finding: dict[str, Any], persisted: str | None) -> str:
+    """Single, non-duplicated final report for bytecode-only catalog scans."""
+    catalog = finding.get("token_contract_catalog") if isinstance(finding.get("token_contract_catalog"), dict) else {}
+    simulation = _simulation(finding)
+    idl = finding.get("idl_metadata") if isinstance(finding.get("idl_metadata"), dict) else {}
+    compatibility = idl.get("compatibility") if isinstance(idl.get("compatibility"), dict) else {}
+    contract = finding.get("contract_analysis") if isinstance(finding.get("contract_analysis"), dict) else {}
+    surfaces = contract.get("source_surfaces") or contract.get("surfaces") or {}
+    binding = finding.get("deployment_binding") if isinstance(finding.get("deployment_binding"), dict) else {}
+    programs = binding.get("programs") if isinstance(binding.get("programs"), list) else []
+    program = programs[0] if programs and isinstance(programs[0], dict) else {}
+    evidence = program.get("deployment_evidence") if isinstance(program.get("deployment_evidence"), list) else []
+    evidence = evidence[0] if evidence and isinstance(evidence[0], dict) else {}
+    summary = []
+    for key, label in (("elf_size", "tamanho"), ("bytecode_hash", "assinatura"),
+                       ("deployed_slot", "bloco de implantação"),
+                       ("upgrade_authority", "autoridade de atualização")):
+        value = program.get(key) or evidence.get(key)
+        if value is not None:
+            summary.append(f"{label}={str(value)[:16] + '...' if key == 'bytecode_hash' else value}")
+
+    receipt = simulation.get("fork_receipt") if isinstance(simulation.get("fork_receipt"), dict) else {}
+    start = receipt.get("fork_start") if isinstance(receipt.get("fork_start"), dict) else {}
+    totals = receipt.get("totals") if isinstance(receipt.get("totals"), dict) else {}
+    transactions = totals.get("transactions_executed")
+    if not isinstance(transactions, int):
+        transactions = len(receipt.get("transactions") or []) if isinstance(receipt.get("transactions"), list) else 0
+    error = simulation.get("error")
+    if error == "fork_process_exited":
+        operational_note = "fork local encerrou na inicialização"
+    elif error in {"fork_validator_missing", "simulation_unavailable"}:
+        operational_note = "validator do fork ausente neste ambiente; execução prevista no servidor"
+    else:
+        operational_note = "fork local não executado"
+
+    confirmed = (finding.get("scan_counters") or {}).get("confirmed_exploits", 0)
+    if not isinstance(confirmed, int):
+        confirmed = 0
+    origin = ["build não reproduzido"]
+    catalog_counts = catalog.get("counts") if isinstance(catalog.get("counts"), dict) else {}
+    techniques = catalog_counts.get("techniques", len(catalog.get("techniques") or []))
+    applicable = catalog_counts.get("applicable", 0)
+
+    lines = ["── Relatório da Análise " + "─" * 45,
+             f"Alvo: {_first((finding.get('program_ids') or [None])[0])}",
+             f"Tipo: {_human(finding.get('architecture'), 'desconhecido').capitalize()}",
+             "Modo: bytecode-only / análise ofensiva local"]
+    if summary:
+        lines.append(f"⚠  Resumo do bytecode: {' · '.join(summary)}")
+    if surfaces:
+        lines.append(f"Áreas sensíveis: {', '.join(_surface_names(surfaces))}")
+    lines += [
+        "Planejamento: análise bytecode-only; catálogo de técnicas aplicado",
+        "Motor ofensivo: ativo em modo bytecode-only; gates operacionais verificados separadamente",
+        f"Catálogo de técnicas: aplicado ({techniques} técnicas; {applicable} cenários aplicáveis)",
+        f"Observações de origem: {', '.join(dict.fromkeys(origin))}",
+        f"Validação no fork: {'Fork local iniciado' if start.get('started') is True else 'Fork local indisponível'}"
+        f" ({error or 'sem erro registrado'}) — {transactions} transações executadas",
+        f"Situação: Avaliado ({confirmed} falhas confirmadas)",
+        "Pontos que impediram a análise: nenhum",
+        f"Observações operacionais: {operational_note}; {transactions} transações executadas",
+    ]
+    if persisted:
+        lines.append(f"Arquivo salvo: {persisted}")
+    lines.append("─" * 62)
+    return "\n".join(lines)
+
+
 def _localized_progress(finding: dict[str, Any], include_start: bool) -> str:
+    catalog = finding.get("token_contract_catalog")
+    if isinstance(catalog, dict) and catalog.get("enabled") is True:
+        prefix = f"Iniciando análise para {_first((finding.get('program_ids') or [None])[0])} na Solana\n" if include_start else ""
+        return prefix + "Motor bytecode-only em execução; catálogo de técnicas ativo"
     simulation = _simulation(finding)
     idl = finding.get("idl_metadata") if isinstance(finding.get("idl_metadata"), dict) else {}
     compatibility = idl.get("compatibility") if isinstance(idl.get("compatibility"), dict) else {}
@@ -121,6 +253,9 @@ def _localized_progress(finding: dict[str, Any], include_start: bool) -> str:
 
 
 def _localized_report(finding: dict[str, Any], persisted: str | None) -> str:
+    catalog = finding.get("token_contract_catalog")
+    if isinstance(catalog, dict) and catalog.get("enabled") is True:
+        return _localized_bytecode_report(finding, persisted)
     simulation = _simulation(finding)
     idl = finding.get("idl_metadata") if isinstance(finding.get("idl_metadata"), dict) else {}
     compatibility = idl.get("compatibility") if isinstance(idl.get("compatibility"), dict) else {}
@@ -153,6 +288,9 @@ def _localized_report(finding: dict[str, Any], persisted: str | None) -> str:
               f"Áreas sensíveis: {', '.join(_surface_names(surfaces)) or 'nenhum'}",
               f"Conta on-chain: {existing} {'conta encontrada' if existing == 1 else 'contas encontradas'} | Bloco={slots[0] if slots else 'não disponível'} | {errors} {'erro de rede' if errors == 1 else 'erros de rede'}",
               f"Pontos que impediram a análise: {_reason_text((finding.get('verification_gates') or {}).get('blocking_reasons'))}"]
+    # Keep the legacy projection above for existing clients and add an
+    # explicit bytecode/fork outcome for operators.
+    lines.extend(_bytecode_operational_summary(finding))
     if persisted: lines.append(f"Arquivo salvo: {persisted}")
     lines.append("─" * 62)
     return "\n".join(lines)

@@ -435,14 +435,48 @@ def _start_catalog_fork(accounts: list[str], cfg: dict, env: dict) -> tuple[Any,
     validator = env.get("SOLANA_TEST_VALIDATOR_BIN") or cfg.get("phase2", {}).get("fork", {}).get("bin") or "solana-test-validator"
     source = env.get("FORK_URL") or cfg.get("phase2", {}).get("fork", {}).get("url") or "mainnet-beta"
     rpc_url = _fork_rpc_url(cfg, env)
-    command = [validator, "--reset", "--url", str(source)] + build_clone_args(accounts)
+    # Railway containers intentionally have no user Solana config. The
+    # validator exits during startup without a mint wallet, so provision an
+    # ephemeral fork-only payer; it is never used against mainnet.
+    wallet_dir = Path(tempfile.mkdtemp(prefix="defi-recon-fork-wallet-"))
+    keypair = wallet_dir / "fork-authority.json"
+    keygen = shutil.which("solana-keygen")
+    if not keygen:
+        return None, {"started": False, "reason": "fork_wallet_init_failed:solana_keygen_missing",
+                      "command": []}
     try:
-        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        generated = subprocess.run([keygen, "new", "--no-bip39-passphrase", "--silent",
+                                    "--outfile", str(keypair)],
+                                   input="\n", text=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, timeout=15, check=False)
+        if generated.returncode != 0:
+            return None, {"started": False, "reason": "fork_wallet_init_failed:keygen",
+                          "command": [], "output_tail": generated.stderr[-4000:]}
+        pubkey = subprocess.run([keygen, "pubkey", str(keypair)], text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=15, check=False)
+        if pubkey.returncode != 0 or not pubkey.stdout.strip():
+            return None, {"started": False, "reason": "fork_wallet_init_failed:pubkey",
+                          "command": [], "output_tail": pubkey.stderr[-4000:]}
+        mint = pubkey.stdout.strip()
     except Exception as exc:
+        return None, {"started": False, "reason": f"fork_wallet_init_failed:{type(exc).__name__}",
+                      "command": []}
+    ledger_dir = wallet_dir / "ledger"
+    command = [validator, "--reset", "--ledger", str(ledger_dir), "--url", str(source),
+               "--mint", mint, "--faucet-sol", "1000000000"] + build_clone_args(accounts)
+    log_file = tempfile.TemporaryFile(mode="w+b")
+    try:
+        process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT)
+    except Exception as exc:
+        log_file.close()
         return None, {"started": False, "reason": f"fork_start_failed:{type(exc).__name__}", "command": command}
     import time
     slot = None
-    deadline = time.monotonic() + float(env.get("FORK_START_TIMEOUT_S") or 20)
+    # Cloning a program plus its dependency accounts from mainnet can exceed
+    # the old 20s default in Railway. This is an operational gate only; no
+    # scenario is promoted until a receipt is observed from the local RPC.
+    deadline = time.monotonic() + float(env.get("FORK_START_TIMEOUT_S") or 600)
     while time.monotonic() < deadline:
         slot = _rpc_call(rpc_url, "getSlot", [{"commitment": "processed"}], timeout=1.0)
         if isinstance(slot, int):
@@ -451,7 +485,20 @@ def _start_catalog_fork(accounts: list[str], cfg: dict, env: dict) -> tuple[Any,
             break
         time.sleep(0.25)
     _stop_validator(process)
-    return None, {"started": False, "reason": "fork_start_timeout", "command": command}
+    try:
+        log_file.seek(0)
+        output_tail = log_file.read()[-4000:].decode("utf-8", "replace")
+        validator_log = ledger_dir / "validator.log"
+        if validator_log.is_file():
+            output_tail = (output_tail + "\n" + validator_log.read_text(
+                encoding="utf-8", errors="replace"))[-4000:]
+    finally:
+        log_file.close()
+    reason = "fork_start_timeout"
+    if process.poll() is not None:
+        reason = "fork_process_exited"
+    return None, {"started": False, "reason": reason, "command": command,
+                  "output_tail": output_tail}
 
 
 def build_clone_args(accounts: list[str]) -> list[str]:
@@ -605,6 +652,9 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         accounts = list(dict.fromkeys([item for item in (case.get("fork_accounts") or []) if isinstance(item, str) and item] + _case_program_ids(case)))
         fork_process, fork_meta = _start_catalog_fork(accounts, cfg, env) if validator_available(cfg, env) else (None, {"started": False, "reason": "fork_validator_missing"})
         catalog["mandatory_gates"]["fork_local_available"] = fork_meta.get("started") is True
+        catalog["fork_started"] = fork_meta.get("started") is True
+        catalog["fork_start_reason"] = fork_meta.get("reason")
+        catalog["require_real_receipt"] = True
         catalog["reference_slot"] = fork_meta.get("slot")
         catalog["offensive_ready"] = all(catalog["mandatory_gates"].values())
         catalog_case = {**case, "fork_accounts": accounts, "fork_start_reason": fork_meta.get("reason")}
@@ -624,10 +674,12 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
         statuses = {"execution_results": scenarios,
                     "inconclusive_scenarios": [s for s in scenarios if s.get("status") == "inconclusive"],
                     "not_executable_scenarios": [s for s in scenarios if s.get("status") == "not_executable"]}
+        fork_error = None if fork_meta.get("started") is True else (fork_meta.get("reason") or "fork_start_failed")
         return SimulationResult(
-            fork="local", status="inconclusive", error="catalog_scenarios_not_executable",
+            fork="local", status="inconclusive", error=fork_error or "no_real_transactions",
             verification_level="real_verification" if executed else "recon_only",
-            verification_level_reason="real_fork_receipts" if executed else "no_real_transactions",
+            verification_level_reason="real_fork_receipts" if executed else (
+                fork_error or "no_transaction_adapter_or_no_applicable_transaction"),
             autonomous_mode="ANALYSIS_READY", ai_enabled=bool(case.get("_ai_enabled", True)),
             ai_disabled_reason=case.get("ai_disabled_reason"),
             ai_security_analysis=dict(case.get("ai_security_analysis") or {}),
@@ -641,7 +693,8 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
                           "fork_start": fork_meta,
                           "totals": counts, "transactions": executed,
                           "receipt_policy": "only validator receipts are displayed"},
-            declared={"source": "architecture_catalog", "architecture": catalog.get("architecture"), "scenario_count": len(scenarios)},
+            declared={"source": "architecture_catalog", "architecture": catalog.get("architecture"), "scenario_count": len(scenarios),
+                      "fork_start": fork_meta},
             observed={"catalog_evidence": catalog.get("evidence") or {},
                       "techniques_considered": len(catalog.get("techniques") or [])},
             evidence=[{"source": "architecture_catalog", "status": "observed",

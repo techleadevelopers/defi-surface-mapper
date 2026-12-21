@@ -172,7 +172,12 @@ def canonical_scan_result(record: dict[str, Any], hypotheses: list[Any], sim: An
     elif attempted and inconclusive:
         state = "inconclusive"
     elif executable == 0:
-        state = "not_assessed"
+        # A catalog run is an assessment even when the local fork fails before
+        # the first transaction.  Keep it inconclusive, never "not assessed";
+        # the latter falsely says discovery/static/catalog work did not run.
+        catalog_enabled = isinstance(record.get("token_contract_catalog"), dict) and \
+            record["token_contract_catalog"].get("enabled") is True
+        state = "inconclusive" if catalog_enabled and results else "not_assessed"
     elif attempted == 0:
         state = "inconclusive"
     else:
