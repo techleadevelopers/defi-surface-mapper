@@ -1,6 +1,5 @@
 FROM python:3.12-slim-trixie
 
-ARG SOLANA_VERIFY_URL=https://raw.githubusercontent.com/techleadevelopers/defi-surface-mapper/master/bin/solana-verify-linux-x86_64.zip
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080 \
@@ -10,8 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     RUSTUP_HOME=/home/app/.rustup \
     CARGO_HOME=/home/app/.cargo \
     SOLANA_PLATFORM_TOOLS_DIR=/opt/solana-platform-tools/v1.52/platform-tools \
-    CARGO=/opt/solana-platform-tools/v1.52/platform-tools/rust/bin/cargo \
-    RUSTC=/opt/solana-platform-tools/v1.52/platform-tools/rust/bin/rustc \
+    CARGO=/opt/rust/cargo/bin/cargo \
+    RUSTC=/opt/rust/cargo/bin/rustc \
     CARGO_BUILD_SBF_BIN=/opt/solana/active_release/bin/cargo-build-sbf \
     SOLANA_VERIFY_BIN=/usr/local/bin/solana-verify \
     SOLANA_VERIFY_TIMEOUT=900 \
@@ -25,7 +24,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     FORK_SCRIPT_MEMORY_MB=512 \
     RPC_MAX_RETRIES=2 \
     DOCKER_CHECK_TIMEOUT_S=15 \
-    PATH=/opt/solana-platform-tools/v1.52/platform-tools/rust/bin:/opt/rust/cargo/bin:/opt/solana/active_release/bin:$PATH
+    PATH=/opt/rust/cargo/bin:/opt/solana-platform-tools/v1.52/platform-tools/rust/bin:/opt/solana/active_release/bin:$PATH
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -58,14 +57,50 @@ RUN mkdir -p /opt/solana-platform-tools/${PLATFORM_TOOLS_VERSION}/platform-tools
     && test -d /opt/solana-platform-tools/${PLATFORM_TOOLS_VERSION}/platform-tools/rust \
     && test -d /opt/solana-platform-tools/${PLATFORM_TOOLS_VERSION}/platform-tools/llvm \
     && mkdir -p /opt/solana-platform-tools/${PLATFORM_TOOLS_VERSION}/platform-tools/platform-tools-sdk \
-    && ln -s .. /opt/solana-platform-tools/${PLATFORM_TOOLS_VERSION}/platform-tools/platform-tools-sdk/sbf \
-    && chmod -R a+rwX /opt/solana-platform-tools
+    && ln -s /opt/solana/active_release/bin/platform-tools-sdk/sbf /opt/solana-platform-tools/${PLATFORM_TOOLS_VERSION}/platform-tools/platform-tools-sdk/sbf \
+    && chmod -R a+rwX /opt/solana-platform-tools \
+    && chmod -R a+rwX /opt/solana/active_release/bin/platform-tools-sdk
+
+# Install/validate the Agave platform-tools layout at image-build time.  The
+# runtime verifier must never need to download or repair this toolchain.
+COPY docker/sbf_probe /tmp/sbf-probe
+RUN mkdir -p /tmp/verifier-home/.cargo /tmp/verifier-home/.rustup /tmp/verifier-home/.cache \
+    && HOME=/tmp/verifier-home \
+       CARGO_HOME=/tmp/verifier-home/.cargo \
+       RUSTUP_HOME=/tmp/verifier-home/.rustup \
+       XDG_CACHE_HOME=/tmp/verifier-home/.cache \
+       SOLANA_PLATFORM_TOOLS_DIR=/opt/solana-platform-tools/${PLATFORM_TOOLS_VERSION}/platform-tools \
+       SBF_SDK_PATH=/opt/solana/active_release/bin/platform-tools-sdk/sbf \
+       CARGO=/opt/rust/cargo/bin/cargo \
+       RUSTC=/opt/rust/cargo/bin/rustc \
+       PATH=/opt/rust/cargo/bin:/opt/solana-platform-tools/${PLATFORM_TOOLS_VERSION}/platform-tools/rust/bin:/opt/solana/active_release/bin:$PATH \
+       RUST_LOG=debug \
+       /opt/rust/cargo/bin/rustup toolchain link bootstrap /opt/rust/rustup/toolchains/stable-x86_64-unknown-linux-gnu \
+    && HOME=/tmp/verifier-home \
+       CARGO_HOME=/tmp/verifier-home/.cargo \
+       RUSTUP_HOME=/tmp/verifier-home/.rustup \
+       /opt/rust/cargo/bin/rustup default bootstrap \
+    && HOME=/tmp/verifier-home \
+       CARGO_HOME=/tmp/verifier-home/.cargo \
+       RUSTUP_HOME=/tmp/verifier-home/.rustup \
+       XDG_CACHE_HOME=/tmp/verifier-home/.cache \
+       SOLANA_PLATFORM_TOOLS_DIR=/opt/solana-platform-tools/${PLATFORM_TOOLS_VERSION}/platform-tools \
+       SBF_SDK_PATH=/opt/solana/active_release/bin/platform-tools-sdk/sbf \
+       CARGO=/opt/rust/cargo/bin/cargo \
+       PATH=/opt/rust/cargo/bin:/opt/solana-platform-tools/${PLATFORM_TOOLS_VERSION}/platform-tools/rust/bin:/opt/solana/active_release/bin:$PATH \
+       RUST_LOG=debug \
+       /opt/solana/active_release/bin/cargo-build-sbf \
+         --force-tools-install \
+         --sbf-sdk /opt/solana/active_release/bin/platform-tools-sdk/sbf \
+         --manifest-path /tmp/sbf-probe/Cargo.toml \
+    && chmod -R a+rwX /tmp/verifier-home \
+    && rm -rf /tmp/sbf-probe
 
 # Provision platform-tools while the image builder is root.  cargo-build-sbf
 # otherwise tries to download them on the first Fly request as user app.
 # solana-verify (binário pré-compilado do raw do repo — sem cargo install)
-RUN curl -fsSL "${SOLANA_VERIFY_URL}" -o /tmp/solana-verify.zip \
-    && unzip -q /tmp/solana-verify.zip solana-verify -d /usr/local/bin/ \
+COPY bin/solana-verify-linux-x86_64.zip /tmp/solana-verify.zip
+RUN unzip -q /tmp/solana-verify.zip solana-verify -d /usr/local/bin/ \
     && chmod +x /usr/local/bin/solana-verify \
     && rm -f /tmp/solana-verify.zip \
     && /usr/local/bin/solana-verify --version

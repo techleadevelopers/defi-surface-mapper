@@ -1,0 +1,1458 @@
+# Catálogo de técnicas de exploit para o módulo bridge (Solana)
+# Fonte de verdade determinística. IDL é enricher opcional, não gate.
+# Handlers em defi_recon/exploits/bridge/<handler>.py
+# Runner: python -m defi_recon.exploits.run --scenario <id> --fork local
+# Expansão nível APT / red team — mensagens, atestação, relayer, lock/mint, replay,
+# validação de conta, oráculo, CPI, Anchor, accounting, invariants.
+
+techniques:
+  # ============================================================
+  # 1. Mensagens / payload / atestação
+  # ============================================================
+  - id: bridge.message_validation_bypass
+    category: message
+    description: "Validação de mensagem cross-chain fraca/ausente"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/message_validation_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.message_validation_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.signature_replay
+    category: message
+    description: "Replay de mensagem/assinatura sem nonce/chain id"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/signature_replay.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.signature_replay --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.nonce_reuse
+    category: message
+    description: "Reuso de nonce permite replay de operação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/nonce_reuse.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.nonce_reuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.chain_id_missing
+    category: message
+    description: "Chain id/domain separator ausente permite replay cross-chain"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/chain_id_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.chain_id_missing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.payload_malleability
+    category: message
+    description: "Payload maleável (serialização ambígua) permite reinterpretação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/payload_malleability.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.payload_malleability --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.message_truncation
+    category: message
+    description: "Mensagem truncada/malformada não rejeitada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/message_truncation.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.message_truncation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.trailing_bytes_ignored
+    category: message
+    description: "Bytes extras no payload ignorados permitem ambiguidade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/trailing_bytes_ignored.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.trailing_bytes_ignored --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.message_hash_collision
+    category: message
+    description: "Colisão de hash de mensagem (keccak/sha) permite forjar"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/message_hash_collision.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.message_hash_collision --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.attestation_threshold_bypass
+    category: attestation
+    description: "Threshold de atestadores/validação bypassado (m < n)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/attestation_threshold_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.attestation_threshold_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.validator_set_substitution
+    category: attestation
+    description: "Set de validadores substituível por set controlado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/validator_set_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.validator_set_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.guardian_set_substitution
+    category: attestation
+    description: "Guardian set substituível (wormhole-like)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/guardian_set_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.guardian_set_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.signature_duplication
+    category: attestation
+    description: "Mesma assinatura conta duas vezes no quórum"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/signature_duplication.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.signature_duplication --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.signature_verification_skipped
+    category: attestation
+    description: "Verificação de assinatura pulada em certos caminhos"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/signature_verification_skipped.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.signature_verification_skipped --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.ed25519_sysvar_unchecked
+    category: attestation
+    description: "Ed25519 sigverify sysvar não validado; verificação pulada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/ed25519_sysvar_unchecked.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.ed25519_sysvar_unchecked --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.secp256k1_precompile_substitution
+    category: attestation
+    description: "Precompile/secp256k1 sysvar substituído/ignorado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/secp256k1_precompile_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.secp256k1_precompile_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 2. Relayer / fee / execução
+  # ============================================================
+  - id: bridge.relayer_fee_bypass
+    category: relayer
+    description: "Fee do relayer bypassada (execução gratuita)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/relayer_fee_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.relayer_fee_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.relayer_substitution
+    category: relayer
+    description: "Conta de relayer substituída por conta controlada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/relayer_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.relayer_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.execution_path_bypass
+    category: relayer
+    description: "Caminho de execução alternativo evita validação/estado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/execution_path_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.execution_path_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.retry_attack
+    category: relayer
+    description: "Retry de execução bem-sucedida reprocessa mint/transfer"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/retry_attack.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.retry_attack --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.tx_status_spoofing
+    category: relayer
+    description: "Status de tx cross-chain spoofado (confirmado falso)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/tx_status_spoofing.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.tx_status_spoofing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.confirmation_depth_bypass
+    category: relayer
+    description: "Confirmation depth/finality não verificada na origem"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/confirmation_depth_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.confirmation_depth_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.gas_fee_accounting
+    category: relayer
+    description: "Accounting de gas/fee divergente do cobrado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/gas_fee_accounting.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.gas_fee_accounting --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 3. Lock / mint / burn / release
+  # ============================================================
+  - id: bridge.mint_without_lock
+    category: lock_mint
+    description: "Mint sem lock correspondente (cunha sem depósito)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/mint_without_lock.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.mint_without_lock --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.release_without_burn
+    category: lock_mint
+    description: "Release/withdraw sem burn correspondente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/release_without_burn.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.release_without_burn --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.double_mint
+    category: lock_mint
+    description: "Double mint por estado/validação inconsistente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/double_mint.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.double_mint --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.double_release
+    category: lock_mint
+    description: "Double release por falta de reset de estado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/double_release.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.double_release --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.lock_amount_rounding
+    category: lock_mint
+    description: "Arredondamento no lock/mint favorece atacante"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/lock_amount_rounding.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.lock_amount_rounding --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.mint_to_unexpected_account
+    category: lock_mint
+    description: "Mint cross-chain para conta não validada (atacante)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/mint_to_unexpected_account.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.mint_to_unexpected_account --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.wrapped_asset_mint_authority
+    category: lock_mint
+    description: "Mint authority de wrapped asset fraca/comprometida"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/wrapped_asset_mint_authority.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.wrapped_asset_mint_authority --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.liquidity_pool_drain
+    category: lock_mint
+    description: "Drain da pool de liquidez por saque sem contrapartida"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/liquidity_pool_drain.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.liquidity_pool_drain --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.canonical_token_mapping_bypass
+    category: lock_mint
+    description: "Mapping token origem->destino bypassado (mint token falso)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/canonical_token_mapping_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.canonical_token_mapping_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.amount_decimals_mismatch
+    category: lock_mint
+    description: "Mismatch de decimais entre origem/destino amplifica valor"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/amount_decimals_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.amount_decimals_mismatch --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.amount_overflow
+    category: lock_mint
+    description: "Overflow em cálculo de quantidade na mensagem"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/amount_overflow.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.amount_overflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.fee_on_transfer_mismatch
+    category: lock_mint
+    description: "Fee-on-transfer na origem não considerada no mint (valor inflado)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/fee_on_transfer_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.fee_on_transfer_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 4. Validação de contas / autorização
+  # ============================================================
+  - id: bridge.account_substitution
+    category: account_validation
+    description: "Substituição de conta (vault/config/message) sem validação"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/account_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.account_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.owner_check_missing
+    category: account_validation
+    description: "Conta de vault/config não valida owner"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/owner_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.owner_check_missing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.signer_check_missing
+    category: account_validation
+    description: "Instrução sensível sem signer"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/signer_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.signer_check_missing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.admin_authorization_bypass
+    category: authorization
+    description: "Instrução administrativa sem checagem de autoridade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/admin_authorization_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.admin_authorization_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.config_account_substitution
+    category: account_validation
+    description: "Config account substituível (guardian/validator/threshold divergente)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/config_account_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.config_account_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.pda_seed_collision
+    category: account_validation
+    description: "Colisão/derivação insegura de PDA de vault/config"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/pda_seed_collision.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.pda_seed_collision --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.pda_bump_canonical_bypass
+    category: account_validation
+    description: "Canonical bump não verificado permite PDA não canônica"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/pda_bump_canonical_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.pda_bump_canonical_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.vault_authority_pda_confusion
+    category: account_validation
+    description: "Vault authority PDA confundida com signer (drain)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/vault_authority_pda_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.vault_authority_pda_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.duplicate_mutable_alias
+    category: account_validation
+    description: "Mesma conta em source/destination drena via lock/release"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/duplicate_mutable_alias.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.duplicate_mutable_alias --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.token_account_owner_spoof
+    category: account_validation
+    description: "Token account owner não verificado (drain por conta atacante)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/token_account_owner_spoof.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.token_account_owner_spoof --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.associated_token_account_mismatch
+    category: account_validation
+    description: "ATA derivada não coincide com owner esperado"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/associated_token_account_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.associated_token_account_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.unchecked_program_id
+    category: account_validation
+    description: "Programa não validado contra whitelist (arbitrary program)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/unchecked_program_id.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.unchecked_program_id --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.writable_check_missing
+    category: account_validation
+    description: "Conta usada em escrita não validada como writable"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/writable_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.writable_check_missing --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.sysvar_spoofing
+    category: account_validation
+    description: "Sysvar/relógio passado como conta comum sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/sysvar_spoofing.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.sysvar_spoofing --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.token_2022_transfer_hook_abuse
+    category: account_validation
+    description: "TransferHook Token-2022 invocado sem validação de programa/authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/token_2022_transfer_hook_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.token_2022_transfer_hook_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.token_2022_permanent_delegate
+    category: account_validation
+    description: "Permanent delegate Token-2022 drena sem assinatura do dono"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/token_2022_permanent_delegate.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.token_2022_permanent_delegate --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 5. Aritmética / precisão / unidades
+  # ============================================================
+  - id: bridge.integer_overflow
+    category: arithmetic
+    description: "Overflow em cálculo de quantidade/valor"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/integer_overflow.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.integer_overflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.integer_underflow
+    category: arithmetic
+    description: "Underflow em cálculo de quantidade/valor"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/integer_underflow.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.integer_underflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.wrapping_arith_silent_wrap
+    category: arithmetic
+    description: "wrapping_* silencia overflow em quantidade/valor"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/wrapping_arith_silent_wrap.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.wrapping_arith_silent_wrap --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.saturating_arith_clamp
+    category: arithmetic
+    description: "saturating_* clampa valor e permite lógica inesperada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/saturating_arith_clamp.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.saturating_arith_clamp --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.mul_div_precision_loss
+    category: arithmetic
+    description: "mul_div sem wide-math perde precisão em valor/fee"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/mul_div_precision_loss.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.mul_div_precision_loss --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.division_by_zero
+    category: arithmetic
+    description: "Divisão por zero/denominador controlável gera DoS ou bypass"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/division_by_zero.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.division_by_zero --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.decimal_mismatch
+    category: arithmetic
+    description: "Mismatch de decimais entre origem/destino/vault"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/decimal_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.decimal_mismatch --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.timestamp_drift_monotonicity
+    category: arithmetic
+    description: "Dependência de timestamp sem validação de monotonicidade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/timestamp_drift_monotonicity.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.timestamp_drift_monotonicity --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 6. CPI / reentrância / estado inconsistente
+  # ============================================================
+  - id: bridge.unsafe_cpi
+    category: cpi
+    description: "CPI arbitrário/não validado no fluxo de bridge"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/unsafe_cpi.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.unsafe_cpi --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.cpi_program_id_unchecked
+    category: cpi
+    description: "Programa CPI não validado contra whitelist"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/cpi_program_id_unchecked.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.cpi_program_id_unchecked --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.cpi_account_passthrough
+    category: cpi
+    description: "Contas repassadas em CPI sem validação origem/destino"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/cpi_account_passthrough.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.cpi_account_passthrough --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.reentrancy_state
+    category: reentrancy
+    description: "Reentrância via CPI antes de atualizar estado da mensagem"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/reentrancy_state.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.reentrancy_state --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.cpi_signer_privilege_escalation
+    category: cpi
+    description: "Signer seeds da PDA concedem privilégio excessivo no CPI"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/cpi_signer_privilege_escalation.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.cpi_signer_privilege_escalation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.cpi_state_inconsistency
+    category: cpi
+    description: "Estado inconsistente após CPI parcial/erro"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/cpi_state_inconsistency.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.cpi_state_inconsistency --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.cross_program_reentrancy
+    category: reentrancy
+    description: "Reentrância cross-program via composição de protocolos"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/cross_program_reentrancy.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.cross_program_reentrancy --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.cpi_readonly_to_writable_escalation
+    category: cpi
+    description: "Conta readonly promovida a writable dentro de CPI"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/cpi_readonly_to_writable_escalation.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.cpi_readonly_to_writable_escalation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 7. Ciclo de vida / pausa / upgrade
+  # ============================================================
+  - id: bridge.upgrade_authority_misconfig
+    category: lifecycle
+    description: "Upgrade authority fraca/ausente no programa de bridge"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/upgrade_authority_misconfig.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.upgrade_authority_misconfig --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.reinit_attack
+    category: lifecycle
+    description: "Reinicialização de config/message já inicializado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/reinit_attack.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.reinit_attack --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.pause_bypass
+    category: lifecycle
+    description: "Bypass de pausa/emergência da bridge"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/pause_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.pause_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.uninitialized_config_takeover
+    category: lifecycle
+    description: "Config/PDA não inicializada reivindicada pelo atacante"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/uninitialized_config_takeover.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.uninitialized_config_takeover --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.set_authority_without_owner_sig
+    category: lifecycle
+    description: "set_authority sem assinatura do atual authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/set_authority_without_owner_sig.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.set_authority_without_owner_sig --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.program_data_not_checked
+    category: lifecycle
+    description: "ProgramData (upgradeable loader) não validada em upgrade"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/program_data_not_checked.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.program_data_not_checked --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.program_upgrade_race
+    category: lifecycle
+    description: "Corrida entre upgrade e execução permite código inesperado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/program_upgrade_race.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.program_upgrade_race --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.emergency_withdraw_abuse
+    category: lifecycle
+    description: "Emergency withdraw sem validar emergência/signer"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/emergency_withdraw_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.emergency_withdraw_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 8. Anchor / programação segura (nível APT)
+  # ============================================================
+  - id: bridge.anchor_constraint_bypass
+    category: anchor
+    description: "Falta de #[account(constraint=...)] ou seeds mismatch"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/bridge/anchor_constraint_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.anchor_constraint_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.anchor_has_one_bypass
+    category: anchor
+    description: "has_one relação não validada (owner/mint divergente)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/bridge/anchor_has_one_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.anchor_has_one_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.anchor_remaining_accounts_abuse
+    category: anchor
+    description: "remaining_accounts não validados permitem acesso arbitrário"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/bridge/anchor_remaining_accounts_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.anchor_remaining_accounts_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.anchor_duplicate_mutable_account
+    category: anchor
+    description: "Anchor não impede account duplicada em campos mutáveis"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/bridge/anchor_duplicate_mutable_account.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.anchor_duplicate_mutable_account --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.anchor_close_safety
+    category: anchor
+    description: "close=true sem validação de authority/signer (drain de conta)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/bridge/anchor_close_safety.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.anchor_close_safety --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.anchor_owner_program_check
+    category: anchor
+    description: "Account<'info, T> não garante owner = programa esperado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/bridge/anchor_owner_program_check.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.anchor_owner_program_check --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 9. Accounting / balance / lamports (nível APT)
+  # ============================================================
+  - id: bridge.total_supply_accounting_confusion
+    category: accounting
+    description: "Supply de wrapped asset diverge do real"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/total_supply_accounting_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.total_supply_accounting_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.balance_vs_data_mismatch
+    category: accounting
+    description: "Lamport balance da conta diverge do saldo lógico"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/balance_vs_data_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.balance_vs_data_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.native_lamport_accounting
+    category: accounting
+    description: "Lamport accounting mistura saldo nativo com token account"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/native_lamport_accounting.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.native_lamport_accounting --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.account_lamport_rent_griefing
+    category: accounting
+    description: "Griefing de lamports deixa conta não rent-exempt"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/account_lamport_rent_griefing.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.account_lamport_rent_griefing --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.vault_lamport_vs_token_mismatch
+    category: accounting
+    description: "Vault lida de lamports nativos diverge do token account real"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/vault_lamport_vs_token_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.vault_lamport_vs_token_mismatch --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 10. MEV / composição / cross-protocol (nível APT)
+  # ============================================================
+  - id: bridge.sandwich_bridge_transfer
+    category: defi_composition
+    description: "Sandwich entre lock/release afeta preço/valor"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/sandwich_bridge_transfer.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.sandwich_bridge_transfer --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.jit_liquidity_manipulation
+    category: defi_composition
+    description: "JIT liquidity altera preço/valor dentro do bloco"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/jit_liquidity_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.jit_liquidity_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.flashloan_bridge_loop
+    category: defi_composition
+    description: "Flashloan como colateral/liquidez infla operação da bridge"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/flashloan_bridge_loop.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.flashloan_bridge_loop --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.cross_protocol_drain
+    category: defi_composition
+    description: "Liquidez composta desviada via bridge integrada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/cross_protocol_drain.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.cross_protocol_drain --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.liquidation_path_price_manipulation
+    category: defi_composition
+    description: "Liquidação forçada usa preço manipulado da bridge"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/liquidation_path_price_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.liquidation_path_price_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 11. Sessão / replay / multi-tx (nível APT)
+  # ============================================================
+  - id: bridge.expiry_not_enforced
+    category: session
+    description: "Deadline/expiry não aplicado em autorização off-chain"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/expiry_not_enforced.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.expiry_not_enforced --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.multi_tx_state_race
+    category: session
+    description: "Estado entre duas transações permite aprovação/uso em janela"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/multi_tx_state_race.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.multi_tx_state_race --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.approve_race_condition
+    category: session
+    description: "Corrida approve/transfer permite gasto além do autorizado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/approve_race_condition.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.approve_race_condition --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 12. Deserialização / Borsh / memória (nível APT)
+  # ============================================================
+  - id: bridge.borsh_deser_inconsistency
+    category: deserialization
+    description: "Borsh aceita tamanho divergente do esperado (len vs payload)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/borsh_deser_inconsistency.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.borsh_deser_inconsistency --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.unchecked_pack_cast
+    category: deserialization
+    description: "Cast unchecked de pack/load lê campos em offset errado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/unchecked_pack_cast.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.unchecked_pack_cast --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.input_length_underflow
+    category: deserialization
+    description: "Subtração do tamanho declarado entra em underflow de usize"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/input_length_underflow.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.input_length_underflow --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.account_data_reuse
+    category: deserialization
+    description: "Buffer de conta reutilizado antes de validar tamanho/tipo"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/account_data_reuse.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.account_data_reuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 13. Invariantes / fuzzing (nível APT)
+  # ============================================================
+  - id: bridge.invariant_lock_mint_conservation
+    category: invariant
+    description: "Fuzzing de conservação lock x mint (cross-chain)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/invariant_lock_mint_conservation.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.invariant_lock_mint_conservation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.invariant_message_uniqueness
+    category: invariant
+    description: "Fuzzing: cada mensagem processada no máximo uma vez"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/invariant_message_uniqueness.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.invariant_message_uniqueness --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.invariant_attestation_quorum
+    category: invariant
+    description: "Fuzzing: quórum de atestação sempre >= threshold"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/invariant_attestation_quorum.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.invariant_attestation_quorum --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.invariant_supply_conservation
+    category: invariant
+    description: "Fuzzing: supply total <= total travado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/invariant_supply_conservation.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.invariant_supply_conservation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.invariant_authority_uniqueness
+    category: invariant
+    description: "Fuzzing de autoridade (apenas uma conta admin/guardian)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/invariant_authority_uniqueness.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.invariant_authority_uniqueness --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.invariant_pda_addresses
+    category: invariant
+    description: "Fuzzing de derivação de PDA (seed fixa -> endereço determinístico)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/invariant_pda_addresses.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.invariant_pda_addresses --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 14. Proveniência / build / IDL (nível APT)
+  # ============================================================
+  - id: bridge.bytecode_upgrade_mismatch
+    category: provenance
+    description: "Bytecode deployado difere do fonte/build reproduzível"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/bridge/bytecode_upgrade_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.bytecode_upgrade_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.unverified_upgrade_authority
+    category: provenance
+    description: "Upgrade authority não verificada/confirmada"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/bridge/unverified_upgrade_authority.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.unverified_upgrade_authority --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.idl_impl_mismatch
+    category: provenance
+    description: "IDL publicado não corresponde ao programa (discriminadores divergentes)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/bridge/idl_impl_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.idl_impl_mismatch --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.symbol_string_leak
+    category: static_surface
+    description: "Símbolos/strings do ELF expõem caminhos/segredos/lógica sensível"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/bridge/symbol_string_leak.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.symbol_string_leak --fork local"
+    severity_hint: low
+    source: "internal"
+
+  - id: bridge.entrypoint_misconfig
+    category: provenance
+    description: "Entrypoint/dispatch inclui instrução não documentada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/bridge/entrypoint_misconfig.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.entrypoint_misconfig --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.feature_gate_bypass
+    category: provenance
+    description: "Feature gate de runtime ignorado permite instrução desabilitada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/bridge/feature_gate_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.feature_gate_bypass --fork local"
+    severity_hint: low
+    source: "internal"
+
+  # ============================================================
+  # 15. Cross-program / foreign data (nível APT)
+  # ============================================================
+  - id: bridge.foreign_program_state_read
+    category: cross_program
+    description: "Lê estado de programa externo sem validar owner/version"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/foreign_program_state_read.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.foreign_program_state_read --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.cpi_instruction_construction
+    category: cross_program
+    description: "Instrução CPI montada a partir de input do usuário sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/cpi_instruction_construction.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.cpi_instruction_construction --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.program_owned_data_expectation
+    category: cross_program
+    description: "Conta de programa externo assumida como program-owned"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/program_owned_data_expectation.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.program_owned_data_expectation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 16. Sysvar / clock / rent / timing (nível APT)
+  # ============================================================
+  - id: bridge.clock_sysvar_manipulation
+    category: sysvar
+    description: "Clock sysvar assumido sem validação (slot/unix_timestamp)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/clock_sysvar_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.clock_sysvar_manipulation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.instructions_sysvar_impersonation
+    category: sysvar
+    description: "Instructions sysvar não validado lê instrução do topo do stack"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/instructions_sysvar_impersonation.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.instructions_sysvar_impersonation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.rent_sysvar_assumption
+    category: sysvar
+    description: "Assunção fixa de rent; rent não validado em transfer/close"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/rent_sysvar_assumption.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.rent_sysvar_assumption --fork local"
+    severity_hint: low
+    source: "internal"
+
+  # ============================================================
+  # 17. SPL Token / Token-2022 específico (nível APT)
+  # ============================================================
+  - id: bridge.set_authority_authority_swap
+    category: spl_specific
+    description: "set_authority troca authority sem confirmar signer antigo"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/set_authority_authority_swap.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.set_authority_authority_swap --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: bridge.transfer_checked_vs_unchecked
+    category: spl_specific
+    description: "transfer_unchecked evita validação de decimals/authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/transfer_checked_vs_unchecked.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.transfer_checked_vs_unchecked --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.transfer_with_fee_bypass
+    category: spl_specific
+    description: "transfer_with_fee bypass em Token-2022 (fee account substituído)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/transfer_with_fee_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.transfer_with_fee_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.interest_bearing_mint_manipulation
+    category: spl_specific
+    description: "InterestBearingMint altera saldo sem transferência"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/interest_bearing_mint_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.interest_bearing_mint_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.default_account_state_bypass
+    category: spl_specific
+    description: "DefaultAccountState (frozen by default) bypass na criação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/default_account_state_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.default_account_state_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.confidential_transfer_misuse
+    category: spl_specific
+    description: "ConfidentialTransfer do Token-2022 em estado inconsistente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/confidential_transfer_misuse.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.confidential_transfer_misuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: bridge.associated_token_account_create_race
+    category: spl_specific
+    description: "Corrida na criação da ATA permite controle da conta"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/associated_token_account_create_race.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.associated_token_account_create_race --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 18. DoS / limites / robustez (nível APT)
+  # ============================================================
+  - id: bridge.dos_message_processing
+    category: dos
+    description: "DoS no processamento de mensagens (contas/limites)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/dos_message_processing.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.dos_message_processing --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.dos_account_limits
+    category: dos
+    description: "DoS por número/tamanho de contas em execução"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/dos_account_limits.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.dos_account_limits --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.dos_cpi_loop
+    category: dos
+    description: "Loop/CPI repetido sem limite causa DoS"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/dos_cpi_loop.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.dos_cpi_loop --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.compute_units_exhaustion
+    category: dos
+    description: "Consumo de CU não limitado permite griefing de transações de terceiros"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/compute_units_exhaustion.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.compute_units_exhaustion --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: bridge.realloc_state_corruption
+    category: dos
+    description: "realloc sem zero-init corrompe estado da mensagem/config"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/bridge/realloc_state_corruption.py"
+    command: "python -m defi_recon.exploits.run --scenario bridge.realloc_state_corruption --fork local"
+    severity_hint: high
+    source: "internal"

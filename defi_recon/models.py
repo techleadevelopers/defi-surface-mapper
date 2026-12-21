@@ -215,6 +215,11 @@ class SimulationResult:
     fallback_used: Optional[str] = None
     autonomous_sequence_plan: dict[str, Any] = field(default_factory=dict)
     exploit_results: list[dict[str, Any]] = field(default_factory=list)
+    execution_results: list[dict[str, Any]] = field(default_factory=list)
+    inconclusive_scenarios: list[dict[str, Any]] = field(default_factory=list)
+    not_executable_scenarios: list[dict[str, Any]] = field(default_factory=list)
+    techniques_applied: list[dict[str, Any]] = field(default_factory=list)
+    fork_receipt: dict[str, Any] = field(default_factory=dict)
     p3_executables: list[dict[str, Any]] = field(default_factory=list)
     p3_executable: dict[str, Any] = field(default_factory=dict)
     ai_generation: dict[str, Any] = field(default_factory=dict)
@@ -272,6 +277,11 @@ class FindingRecord:
     hylo_runtime: dict[str, Any] = field(default_factory=dict)
     ai_security_analysis: dict[str, Any] = field(default_factory=dict)
     hypothesis_inventory: dict[str, Any] = field(default_factory=dict)
+    token_contract_catalog: dict[str, Any] = field(default_factory=dict)
+    execution_results: list[dict[str, Any]] = field(default_factory=list)
+    inconclusive_scenarios: list[dict[str, Any]] = field(default_factory=list)
+    not_executable_scenarios: list[dict[str, Any]] = field(default_factory=list)
+    techniques_applied: list[dict[str, Any]] = field(default_factory=list)
     ai_enabled: bool = True
     ai_disabled_reason: Optional[str] = None
     autonomous_mode: str = "EXECUTION_READY"
@@ -327,6 +337,8 @@ def verification_level_for_simulation(simulation: Any) -> tuple[str, str]:
     fallback_used = getattr(simulation, "fallback_used", None)
     if status == "dry_run":
         return "recon_only", error or ("dry_run" if status == "dry_run" else "simulation_unavailable")
+    if error == "catalog_scenarios_not_executable":
+        return "bytecode_only", "catalog_handlers_not_executable"
     # C is a fail-closed fallback, not proof that a synthetic simulation ran.
     # Only label it synthetic when there is an actual result to report.
     if fallback_used == "C":

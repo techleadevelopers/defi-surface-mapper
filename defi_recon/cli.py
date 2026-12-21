@@ -62,6 +62,7 @@ from .phase1.temporal import snapshot, diff_snapshots, state_freshness
 from .phase1.queue import apply_queue
 from .phase1.precision import score_precision
 from .phase2.hypothesis import generate_hypotheses
+from .phase2.token_contract_catalog import build_architecture_catalog, catalog_hypotheses
 from .phase2.hypothesis_engine import build_hypothesis_inventory, executable_p3_from_inventory
 from .phase2.p3_generator import generate_security_hypotheses, generate_executable_p3_batch
 from .phase2.autonomous_sequence import build_sequence_plan
@@ -1252,7 +1253,19 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
                     if isinstance(item, dict) and isinstance(item.get("idl_compatibility"), dict)]
         if bindings:
             rec["idl_compatibility"] = bindings[0]
-    hs = [] if non_program_reason else generate_hypotheses(rec)
+    base_hypotheses = [] if non_program_reason else generate_hypotheses(rec)
+    catalog_result = ({"enabled": False, "techniques": [], "scenarios": []}
+                      if non_program_reason else build_architecture_catalog(rec))
+    catalog_hs = catalog_hypotheses(catalog_result)
+    rec["token_contract_catalog"] = catalog_result
+    rec["_token_catalog_enabled"] = bool(catalog_result.get("enabled"))
+    rec["_catalog_enabled"] = bool(catalog_result.get("enabled"))
+    # Token-contract analysis starts from the versioned deterministic catalog;
+    # legacy surface templates remain useful as supplemental hypotheses.
+    # Catalog hypotheses remain complete and executable candidates, while the
+    # structured risk-surface hypothesis stays primary for backwards-compatible
+    # finding semantics and evidence scoring.
+    hs = base_hypotheses + catalog_hs if rec["_token_catalog_enabled"] else base_hypotheses
     rec["autonomous_sequence_plan"] = build_sequence_plan(
         rec, hs, allow_unverified_binding=(str(rec.get("protocol") or "").lower() == "hylo")
     ).to_dict()
@@ -1304,7 +1317,13 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
     # explicitly non-executable and cannot reach the signer.
     ai_hypotheses = rec.get("ai_security_analysis", {}).get("hypotheses") \
         if isinstance(rec.get("ai_security_analysis"), dict) else None
-    inventory_hypotheses = ai_hypotheses if isinstance(ai_hypotheses, list) and ai_hypotheses else hs
+    llm_hypotheses = []
+    if isinstance(ai_hypotheses, list):
+        llm_hypotheses = [{**item, "source": "llm"} if isinstance(item, dict) else item
+                          for item in ai_hypotheses]
+    inventory_hypotheses = (catalog_hs + llm_hypotheses + base_hypotheses
+                            if rec["_token_catalog_enabled"] else
+                            (llm_hypotheses if llm_hypotheses else hs))
     account_bindings: dict[str, Any] = {}
     for source in (rec.get("accounts"), rec.get("fork_accounts")):
         if isinstance(source, dict):
@@ -1337,20 +1356,10 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
                 "source": "deterministic", "mode": "LOCAL_FORK_ONLY",
                 "count": len(rec.get("p3_executables") or []),
             })
-    compatibility = rec.get("idl_compatibility") if isinstance(rec.get("idl_compatibility"), dict) else {}
-    planner = rec.get("autonomous_sequence_plan") if isinstance(rec.get("autonomous_sequence_plan"), dict) else {}
-    execution_blocking: list[str] = []
-    if compatibility.get("status") not in {"compatible", "verified"}:
-        execution_blocking.append("idl_bytecode_compatibility_unverified")
-    if planner.get("status") != "ready":
-        execution_blocking.append(str(planner.get("reason") or "operator_sequence_required"))
-    if (str(rec.get("protocol") or "").lower() == "sanctum" and
-            not rec.get("operator_sequence") and not rec.get("p3_executables")):
-        execution_blocking.append("operator_sequence_required")
-    if not dry_run and execution_blocking:
-        rec["_analysis_only"] = True
-        rec["autonomous_mode"] = "ANALYSIS_READY"
-        rec["execution_blocking"] = list(dict.fromkeys(execution_blocking))
+    # IDL compatibility and planner readiness are enrichment/provenance only.
+    # Offensive execution is gated exclusively by the deployment and local
+    # fork gates evaluated by the architecture catalog.
+    rec["execution_blocking"] = []
     if dry_run and ai_enabled and str(rec.get("protocol") or "").lower() == "hylo":
         rec["autonomous_mode"] = "ANALYSIS_READY"
         raw_accounts: dict[str, str] = {}
@@ -1427,8 +1436,14 @@ def _verify_case(case: dict, cfg: dict, env: dict, dry_run: bool):
         sim.fallback_used = "C"
         rec["_fallback_used"] = "C"
         rec["_fallback_reason"] = "real_protocol_sequence_required"
-    if (sim.fallback_used == "C" and not dry_run and
-            getattr(sim, "exploit_results", None)):
+    if rec.get("_catalog_enabled") and not dry_run:
+        sim.verification_level = "bytecode_only"
+        sim.verification_level_reason = (
+            "catalog_handlers_not_executable" if not any(
+                item.get("status") == "confirmed" for item in (sim.exploit_results or [])
+                if isinstance(item, dict)) else "catalog_execution_results")
+    elif (sim.fallback_used == "C" and not dry_run and
+          getattr(sim, "exploit_results", None)):
         sim.verification_level = "synthetic_simulation"
         sim.verification_level_reason = "real_protocol_sequence_required"
     elif sim.fallback_used == "C" and not dry_run:

@@ -1,0 +1,1529 @@
+# Catálogo de técnicas de exploit para o módulo token_contract (Solana)
+# Fonte de verdade determinística. IDL é enricher opcional, não gate.
+# Handlers em defi_recon/exploits/token_contract/<handler>.py
+# Runner: python -m defi_recon.exploits.run --scenario <id> --fork local
+# Expansão nível APT / red team — inclui superfícies SPL Token, Token-2022, Anchor, CPI, proxy, upgrade, sysvar, rent, packing, etc.
+
+techniques:
+  # ============================================================
+  # 1. Superfície de instruções / fallback / dispatch
+  # ============================================================
+  - id: tc.fallback_unknown_instruction
+    category: instruction_surface
+    description: "Instrução desconhecida / fallback sem validação adequada"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/fallback_unknown_instruction.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.fallback_unknown_instruction --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.unknown_instruction_discriminator
+    category: instruction_surface
+    description: "Discriminador de instrução não tratado permite caminho inesperado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/unknown_instruction_discriminator.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.unknown_instruction_discriminator --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.instruction_data_truncation
+    category: instruction_surface
+    description: "Dados de instrução truncados/malformados não rejeitados corretamente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/instruction_data_truncation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.instruction_data_truncation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.trailing_bytes_ignored
+    category: instruction_surface
+    description: "Bytes extras no payload de instrução são ignorados, permitindo ambiguidade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/trailing_bytes_ignored.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.trailing_bytes_ignored --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.multisig_dispatch_confusion
+    category: instruction_surface
+    description: "Multisig/authority dispatch confunde signer com programa (CPI impersonation)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/multisig_dispatch_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.multisig_dispatch_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.cpi_caller_validation_gap
+    category: instruction_surface
+    description: "Programa não valida caller program id em CPI (arbitrary program invocation)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/cpi_caller_validation_gap.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.cpi_caller_validation_gap --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 2. Validação de contas (signer/owner/writable/derivation)
+  # ============================================================
+  - id: tc.signer_check_missing
+    category: account_validation
+    description: "Instrução sensível não exige signer"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/signer_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.signer_check_missing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.owner_check_missing
+    category: account_validation
+    description: "Conta não valida owner esperado (programa/token/mint)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/owner_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.owner_check_missing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.writable_check_missing
+    category: account_validation
+    description: "Conta usada em escrita não é validada como writable"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/writable_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.writable_check_missing --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.account_substitution
+    category: account_validation
+    description: "Substituição de conta por conta atacante sem validação de chave/PDA"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/account_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.account_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.pda_seed_collision
+    category: account_validation
+    description: "Colisão/derivação insegura de PDA/seed permite conta controlada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/pda_seed_collision.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.pda_seed_collision --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.account_duplication
+    category: account_validation
+    description: "Mesma conta passada em papéis diferentes sem validação de unicidade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/account_duplication.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.account_duplication --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.sysvar_spoofing
+    category: account_validation
+    description: "Sysvar/relógio passado como conta comum sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/sysvar_spoofing.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.sysvar_spoofing --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.rent_exempt_bypass
+    category: account_validation
+    description: "Conta não rent-exempt usada em operação crítica"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/rent_exempt_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.rent_exempt_bypass --fork local"
+    severity_hint: low
+    source: "internal"
+
+  - id: tc.duplicate_mutable_alias
+    category: account_validation
+    description: "Alias mutável entre source/destination permite drain via mesma conta"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/duplicate_mutable_alias.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.duplicate_mutable_alias --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.unchecked_program_id
+    category: account_validation
+    description: "Conta de programa não validada contra whitelist (arbitrary program)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/unchecked_program_id.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.unchecked_program_id --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.token_account_owner_spoof
+    category: account_validation
+    description: "TokenAccount owner não verificado contra authority esperado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/token_account_owner_spoof.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.token_account_owner_spoof --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.mint_authority_confusion
+    category: account_validation
+    description: "Confusão entre mint authority e owner do token account"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/mint_authority_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.mint_authority_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.associated_token_account_mismatch
+    category: account_validation
+    description: "ATA derivada não coincide com o owner esperado"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/associated_token_account_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.associated_token_account_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.token_2022_extension_confusion
+    category: account_validation
+    description: "Extensões Token-2022 não validadas (transfer fee, hook, confidential, mint close)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/token_2022_extension_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.token_2022_extension_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.token_2022_transfer_hook_abuse
+    category: account_validation
+    description: "TransferHook do Token-2022 invocado sem validação de programa/authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/token_2022_transfer_hook_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.token_2022_transfer_hook_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.token_2022_permanent_delegate_abuse
+    category: account_validation
+    description: "Permanent delegate do Token-2022 permite drain sem assinatura"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/token_2022_permanent_delegate_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.token_2022_permanent_delegate_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.token_2022_close_mint_abuse
+    category: account_validation
+    description: "Mint close authority do Token-2022 permite fechamento indevido"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/token_2022_close_mint_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.token_2022_close_mint_abuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 3. Aritmética / precisão / unidades
+  # ============================================================
+  - id: tc.integer_overflow
+    category: arithmetic
+    description: "Overflow em soma/multiplicação de saldos/quantidades"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/integer_overflow.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.integer_overflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.integer_underflow
+    category: arithmetic
+    description: "Underflow em subtração de saldos/quantidades"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/integer_underflow.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.integer_underflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.precision_loss
+    category: arithmetic
+    description: "Perda de precisão/arredondamento favorece atacante"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/precision_loss.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.precision_loss --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.decimal_mismatch
+    category: arithmetic
+    description: "Mismatch de decimais entre mint/cofre/instrução"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/decimal_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.decimal_mismatch --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.division_by_zero
+    category: arithmetic
+    description: "Divisão por zero / denominador controlável gera DoS ou bypass"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/division_by_zero.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.division_by_zero --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.wrapping_arith_silent_wrap
+    category: arithmetic
+    description: "wrapping_* em Rust/Anchor silencia overflow, quebra invariantes"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/wrapping_arith_silent_wrap.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.wrapping_arith_silent_wrap --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.saturating_arith_clamp
+    category: arithmetic
+    description: "saturating_* clampa valor e permite lógica inesperada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/saturating_arith_clamp.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.saturating_arith_clamp --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.u64_mul_div_loss
+    category: arithmetic
+    description: "mul_div sem wide-math perde precisão em token 1e18"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/u64_mul_div_loss.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.u64_mul_div_loss --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.timestamp_drift_monotonicity
+    category: arithmetic
+    description: "Dependência de timestamp sysvar sem validação de monotonicidade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/timestamp_drift_monotonicity.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.timestamp_drift_monotonicity --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 4. Taxas / oráculo / precificação
+  # ============================================================
+  - id: tc.fee_bypass
+    category: fee
+    description: "Bypass de taxa via instrução/caminho alternativo"
+    applies_when: ["has_bytecode", "has_surface_fees"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/fee_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.fee_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.fee_rounding
+    category: fee
+    description: "Arredondamento de taxa favorece atacante em múltiplas operações"
+    applies_when: ["has_bytecode", "has_surface_fees"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/fee_rounding.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.fee_rounding --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.fee_recipient_substitution
+    category: fee
+    description: "Conta de destino da taxa substituível sem validação"
+    applies_when: ["has_bytecode", "has_surface_fees"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/fee_recipient_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.fee_recipient_substitution --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.oracle_price_manipulation
+    category: oracle_pricing
+    description: "Manipulação de preço/oráculo usado no cálculo de taxas/saldos"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/oracle_price_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.oracle_price_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.stale_oracle_price
+    category: oracle_pricing
+    description: "Preço/oráculo desatualizado aceito sem checagem de staleness"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/stale_oracle_price.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.stale_oracle_price --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.oracle_account_substitution
+    category: oracle_pricing
+    description: "Conta de oráculo substituível por conta controlada"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/oracle_account_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.oracle_account_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.oracle_decimal_confusion
+    category: oracle_pricing
+    description: "Confusão de decimais/expoente no preço do oráculo (Pyth/Switchboard)"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/oracle_decimal_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.oracle_decimal_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.oracle_confidence_interval_bypass
+    category: oracle_pricing
+    description: "Confidence interval do Pyth ignorado; preço com banda larga aceito"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/oracle_confidence_interval_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.oracle_confidence_interval_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.twap_flash_manipulation
+    category: oracle_pricing
+    description: "TWAP manipulável por flash loan dentro de um bloco"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/twap_flash_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.twap_flash_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.amm_spot_price_manipulation
+    category: oracle_pricing
+    description: "Spot price de AMM usado como oráculo sem TWAP/validação"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/amm_spot_price_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.amm_spot_price_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 5. Upgrade / inicialização / estado
+  # ============================================================
+  - id: tc.upgrade_authority_misconfig
+    category: lifecycle
+    description: "Upgrade authority fraca/ausente ou transferível indevidamente"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/upgrade_authority_misconfig.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.upgrade_authority_misconfig --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.reinit_attack
+    category: lifecycle
+    description: "Reinicialização de conta/estado já inicializado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/reinit_attack.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.reinit_attack --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.uninitialized_account_use
+    category: lifecycle
+    description: "Uso de conta não inicializada em operação crítica"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/uninitialized_account_use.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.uninitialized_account_use --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.close_account_state_confusion
+    category: lifecycle
+    description: "Conta fechada/reaberta com estado confuso"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/close_account_state_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.close_account_state_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.uninitialized_pda_takeover
+    category: lifecycle
+    description: "PDA derivada não inicializada é reivindicada pelo atacante (init frontrun)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/uninitialized_pda_takeover.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.uninitialized_pda_takeover --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.set_authority_without_owner_sig
+    category: lifecycle
+    description: "set_authority executado sem assinatura do atual authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/set_authority_without_owner_sig.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.set_authority_without_owner_sig --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.program_data_not_checked
+    category: lifecycle
+    description: "Conta ProgramData (upgradeable loader) não validada em upgrade"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/program_data_not_checked.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.program_data_not_checked --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.loader_v2_v3_confusion
+    category: lifecycle
+    description: "Confusão entre loader v2/v3/upgradeable; authority de upgrade exposta"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/loader_v2_v3_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.loader_v2_v3_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.frozen_account_lifecycle
+    category: lifecycle
+    description: "Conta congelada é usada/descongelada sem authority"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/frozen_account_lifecycle.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.frozen_account_lifecycle --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 6. CPI / reentrância / estado inconsistente
+  # ============================================================
+  - id: tc.unsafe_cpi
+    category: cpi
+    description: "CPI para programa não validado / arbitrário"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/unsafe_cpi.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.unsafe_cpi --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.cpi_account_passthrough
+    category: cpi
+    description: "Contas repassadas em CPI sem validação de origem/destino"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/cpi_account_passthrough.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.cpi_account_passthrough --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.reentrancy_state
+    category: reentrancy
+    description: "Reentrância via CPI antes de atualizar estado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/reentrancy_state.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.reentrancy_state --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.state_inconsistency_after_cpi
+    category: cpi
+    description: "Estado inconsistente após CPI parcial/erro"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/state_inconsistency_after_cpi.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.state_inconsistency_after_cpi --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.cpi_signer_privilege_escalation
+    category: cpi
+    description: "signer seed da PDA concede privilégio de assinatura no CPI"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/cpi_signer_privilege_escalation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.cpi_signer_privilege_escalation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.cpi_readonly_to_writable_escalation
+    category: cpi
+    description: "Conta readonly é promovida a writable dentro de CPI"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/cpi_readonly_to_writable_escalation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.cpi_readonly_to_writable_escalation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.cpi_recursion_depth
+    category: cpi
+    description: "Recursão de CPI até limite de stack (DoS) ou estado parcial"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/cpi_recursion_depth.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.cpi_recursion_depth --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.cross_program_state_confusion
+    category: cpi
+    description: "Estado mutado em CPI lido como se fosse do programa atual"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/cross_program_state_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.cross_program_state_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 7. Permissões de token (mint/burn/freeze/close/authority)
+  # ============================================================
+  - id: tc.mint_permission_bypass
+    category: token_permissions
+    description: "Bypass de autoridade de mint"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/mint_permission_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.mint_permission_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.burn_permission_bypass
+    category: token_permissions
+    description: "Bypass de autoridade de burn"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/burn_permission_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.burn_permission_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.freeze_permission_bypass
+    category: token_permissions
+    description: "Bypass de freeze authority"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/freeze_permission_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.freeze_permission_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.close_account_permission_bypass
+    category: token_permissions
+    description: "Bypass de close authority / fechamento indevido"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/close_account_permission_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.close_account_permission_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.admin_authorization_bypass
+    category: authorization
+    description: "Instrução administrativa sem checagem de autoridade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/admin_authorization_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.admin_authorization_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.delegated_authority_abuse
+    category: token_permissions
+    description: "Delegate aprovado usa saldo/authority além do escopo (approve race)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/delegated_authority_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.delegated_authority_abuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.approve_race_condition
+    category: token_permissions
+    description: "Corrida approve/transfer permite gasto além do autorizado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/approve_race_condition.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.approve_race_condition --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.non_transferable_bypass
+    category: token_permissions
+    description: "Bypass de token não-transferível (soulbound) via CPI ou instruction direta"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/non_transferable_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.non_transferable_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.mint_authority_unintended_transfer
+    category: token_permissions
+    description: "set_authority transfere mint authority para conta inesperada (PDA vs signer)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/mint_authority_unintended_transfer.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.mint_authority_unintended_transfer --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.token_account_duplicate_mint
+    category: token_permissions
+    description: "Mint para o mesmo token account em papéis duplicados amplifica saldo"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/token_account_duplicate_mint.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.token_account_duplicate_mint --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 8. DoS / limites / robustez
+  # ============================================================
+  - id: tc.dos_account_limits
+    category: dos
+    description: "DoSed por número/tamanho de contas ou dados"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/dos_account_limits.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.dos_account_limits --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.dos_cpi_loop
+    category: dos
+    description: "Loop/CPI repetido sem limite causa DoS"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/dos_cpi_loop.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.dos_cpi_loop --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.unbounded_allocation
+    category: dos
+    description: "Alocação não limitada a partir de input do usuário"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/unbounded_allocation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.unbounded_allocation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.compute_units_exhaustion
+    category: dos
+    description: "Consumo de CU não limitado permite griefing de transações de terceiros"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/compute_units_exhaustion.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.compute_units_exhaustion --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.account_data_size_dos
+    category: dos
+    description: "Conta grande/desalinhada causa falha de alocação/realloc"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/account_data_size_dos.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.account_data_size_dos --fork local"
+    severity_hint: low
+    source: "internal"
+
+  - id: tc.realloc_state_corruption
+    category: dos
+    description: "realloc sem zero-init corrompe estado e permite leitura inconsistente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/realloc_state_corruption.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.realloc_state_corruption --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 9. Proveniência / build / bytecode
+  # ============================================================
+  - id: tc.bytecode_upgrade_mismatch
+    category: provenance
+    description: "Bytecode deployado difere do fonte/build reproduzível"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/bytecode_upgrade_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.bytecode_upgrade_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.unverified_upgrade_authority
+    category: provenance
+    description: "Upgrade authority não verificada/confirmada"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/unverified_upgrade_authority.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.unverified_upgrade_authority --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.symbol_string_leak
+    category: static_surface
+    description: "Símbolos/strings do ELF expõem caminhos/segredos ou lógica sensível"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/symbol_string_leak.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.symbol_string_leak --fork local"
+    severity_hint: low
+    source: "internal"
+
+  - id: tc.idl_impl_mismatch
+    category: provenance
+    description: "IDL publicado não corresponde ao programa real (discriminadores divergentes)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/idl_impl_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.idl_impl_mismatch --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.anchor_constraint_bypass
+    category: provenance
+    description: "Falta de #[account(constraint=...)] ou seeds mismatch em Anchor"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/anchor_constraint_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.anchor_constraint_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.anchor_account_close_safety
+    category: provenance
+    description: "close=true em conta Anchor sem validação de authority/signer"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/anchor_account_close_safety.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.anchor_account_close_safety --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.anchor_has_one_bypass
+    category: provenance
+    description: "has_one relação não validada em conta Anchor (owner/mint divergente)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/anchor_has_one_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.anchor_has_one_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.anchor_remaining_accounts_abuse
+    category: provenance
+    description: "Anchor remaining_accounts não validados permitem acesso arbitrário"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/anchor_remaining_accounts_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.anchor_remaining_accounts_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.anchor_duplicate_mutable_account
+    category: provenance
+    description: "Anchor não impede account duplicada em campos mutáveis"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/anchor_duplicate_mutable_account.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.anchor_duplicate_mutable_account --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 10. Superfície de memória / deserialização (nível APT)
+  # ============================================================
+  - id: tc.borsh_deser_inconsistency
+    category: deserialization
+    description: "Deserialização Borsh aceita tamanho divergente do esperado (len vs payload)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/borsh_deser_inconsistency.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.borsh_deser_inconsistency --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.unchecked_pack_cast
+    category: deserialization
+    description: "Cast unchecked de pack/load permite leitura de campos em offset errado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/unchecked_pack_cast.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.unchecked_pack_cast --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.account_data_reuse
+    category: deserialization
+    description: "Reutilização de buffer de conta lido antes de validar tamanho/tipo"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/account_data_reuse.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.account_data_reuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.input_length_underflow
+    category: deserialization
+    description: "Subtração do tamanho declarado entra em underflow de usize"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/input_length_underflow.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.input_length_underflow --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.bump_seed_canonical_bypass
+    category: deserialization
+    description: "Canonical bump não verificado permite PDA não canônica"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/bump_seed_canonical_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.bump_seed_canonical_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.pda_seed_contains_user_input
+    category: deserialization
+    description: "Seed de PDA inclui input do usuário sem limite/validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/pda_seed_contains_user_input.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.pda_seed_contains_user_input --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 11. Sysvar / clock / rent / slot
+  # ============================================================
+  - id: tc.clock_sysvar_manipulation
+    category: sysvar
+    description: "Clock sysvar assumido sem validação (slot/unix_timestamp)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/clock_sysvar_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.clock_sysvar_manipulation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.rent_sysvar_assumption
+    category: sysvar
+    description: "Assunção fixa de rent; rent não validado em transfer/close"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/rent_sysvar_assumption.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.rent_sysvar_assumption --fork local"
+    severity_hint: low
+    source: "internal"
+
+  - id: tc.instructions_sysvar_impersonation
+    category: sysvar
+    description: "Instructions sysvar não validado permite ler instrução do topo do stack"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/instructions_sysvar_impersonation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.instructions_sysvar_impersonation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.ed25519_sysvar_replay
+    category: sysvar
+    description: "Ed25519 sigverify sysvar não validado; verificação pulada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/ed25519_sysvar_replay.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.ed25519_sysvar_replay --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 12. Flash loan / composição / MEV
+  # ============================================================
+  - id: tc.flashloan_callback_state
+    category: defi_composition
+    description: "Flashloan callback altera estado assumido pelo programa chamador"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/flashloan_callback_state.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.flashloan_callback_state --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.sandwich_fee_manipulation
+    category: defi_composition
+    description: "Sandwich/MEV em transfer fee ou swap afeta vítima sem proteção"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/sandwich_fee_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.sandwich_fee_manipulation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.cross_program_reentrancy
+    category: defi_composition
+    description: "Reentrância cross-program via composição de dois protocolos"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/cross_program_reentrancy.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.cross_program_reentrancy --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.mint_supply_inflation_loop
+    category: defi_composition
+    description: "Loop de mint/burn/swap infla supply sem custo real"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/mint_supply_inflation_loop.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.mint_supply_inflation_loop --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 13. Donation / balance / accounting (nível APT)
+  # ============================================================
+  - id: tc.first_depositor_inflation
+    category: accounting
+    description: "First depositor inflation ataque em vault/token (share rounding)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/first_depositor_inflation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.first_depositor_inflation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.donation_balance_inflation
+    category: accounting
+    description: "Doação direta infla balance e quebra cálculo de shares"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/donation_balance_inflation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.donation_balance_inflation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.total_supply_accounting_confusion
+    category: accounting
+    description: "Total supply calculado por campo mutável vs sum-of-balances divergente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/total_supply_accounting_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.total_supply_accounting_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.balance_vs_data_mismatch
+    category: accounting
+    description: "Lamport balance da conta diverge do campo de saldo lógico"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/balance_vs_data_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.balance_vs_data_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.account_lamport_rent_griefing
+    category: accounting
+    description: "Griefing de lamports deixa conta não rent-exempt (DoS de terceiro)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/account_lamport_rent_griefing.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.account_lamport_rent_griefing --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 14. SPL Token / Token-2022 specifics (nível APT)
+  # ============================================================
+  - id: tc.mint_to_unexpected_token_account
+    category: spl_specific
+    description: "Mint executado para token account controlada pelo atacante via authority confusa"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/mint_to_unexpected_token_account.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.mint_to_unexpected_token_account --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.set_authority_authority_swap
+    category: spl_specific
+    description: "set_authority troca authority sem confirmar signer antigo"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/set_authority_authority_swap.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.set_authority_authority_swap --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.transfer_checked_vs_unchecked
+    category: spl_specific
+    description: "transfer_unchecked evita validação de decimals/authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/transfer_checked_vs_unchecked.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.transfer_checked_vs_unchecked --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.transfer_with_fee_bypass
+    category: spl_specific
+    description: "transfer_with_fee bypass em Token-2022 (fee account substituído)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/transfer_with_fee_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.transfer_with_fee_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.confidential_transfer_misuse
+    category: spl_specific
+    description: "ConfidentialTransfer do Token-2022 usado em estado inconsistente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/confidential_transfer_misuse.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.confidential_transfer_misuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.interest_bearing_mint_manipulation
+    category: spl_specific
+    description: "InterestBearingMint do Token-2022: taxa/interest altera saldo sem transferência"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/interest_bearing_mint_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.interest_bearing_mint_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.default_account_state_bypass
+    category: spl_specific
+    description: "DefaultAccountState (frozen by default) bypass em criação de conta"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/default_account_state_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.default_account_state_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 15. Supply chain / deploy / fechamento (nível APT)
+  # ============================================================
+  - id: tc.buffer_overflow_loader
+    category: loader
+    description: "Buffer overflow / deserialização no loader v3 de programa"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/buffer_overflow_loader.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.buffer_overflow_loader --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.program_upgrade_race
+    category: loader
+    description: "Corrida entre upgrade e execução permite código inesperado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/program_upgrade_race.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.program_upgrade_race --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.deployer_key_reuse
+    category: loader
+    description: "Chave do deployer reutilizada em programas derivados"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/deployer_key_reuse.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.deployer_key_reuse --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.feature_gate_bypass
+    category: loader
+    description: "Feature gate de runtime ignorado permite usar instrução desabilitada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/feature_gate_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.feature_gate_bypass --fork local"
+    severity_hint: low
+    source: "internal"
+
+  - id: tc.entrypoint_misconfig
+    category: loader
+    description: "Entrypoint / dispatch no ELF inclui instrução não documentada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/token_contract/entrypoint_misconfig.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.entrypoint_misconfig --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 16. Oráculos específicos / dados externos (nível APT)
+  # ============================================================
+  - id: tc.pyth_price_feed_substitution
+    category: oracle_specific
+    description: "Conta de price feed Pyth substituída (mesma key, feed diferente)"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/pyth_price_feed_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.pyth_price_feed_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.switchboard_feed_staleness
+    category: oracle_specific
+    description: "Feed do Switchboard lido sem checar stalenes/validade da slot"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/switchboard_feed_staleness.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.switchboard_feed_staleness --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.external_data_trust
+    category: oracle_specific
+    description: "Dados passados como conta são confiados sem validação de owner (arbitrary account data)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/external_data_trust.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.external_data_trust --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.cpi_data_reinterpretation
+    category: oracle_specific
+    description: "Dados de CPI reinterpretados como se fossem do programa local"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/cpi_data_reinterpretation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.cpi_data_reinterpretation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 17. Wrapping / Native SOL / LAMPORTS (nível APT)
+  # ============================================================
+  - id: tc.native_lamport_accounting
+    category: native
+    description: "Lamport accounting mistura saldo nativo com token account"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/native_lamport_accounting.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.native_lamport_accounting --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.wrapped_sol_swap_confusion
+    category: native
+    description: "WSOL account passado como conta de programa sem verificação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/wrapped_sol_swap_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.wrapped_sol_swap_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.sol_transfer_fee_bypass
+    category: native
+    description: "Transferência nativa de SOL evita validação de fee/rent"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/sol_transfer_fee_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.sol_transfer_fee_bypass --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 18. Fuzzing / invariants (nível APT)
+  # ============================================================
+  - id: tc.invariant_balance_conservation
+    category: invariant
+    description: "Fuzzing de conservação de saldo (mint/burn/transfer)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/invariant_balance_conservation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.invariant_balance_conservation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.invariant_authority_uniqueness
+    category: invariant
+    description: "Fuzzing de autoridade (apenas uma conta com poder de mint)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/invariant_authority_uniqueness.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.invariant_authority_uniqueness --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.invariant_fee_conservation
+    category: invariant
+    description: "Fuzzing de conservação de taxa (fee_receivable + liquido == total)"
+    applies_when: ["has_bytecode", "has_surface_fees"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/invariant_fee_conservation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.invariant_fee_conservation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: tc.invariant_supply_cap
+    category: invariant
+    description: "Fuzzing de supply cap (mint nunca excede max)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/invariant_supply_cap.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.invariant_supply_cap --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.invariant_pda_addresses
+    category: invariant
+    description: "Fuzzing de derivação de PDA (seed fixa -> endereço determinístico)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/invariant_pda_addresses.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.invariant_pda_addresses --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 19. Sessão / autorização / tempo (nível APT)
+  # ============================================================
+  - id: tc.signature_replay
+    category: session
+    description: "Replay de assinatura/authority sem nonce/slot"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/signature_replay.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.signature_replay --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.expiry_not_enforced
+    category: session
+    description: "Deadline/expiry não aplicado em autorização off-chain"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/expiry_not_enforced.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.expiry_not_enforced --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: tc.multi_tx_state_race
+    category: session
+    description: "Estado entre duas transações permite aprovação/uso em janela"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/multi_tx_state_race.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.multi_tx_state_race --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 20. Cross-program / foreign program abuse (nível APT)
+  # ============================================================
+  - id: tc.foreign_program_state_read
+    category: cross_program
+    description: "Programa lê estado de programa externo sem validar owner/version"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/foreign_program_state_read.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.foreign_program_state_read --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.cpi_instruction_construction
+    category: cross_program
+    description: "Instrução CPI montada a partir de input do usuário sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/cpi_instruction_construction.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.cpi_instruction_construction --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: tc.program_owned_data_expectation
+    category: cross_program
+    description: "Conta de programa externo assumida como program-owned"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/token_contract/program_owned_data_expectation.py"
+    command: "python -m defi_recon.exploits.run --scenario tc.program_owned_data_expectation --fork local"
+    severity_hint: high
+    source: "internal"

@@ -20,12 +20,23 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .report import finding_report
+from .phase2.fork_sim import validator_available
+from .phase2.token_contract_catalog import (
+    ARCHITECTURES,
+    build_architecture_catalog,
+    execute_catalog_scenarios,
+    techniques_applied,
+)
+from .rpc_client import configured_rpc_sources, provider_health, rpc_request
+from .storage import append_jsonl
+from .visitor_security import admin_login, fork_token_valid, guard
 
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = ROOT / "frontend"
 _RUNS: dict[str, dict[str, Any]] = {}
 _RUNS_LOCK = threading.Lock()
+_FORK_RUNS: dict[str, dict[str, Any]] = {}
 
 
 def _jsonl(path: Path) -> list[dict[str, Any]]:
@@ -240,6 +251,145 @@ def analyze(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return (200 if verify["ok"] else 502), result
 
 
+def _fork_runtime() -> tuple[dict[str, Any], dict[str, str]]:
+    """Load the same fork configuration used by the CLI without starting it."""
+    try:
+        from .cli import load_config, load_env
+        config_path = os.environ.get("DEFI_RECON_CONFIG") or str(ROOT / "config.yaml")
+        cfg = load_config(config_path) if Path(config_path).is_file() else {}
+        return cfg, load_env()
+    except Exception:
+        return {}, dict(os.environ)
+
+
+def _fork_health() -> dict[str, Any]:
+    cfg, env = _fork_runtime()
+    sources = configured_rpc_sources(env)
+    checks = provider_health(env, sources=sources) if sources else {"sources": [], "checks": []}
+    local_url = str(env.get("FORK_RPC_URL") or cfg.get("phase2", {}).get("fork", {}).get(
+        "rpc_url") or "http://127.0.0.1:8899")
+    local_probe = rpc_request({"url": local_url, "provider_id": "local_fork", "role": "fork"},
+                              "getSlot", max_retries=0, timeout=2)
+    local_slot = local_probe.get("result") if local_probe.get("ok") and isinstance(
+        local_probe.get("result"), int) else None
+    return {
+        "ok": True,
+        "fork": {"mode": "local", "available": validator_available(cfg, env),
+                 "slot": local_slot},
+        "rpc_primary": (checks.get("sources") or [{}])[0].get("provider_id", 0)
+        if checks.get("sources") else 0,
+        "rpc_checks": checks.get("checks", []),
+    }
+
+
+def _fork_failure(reason: str, *, fork: str = "local") -> dict[str, Any]:
+    return {"fork": fork, "transaction_mounted": False,
+            "transaction_executed": False, "tx_signature_or_hash": None,
+            "slot": None, "logs": [], "state_before": None,
+            "state_after": None, "state_diff": None, "invariants_verified": [],
+            "reason": reason, "logs_findings_refs": []}
+
+
+def _fork_test_worker(run_id: str, payload: dict[str, Any]) -> None:
+    program_id = str(payload.get("program_id") or "").strip()
+    architecture = str(payload.get("architecture") or "").strip().lower()
+    scenario_id = str(payload.get("scenario_id") or "").strip()
+    finding_path = ROOT / f"findings_{program_id}.jsonl"
+    try:
+        cfg, env = _fork_runtime()
+        health = _fork_health()
+        record = {
+            "id": program_id, "program_id": program_id, "program_ids": [program_id],
+            "architecture": architecture, "fork_local_available": health["fork"]["available"],
+            "fork_accounts": [program_id], "rpc_url": payload.get("rpc_url"),
+        }
+        catalog = build_architecture_catalog(record)
+        scenario = next((item for item in catalog.get("scenarios", [])
+                         if str(item.get("id")) == scenario_id), None)
+        if scenario is None:
+            result = {"status": "not_executable", "reason": "scenario_not_found",
+                      "techniques_applied": [], "evidence": _fork_failure("scenario_not_found")}
+        elif not health["fork"]["available"]:
+            result = {"status": "not_executable", "reason": "fork_local_unavailable",
+                      "techniques_applied": [], "evidence": _fork_failure("fork_local_unavailable")}
+        else:
+            selected = dict(catalog)
+            selected["scenarios"] = [scenario]
+            results = execute_catalog_scenarios(selected, record, fork="local")
+            item = results[0] if results else {"status": "not_executable", "reason": "scenario_not_executable"}
+            evidence = item.get("fork_evidence") if isinstance(item.get("fork_evidence"), dict) else _fork_failure(
+                str(item.get("reason") or "scenario_not_executable"))
+            executed = evidence.get("transaction_executed") is True
+            signature = evidence.get("tx_signature_or_hash")
+            # A receipt is the only authority for a real fork transaction.
+            if not executed or not isinstance(signature, str) or not signature or not isinstance(evidence.get("slot"), int):
+                evidence = {**evidence, "transaction_executed": False,
+                            "tx_signature_or_hash": None,
+                            "reason": evidence.get("reason") or item.get("reason") or "no_real_fork_transaction"}
+                if item.get("status") == "confirmed":
+                    item = {**item, "status": "not_executable", "confirmed": False,
+                            "reason": "no_real_fork_transaction"}
+            result = {"status": item.get("status") if item.get("status") in
+                      {"confirmed", "inconclusive", "rejected", "not_executable"}
+                      else "not_executable",
+                      "reason": item.get("reason") or evidence.get("reason"),
+                      "techniques_applied": techniques_applied([item]),
+                      "evidence": evidence, "scenario": item}
+        evidence = result["evidence"]
+        evidence["logs_findings_refs"] = evidence.get("logs_findings_refs") or [finding_path.name]
+        result["evidence"] = evidence
+        result["evidence"]["tx_signature"] = evidence.get("tx_signature_or_hash")
+        result["evidence"]["tx_hash"] = evidence.get("tx_signature_or_hash")
+        result["evidence"]["before_hash"] = evidence.get("before_hash")
+        result["evidence"]["after_hash"] = evidence.get("after_hash")
+        result["evidence"]["invariants_checked"] = list(evidence.get("invariants_verified") or [])
+        result["evidence"]["logs_ref"] = list(evidence.get("logs_findings_refs") or [])
+        result["finding_path"] = finding_path.name
+        result["architecture"] = architecture
+        result["scenario_id"] = scenario_id
+        result["program_id"] = program_id
+        result["fork"] = "local"
+        result["message"] = {
+            "confirmed": "Execução confirmada no fork local.",
+            "inconclusive": "A execução não permitiu uma conclusão.",
+            "rejected": "A execução foi rejeitada pelo contrato ou pelo cenário.",
+            "not_executable": "O cenário não pôde ser executado com evidência real.",
+        }[result["status"]]
+        append_jsonl(str(finding_path), result)
+        with _RUNS_LOCK:
+            state = _FORK_RUNS[run_id]
+            state.update(done=True, status=result["status"], result=result, evidence=result["evidence"])
+    except Exception as exc:
+        result = {"status": "not_executable", "reason": f"fork_test_error:{type(exc).__name__}",
+                  "program_id": program_id, "architecture": architecture,
+                  "scenario_id": scenario_id, "fork": "local",
+                  "finding_path": finding_path.name, "techniques_applied": [],
+                  "evidence": _fork_failure(f"fork_test_error:{type(exc).__name__}"),
+                  "message": "O teste do fork não pôde ser concluído com evidência real."}
+        with _RUNS_LOCK:
+            _FORK_RUNS[run_id].update(done=True, status="not_executable", result=result,
+                                      evidence=result["evidence"], error=type(exc).__name__)
+
+
+def start_fork_test(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    program_id = str(payload.get("program_id") or "").strip()
+    architecture = str(payload.get("architecture") or "").strip().lower()
+    scenario_id = str(payload.get("scenario_id") or "").strip()
+    if not program_id or not architecture or not scenario_id:
+        return 400, {"ok": False, "error": "program_id_architecture_scenario_id_required"}
+    if architecture not in ARCHITECTURES:
+        return 400, {"ok": False, "error": "architecture_invalid"}
+    if str(payload.get("fork") or "local").lower() != "local":
+        return 400, {"ok": False, "error": "only_local_fork_is_allowed"}
+    run_id = f"fork-{uuid.uuid4().hex}"
+    with _RUNS_LOCK:
+        _FORK_RUNS[run_id] = {"run_id": run_id, "done": False, "status": "queued",
+                              "created_at": time.time(), "program_id": program_id,
+                              "architecture": architecture, "scenario_id": scenario_id}
+    threading.Thread(target=_fork_test_worker, args=(run_id, payload), daemon=True).start()
+    return 202, {"ok": True, "run_id": run_id, "status": "queued"}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "defi-recon-frontend/1.0"
 
@@ -256,6 +406,20 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             self._send(200, b'{"ok":true}', "application/json; charset=utf-8")
             return
+        if path.startswith("/api/"):
+            allowed, status, result, _ = guard(self, path, fork=path.startswith("/api/fork/"))
+            if path.startswith("/api/fork/") and not fork_token_valid(self):
+                self._send(401, b'{"ok":false,"error":"fork_token_required","message":"Este teste exige um token de acesso."}',
+                           "application/json; charset=utf-8")
+                return
+            if not allowed:
+                self._send(status, json.dumps(result, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+                return
+        if path == "/api/fork/health":
+            body = json.dumps(_fork_health(), ensure_ascii=False).encode("utf-8")
+            self._send(200, body, "application/json; charset=utf-8")
+            return
         if path in {"/", "/index.html"}:
             body = (FRONTEND_DIR / "index.html").read_bytes()
             self._send(200, body, "text/html; charset=utf-8")
@@ -269,6 +433,33 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/autonomous/runs/") and path.endswith("/events"):
             run_id = path.split("/")[4]
             self._send_events(run_id)
+            return
+        if path.startswith("/api/fork/status/"):
+            run_id = path.split("/")[-1]
+            with _RUNS_LOCK:
+                state = _FORK_RUNS.get(run_id)
+                response = dict(state) if state else None
+            if response is None:
+                self._send(404, b'{"ok":false,"error":"run_not_found"}', "application/json; charset=utf-8")
+            else:
+                response.pop("result", None)
+                response.pop("evidence", None)
+                response["ok"] = True
+                self._send(200, json.dumps(response, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+            return
+        if path.startswith("/api/fork/evidence/"):
+            run_id = path.split("/")[-1]
+            with _RUNS_LOCK:
+                state = _FORK_RUNS.get(run_id)
+                response = {"ok": True, "run_id": run_id,
+                            "status": state.get("status") if state else None,
+                            "evidence": state.get("result") if state and state.get("done") else None}
+            if state is None:
+                self._send(404, b'{"ok":false,"error":"run_not_found"}', "application/json; charset=utf-8")
+            else:
+                self._send(200, json.dumps(response, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
             return
         self._send(404, b'{"error":"not_found"}', "application/json; charset=utf-8")
 
@@ -301,15 +492,12 @@ class Handler(BaseHTTPRequestHandler):
             if done and cursor >= len(events):
                 break
             # The CLI performs discovery/build work before it can emit its
-            # canonical milestones.  Keep the SSE connection alive through
-            # Fly's idle proxy timeout and show an honest running state; this
-            # is deliberately not a completed scan stage.
+            # canonical milestones. Keep the SSE connection alive through
+            # Fly's idle proxy timeout without adding a fake progress line to
+            # the log. The frontend already owns the single loading indicator.
             now = time.monotonic()
             if now - last_heartbeat >= 10:
-                heartbeat = {
-                    "type": "progress", "stage": "runtime", "status": "running",
-                    "message": "Runtime calculando; aguardando a próxima etapa…",
-                }
+                heartbeat = {"type": "heartbeat"}
                 body = ("data: " + json.dumps(heartbeat, ensure_ascii=False) + "\n\n").encode("utf-8")
                 try:
                     self.wfile.write(body)
@@ -321,18 +509,41 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
-        if path not in {"/api/analyze", "/api/autonomous/runs"}:
+        if path not in {"/api/analyze", "/api/autonomous/runs", "/api/fork/test", "/api/admin/login"}:
             self._send(404, b'{"error":"not_found"}', "application/json; charset=utf-8")
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
+            if length > 1_000_000:
+                raise ValueError
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError
-            if path == "/api/autonomous/runs":
-                status, result = start_autonomous(payload)
+            if path == "/api/admin/login":
+                identity = guard(self, path)[3]
+                ok, token = admin_login(str(payload.get("email") or ""),
+                                        str(payload.get("password") or ""), identity)
+                if not ok:
+                    status, result = 401, {"ok": False, "error": "invalid_credentials",
+                                           "message": "E-mail ou senha inválidos."}
+                else:
+                    status, result = 200, {"ok": True, "token": token, "message": "Login realizado."}
             else:
-                status, result = analyze(payload)
+                allowed, status, result, _ = guard(self, path, fork=path.startswith("/api/fork/"))
+                if path.startswith("/api/fork/") and not fork_token_valid(self):
+                    self._send(401, b'{"ok":false,"error":"fork_token_required","message":"Este teste exige um token de acesso."}',
+                               "application/json; charset=utf-8")
+                    return
+                if not allowed:
+                    self._send(status, json.dumps(result, ensure_ascii=False).encode("utf-8"),
+                               "application/json; charset=utf-8")
+                    return
+                if path == "/api/autonomous/runs":
+                    status, result = start_autonomous(payload)
+                elif path == "/api/fork/test":
+                    status, result = start_fork_test(payload)
+                else:
+                    status, result = analyze(payload)
         except (ValueError, json.JSONDecodeError):
             status, result = 400, {"ok": False, "error": "invalid_json"}
         body = json.dumps(result, ensure_ascii=False).encode("utf-8")

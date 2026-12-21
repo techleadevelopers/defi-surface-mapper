@@ -1,0 +1,1515 @@
+# Catálogo de técnicas de exploit para o módulo stake_pool (Solana)
+# Fonte de verdade determinística. IDL é enricher opcional, não gate.
+# Handlers em defi_recon/exploits/stake_pool/<handler>.py
+# Runner: python -m defi_recon.exploits.run --scenario <id> --fork local
+# Expansão nível APT / red team — stake, share price, rewards, validator, slashing, CPI, Anchor, Token-2022, accounting, invariants.
+
+techniques:
+  # ============================================================
+  # 1. Share price / doação / inflação de shares
+  # ============================================================
+  - id: stake.share_price_manipulation
+    category: share_price
+    description: "Manipulação do share price via doação/recompensa/atualização"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/share_price_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.share_price_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.donation_inflation
+    category: share_price
+    description: "Inflação de shares por doação antes do stake"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/donation_inflation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.donation_inflation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.first_depositor_share_inflation
+    category: share_price
+    description: "First depositor infla share price e causa perda ao segundo depositante"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/first_depositor_share_inflation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.first_depositor_share_inflation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.virtual_share_rounding
+    category: share_price
+    description: "Arredondamento de shares virtuais favorece atacante (offset/virtual shares)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/virtual_share_rounding.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.virtual_share_rounding --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.share_price_decimal_confusion
+    category: share_price
+    description: "Confusão de decimais/precisão no share price (token 1e18 vs 1e6)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/share_price_decimal_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.share_price_decimal_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.pending_rewards_donation
+    category: share_price
+    description: "Doação direta ao vault infla share price enquanto recompensas pendentes não atualizadas"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/pending_rewards_donation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.pending_rewards_donation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.share_transfer_before_accrual
+    category: share_price
+    description: "Transferência de shares antes do accrual de recompensas rouba yield"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/share_transfer_before_accrual.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.share_transfer_before_accrual --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.share_price_snapshot_race
+    category: share_price
+    description: "Corrida entre snapshot de share price e stake/unstake"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/share_price_snapshot_race.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.share_price_snapshot_race --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 2. Recompensas / accrual / distribuição
+  # ============================================================
+  - id: stake.reward_accrual_manipulation
+    category: rewards
+    description: "Manipulação do accrual de recompensas"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/reward_accrual_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.reward_accrual_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.reward_rounding
+    category: rewards
+    description: "Arredondamento de recompensas favorece atacante"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/reward_rounding.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.reward_rounding --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.reward_double_claim
+    category: rewards
+    description: "Double claim de recompensas por falta de reset de checkpoint"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/reward_double_claim.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.reward_double_claim --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.reward_per_share_overflow
+    category: rewards
+    description: "reward_per_share acumula overflow sem wide-math"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/reward_per_share_overflow.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.reward_per_share_overflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.reward_token_substitution
+    category: rewards
+    description: "Conta de reward token substituída (mint divergente)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/reward_token_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.reward_token_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.reward_schedule_backdating
+    category: rewards
+    description: "Schedule de recompensa retroagido (backdating) infla payout"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/reward_schedule_backdating.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.reward_schedule_backdating --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.reward_distribution_race
+    category: rewards
+    description: "Corrida claim/stake em janela de distribuição"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/reward_distribution_race.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.reward_distribution_race --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.claimed_reward_account_reuse
+    category: rewards
+    description: "Conta de recompensa reutilizada sem validar authority/owner"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/claimed_reward_account_reuse.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.claimed_reward_account_reuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.unclaimed_reward_theft
+    category: rewards
+    description: "Recompensa não reclamada é desviada via autorização confusa"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/unclaimed_reward_theft.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.unclaimed_reward_theft --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.reward_decay_manipulation
+    category: rewards
+    description: "Decay/vesting de recompensa manipulado para payout antecipado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/reward_decay_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.reward_decay_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 3. Stake / unstake lifecycle
+  # ============================================================
+  - id: stake.unstake_without_burn
+    category: stake_lifecycle
+    description: "Unstake sem burn/atualização correta de shares"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/unstake_without_burn.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.unstake_without_burn --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.double_stake
+    category: stake_lifecycle
+    description: "Double stake por estado/validação inconsistente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/double_stake.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.double_stake --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.unstake_to_unexpected_account
+    category: stake_lifecycle
+    description: "Unstake envia fundos para conta não validada (atacante)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/unstake_to_unexpected_account.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.unstake_to_unexpected_account --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.lock_period_bypass
+    category: stake_lifecycle
+    description: "Bypass do lock/unlock period (unstake antes do tempo)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/lock_period_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.lock_period_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.cooldown_bypass
+    category: stake_lifecycle
+    description: "Cooldown period ignorado (early unstake sem penalidade)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/cooldown_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.cooldown_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.partial_unstake_accounting
+    category: stake_lifecycle
+    description: "Unstake parcial corrompe accounting de shares/balance"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/partial_unstake_accounting.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.partial_unstake_accounting --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.unstake_zero_shares
+    category: stake_lifecycle
+    description: "Unstake com zero/decimal shares drena principal"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/unstake_zero_shares.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.unstake_zero_shares --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.stake_after_slash_insolvency
+    category: stake_lifecycle
+    description: "Novo stake após slash insolvente dilui perdas dos antigos"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/stake_after_slash_insolvency.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.stake_after_slash_insolvency --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.redeem_vs_withdraw_mismatch
+    category: stake_lifecycle
+    description: "Redeem e withdraw têm accounting divergente (double dip)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/redeem_vs_withdraw_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.redeem_vs_withdraw_mismatch --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 4. Validador / slashing / delegação
+  # ============================================================
+  - id: stake.validator_substitution
+    category: validator
+    description: "Substituição de validador sem validação"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/validator_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.validator_substitution --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.slashing_bypass
+    category: validator
+    description: "Bypass de slashing/penalidade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/slashing_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.slashing_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.validator_commission_manipulation
+    category: validator
+    description: "Commission do validador manipulada (max_commission bypass)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/validator_commission_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.validator_commission_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.validator_registration_frontrun
+    category: validator
+    description: "Registro de validador reivindicado por atacante (PDA frontrun)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/validator_registration_frontrun.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.validator_registration_frontrun --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.validator_blacklist_bypass
+    category: validator
+    description: "Blacklist/whitelist de validadores ignorada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/validator_blacklist_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.validator_blacklist_bypass --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.vote_account_substitution
+    category: validator
+    description: "Vote account substituída (delegation a validador arbitrário)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/vote_account_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.vote_account_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.stake_delegation_unvalidated
+    category: validator
+    description: "Delegação de stake sem validar stake program/native stake account"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/stake_delegation_unvalidated.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.stake_delegation_unvalidated --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.warmup_cooldown_mismatch
+    category: validator
+    description: "Warmup/cooldown do stake nativo tratado incorretamente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/warmup_cooldown_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.warmup_cooldown_mismatch --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 5. Validação de contas / autorização
+  # ============================================================
+  - id: stake.account_substitution
+    category: account_validation
+    description: "Substituição de conta (pool/validator/vault) sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/account_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.account_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.owner_check_missing
+    category: account_validation
+    description: "Conta de vault/pool não valida owner"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/owner_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.owner_check_missing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.signer_check_missing
+    category: account_validation
+    description: "Instrução sensível sem signer"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/signer_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.signer_check_missing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.admin_authorization_bypass
+    category: authorization
+    description: "Instrução administrativa sem checagem de autoridade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/admin_authorization_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.admin_authorization_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.vault_authority_pda_confusion
+    category: account_validation
+    description: "Vault authority PDA confundida com signer (drain)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/vault_authority_pda_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.vault_authority_pda_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.pda_seed_collision
+    category: account_validation
+    description: "Colisão/derivação insegura de PDA de pool/vault"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/pda_seed_collision.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.pda_seed_collision --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.pda_bump_canonical_bypass
+    category: account_validation
+    description: "Canonical bump não verificado permite PDA não canônica"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/pda_bump_canonical_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.pda_bump_canonical_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.duplicate_mutable_alias
+    category: account_validation
+    description: "Mesma conta em source/destination drena via stake/unstake"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/duplicate_mutable_alias.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.duplicate_mutable_alias --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.token_account_owner_spoof
+    category: account_validation
+    description: "Token account owner não verificado (drain por conta atacante)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/token_account_owner_spoof.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.token_account_owner_spoof --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.associated_token_account_mismatch
+    category: account_validation
+    description: "ATA derivada não coincide com owner esperado"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/associated_token_account_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.associated_token_account_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.unchecked_program_id
+    category: account_validation
+    description: "Programa não validado contra whitelist (arbitrary program)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/unchecked_program_id.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.unchecked_program_id --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.writable_check_missing
+    category: account_validation
+    description: "Conta usada em escrita não validada como writable"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/writable_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.writable_check_missing --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.sysvar_spoofing
+    category: account_validation
+    description: "Sysvar/relógio passado como conta comum sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/sysvar_spoofing.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.sysvar_spoofing --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 6. Aritmética / precisão / unidades
+  # ============================================================
+  - id: stake.integer_overflow
+    category: arithmetic
+    description: "Overflow em cálculo de shares/recompensas"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/integer_overflow.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.integer_overflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.integer_underflow
+    category: arithmetic
+    description: "Underflow em cálculo de shares/recompensas"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/integer_underflow.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.integer_underflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.wrapping_arith_silent_wrap
+    category: arithmetic
+    description: "wrapping_* silencia overflow em fórmula de shares/rewards"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/wrapping_arith_silent_wrap.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.wrapping_arith_silent_wrap --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.saturating_arith_clamp
+    category: arithmetic
+    description: "saturating_* clampa valor e permite lógica inesperada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/saturating_arith_clamp.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.saturating_arith_clamp --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.mul_div_precision_loss
+    category: arithmetic
+    description: "mul_div sem wide-math perde precisão em token 1e18"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/mul_div_precision_loss.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.mul_div_precision_loss --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.division_by_zero
+    category: arithmetic
+    description: "Divisão por zero/denominador controlável gera DoS ou bypass"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/division_by_zero.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.division_by_zero --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.decimal_mismatch
+    category: arithmetic
+    description: "Mismatch de decimais entre mint/vault/instrução"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/decimal_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.decimal_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.timestamp_drift_monotonicity
+    category: arithmetic
+    description: "Dependência de timestamp sem validação de monotonicidade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/timestamp_drift_monotonicity.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.timestamp_drift_monotonicity --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 7. CPI / reentrância / estado inconsistente
+  # ============================================================
+  - id: stake.unsafe_cpi
+    category: cpi
+    description: "CPI arbitrário/não validado no fluxo de stake/unstake"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/unsafe_cpi.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.unsafe_cpi --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.cpi_program_id_unchecked
+    category: cpi
+    description: "Programa CPI não validado contra whitelist"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/cpi_program_id_unchecked.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.cpi_program_id_unchecked --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.cpi_account_passthrough
+    category: cpi
+    description: "Contas repassadas em CPI sem validação origem/destino"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/cpi_account_passthrough.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.cpi_account_passthrough --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.reentrancy_state
+    category: reentrancy
+    description: "Reentrância via CPI antes de atualizar estado do stake"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/reentrancy_state.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.reentrancy_state --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.cpi_signer_privilege_escalation
+    category: cpi
+    description: "Signer seeds da PDA concedem privilégio excessivo no CPI"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/cpi_signer_privilege_escalation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.cpi_signer_privilege_escalation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.cpi_state_inconsistency
+    category: cpi
+    description: "Estado inconsistente após CPI parcial/erro"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/cpi_state_inconsistency.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.cpi_state_inconsistency --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.cross_program_reentrancy
+    category: reentrancy
+    description: "Reentrância cross-program via composição de protocolos"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/cross_program_reentrancy.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.cross_program_reentrancy --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.cpi_readonly_to_writable_escalation
+    category: cpi
+    description: "Conta readonly promovida a writable dentro de CPI"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/cpi_readonly_to_writable_escalation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.cpi_readonly_to_writable_escalation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 8. Pausa / emergência / ciclo de vida
+  # ============================================================
+  - id: stake.upgrade_authority_misconfig
+    category: lifecycle
+    description: "Upgrade authority fraca/ausente no programa de stake pool"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/upgrade_authority_misconfig.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.upgrade_authority_misconfig --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.reinit_attack
+    category: lifecycle
+    description: "Reinicialização de pool/estado já inicializado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/reinit_attack.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.reinit_attack --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.pause_bypass
+    category: lifecycle
+    description: "Bypass de pausa/emergência do pool"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/pause_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.pause_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.uninitialized_pool_takeover
+    category: lifecycle
+    description: "Pool/PDA não inicializada reivindicada pelo atacante"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/uninitialized_pool_takeover.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.uninitialized_pool_takeover --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.set_authority_without_owner_sig
+    category: lifecycle
+    description: "set_authority sem assinatura do atual authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/set_authority_without_owner_sig.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.set_authority_without_owner_sig --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.program_data_not_checked
+    category: lifecycle
+    description: "ProgramData (upgradeable loader) não validada em upgrade"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/program_data_not_checked.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.program_data_not_checked --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.program_upgrade_race
+    category: lifecycle
+    description: "Corrida entre upgrade e execução permite código inesperado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/program_upgrade_race.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.program_upgrade_race --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.emergency_withdraw_abuse
+    category: lifecycle
+    description: "Emergency withdraw sem validar emergência/signer"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/emergency_withdraw_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.emergency_withdraw_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 9. Anchor / programação segura (nível APT)
+  # ============================================================
+  - id: stake.anchor_constraint_bypass
+    category: anchor
+    description: "Falta de #[account(constraint=...)] ou seeds mismatch"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/stake_pool/anchor_constraint_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.anchor_constraint_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.anchor_has_one_bypass
+    category: anchor
+    description: "has_one relação não validada (owner/mint divergente)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/stake_pool/anchor_has_one_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.anchor_has_one_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.anchor_remaining_accounts_abuse
+    category: anchor
+    description: "remaining_accounts não validados permitem acesso arbitrário"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/stake_pool/anchor_remaining_accounts_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.anchor_remaining_accounts_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.anchor_duplicate_mutable_account
+    category: anchor
+    description: "Anchor não impede account duplicada em campos mutáveis"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/stake_pool/anchor_duplicate_mutable_account.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.anchor_duplicate_mutable_account --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.anchor_close_safety
+    category: anchor
+    description: "close=true sem validação de authority/signer (drain de conta)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/stake_pool/anchor_close_safety.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.anchor_close_safety --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.anchor_owner_program_check
+    category: anchor
+    description: "Account<'info, T> não garante owner = programa esperado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/stake_pool/anchor_owner_program_check.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.anchor_owner_program_check --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 10. Accounting / balance / lamports (nível APT)
+  # ============================================================
+  - id: stake.total_supply_accounting_confusion
+    category: accounting
+    description: "Total supply de shares calculado por campo mutável diverge do real"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/total_supply_accounting_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.total_supply_accounting_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.balance_vs_data_mismatch
+    category: accounting
+    description: "Lamport balance da conta diverge do saldo lógico"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/balance_vs_data_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.balance_vs_data_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.native_lamport_accounting
+    category: accounting
+    description: "Lamport accounting mistura saldo nativo com token account"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/native_lamport_accounting.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.native_lamport_accounting --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.account_lamport_rent_griefing
+    category: accounting
+    description: "Griefing de lamports deixa conta não rent-exempt"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/account_lamport_rent_griefing.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.account_lamport_rent_griefing --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.stake_balance_vs_shares
+    category: accounting
+    description: "Relação stake_balance x shares diverge após reward/slash"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/stake_balance_vs_shares.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.stake_balance_vs_shares --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.vault_lamport_vs_token_mismatch
+    category: accounting
+    description: "Vault lida de lamports nativos diverge do token account real"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/vault_lamport_vs_token_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.vault_lamport_vs_token_mismatch --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 11. MEV / composição / cross-protocol (nível APT)
+  # ============================================================
+  - id: stake.sandwich_deposit_withdraw
+    category: defi_composition
+    description: "Sandwich entre deposit/withdraw afeta share price"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/sandwich_deposit_withdraw.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.sandwich_deposit_withdraw --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.jit_stake_manipulation
+    category: defi_composition
+    description: "JIT stake altera share price dentro do mesmo bloco"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/jit_stake_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.jit_stake_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.flash_loan_stake_inflation
+    category: defi_composition
+    description: "Flash loan infla stake temporariamente para capturar rewards"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/flash_loan_stake_inflation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.flash_loan_stake_inflation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.liquidation_path_manipulation
+    category: defi_composition
+    description: "Liquidação forçada usa share price manipulado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/liquidation_path_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.liquidation_path_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.cross_protocol_yield_steal
+    category: defi_composition
+    description: "Yield de protocolo composto desviado via stake pool"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/cross_protocol_yield_steal.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.cross_protocol_yield_steal --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 12. Sessão / replay / multi-tx (nível APT)
+  # ============================================================
+  - id: stake.signature_replay
+    category: session
+    description: "Replay de assinatura/authority sem nonce/slot"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/signature_replay.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.signature_replay --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.expiry_not_enforced
+    category: session
+    description: "Deadline/expiry não aplicado em autorização off-chain"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/expiry_not_enforced.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.expiry_not_enforced --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.multi_tx_state_race
+    category: session
+    description: "Estado entre duas transações permite aprovação/uso em janela"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/multi_tx_state_race.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.multi_tx_state_race --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.approve_race_condition
+    category: session
+    description: "Corrida approve/transfer permite gasto além do autorizado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/approve_race_condition.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.approve_race_condition --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 13. Deserialização / Borsh / memória (nível APT)
+  # ============================================================
+  - id: stake.borsh_deser_inconsistency
+    category: deserialization
+    description: "Borsh aceita tamanho divergente do esperado (len vs payload)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/borsh_deser_inconsistency.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.borsh_deser_inconsistency --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.unchecked_pack_cast
+    category: deserialization
+    description: "Cast unchecked de pack/load lê campos em offset errado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/unchecked_pack_cast.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.unchecked_pack_cast --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.input_length_underflow
+    category: deserialization
+    description: "Subtração do tamanho declarado entra em underflow de usize"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/input_length_underflow.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.input_length_underflow --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.trailing_bytes_ignored
+    category: deserialization
+    description: "Bytes extras no payload ignorados permitem ambiguidade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/trailing_bytes_ignored.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.trailing_bytes_ignored --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.account_data_reuse
+    category: deserialization
+    description: "Buffer de conta reutilizado antes de validar tamanho/tipo"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/account_data_reuse.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.account_data_reuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 14. Invariantes / fuzzing (nível APT)
+  # ============================================================
+  - id: stake.invariant_share_conservation
+    category: invariant
+    description: "Fuzzing da conservação shares x stake (mint/burn)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/invariant_share_conservation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.invariant_share_conservation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.invariant_share_value
+    category: invariant
+    description: "Fuzzing do valor por share (não pode cair em ops normais)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/invariant_share_value.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.invariant_share_value --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.invariant_reward_conservation
+    category: invariant
+    description: "Fuzzing de conservação de recompensa (payout <= distribuição)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/invariant_reward_conservation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.invariant_reward_conservation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.invariant_no_free_shares
+    category: invariant
+    description: "Fuzzing: nenhum caminho cria shares sem colateral"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/invariant_no_free_shares.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.invariant_no_free_shares --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.invariant_authority_uniqueness
+    category: invariant
+    description: "Fuzzing de autoridade (apenas uma conta com poder de admin/mint)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/invariant_authority_uniqueness.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.invariant_authority_uniqueness --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.invariant_pda_addresses
+    category: invariant
+    description: "Fuzzing de derivação de PDA (seed fixa -> endereço determinístico)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/invariant_pda_addresses.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.invariant_pda_addresses --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 15. Proveniência / build / IDL (nível APT)
+  # ============================================================
+  - id: stake.bytecode_upgrade_mismatch
+    category: provenance
+    description: "Bytecode deployado difere do fonte/build reproduzível"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/stake_pool/bytecode_upgrade_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.bytecode_upgrade_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.unverified_upgrade_authority
+    category: provenance
+    description: "Upgrade authority não verificada/confirmada"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/stake_pool/unverified_upgrade_authority.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.unverified_upgrade_authority --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.idl_impl_mismatch
+    category: provenance
+    description: "IDL publicado não corresponde ao programa (discriminadores divergentes)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/stake_pool/idl_impl_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.idl_impl_mismatch --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.symbol_string_leak
+    category: static_surface
+    description: "Símbolos/strings do ELF expõem caminhos/segredos/lógica sensível"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/stake_pool/symbol_string_leak.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.symbol_string_leak --fork local"
+    severity_hint: low
+    source: "internal"
+
+  - id: stake.entrypoint_misconfig
+    category: provenance
+    description: "Entrypoint/dispatch inclui instrução não documentada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/stake_pool/entrypoint_misconfig.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.entrypoint_misconfig --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.feature_gate_bypass
+    category: provenance
+    description: "Feature gate de runtime ignorado permite instrução desabilitada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/stake_pool/feature_gate_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.feature_gate_bypass --fork local"
+    severity_hint: low
+    source: "internal"
+
+  # ============================================================
+  # 16. Cross-program / foreign data (nível APT)
+  # ============================================================
+  - id: stake.foreign_program_state_read
+    category: cross_program
+    description: "Lê estado de programa externo sem validar owner/version"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/foreign_program_state_read.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.foreign_program_state_read --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.cpi_instruction_construction
+    category: cross_program
+    description: "Instrução CPI montada a partir de input do usuário sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/cpi_instruction_construction.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.cpi_instruction_construction --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.program_owned_data_expectation
+    category: cross_program
+    description: "Conta de programa externo assumida como program-owned"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/program_owned_data_expectation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.program_owned_data_expectation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 17. Sysvar / clock / rent / timing (nível APT)
+  # ============================================================
+  - id: stake.clock_sysvar_manipulation
+    category: sysvar
+    description: "Clock sysvar assumido sem validação (slot/unix_timestamp)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/clock_sysvar_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.clock_sysvar_manipulation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.instructions_sysvar_impersonation
+    category: sysvar
+    description: "Instructions sysvar não validado lê instrução do topo do stack"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/instructions_sysvar_impersonation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.instructions_sysvar_impersonation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.rent_sysvar_assumption
+    category: sysvar
+    description: "Assunção fixa de rent; rent não validado em transfer/close"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/rent_sysvar_assumption.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.rent_sysvar_assumption --fork local"
+    severity_hint: low
+    source: "internal"
+
+  - id: stake.ed25519_sysvar_replay
+    category: sysvar
+    description: "Ed25519 sigverify sysvar não validado; verificação pulada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/ed25519_sysvar_replay.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.ed25519_sysvar_replay --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 18. SPL Token / Token-2022 específico (nível APT)
+  # ============================================================
+  - id: stake.mint_to_unexpected_token_account
+    category: spl_specific
+    description: "Mint de share/reward para token account controlada pelo atacante"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/mint_to_unexpected_token_account.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.mint_to_unexpected_token_account --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.set_authority_authority_swap
+    category: spl_specific
+    description: "set_authority troca authority sem confirmar signer antigo"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/set_authority_authority_swap.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.set_authority_authority_swap --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.transfer_checked_vs_unchecked
+    category: spl_specific
+    description: "transfer_unchecked evita validação de decimals/authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/transfer_checked_vs_unchecked.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.transfer_checked_vs_unchecked --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.transfer_with_fee_bypass
+    category: spl_specific
+    description: "transfer_with_fee bypass em Token-2022 (fee account substituído)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/transfer_with_fee_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.transfer_with_fee_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.interest_bearing_mint_manipulation
+    category: spl_specific
+    description: "InterestBearingMint altera saldo sem transferência"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/interest_bearing_mint_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.interest_bearing_mint_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.default_account_state_bypass
+    category: spl_specific
+    description: "DefaultAccountState (frozen by default) bypass na criação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/default_account_state_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.default_account_state_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.confidential_transfer_misuse
+    category: spl_specific
+    description: "ConfidentialTransfer do Token-2022 em estado inconsistente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/confidential_transfer_misuse.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.confidential_transfer_misuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: stake.token_2022_transfer_hook_abuse
+    category: spl_specific
+    description: "TransferHook Token-2022 invocado sem validação de programa/authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/token_2022_transfer_hook_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.token_2022_transfer_hook_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.token_2022_permanent_delegate
+    category: spl_specific
+    description: "Permanent delegate Token-2022 drena sem assinatura do dono"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/token_2022_permanent_delegate.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.token_2022_permanent_delegate --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: stake.associated_token_account_create_race
+    category: spl_specific
+    description: "Corrida na criação da ATA permite controle da conta"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/associated_token_account_create_race.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.associated_token_account_create_race --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 19. DoS / limites / robustez (nível APT)
+  # ============================================================
+  - id: stake.dos_stake
+    category: dos
+    description: "DoS no fluxo de stake/unstake"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/dos_stake.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.dos_stake --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.dos_account_limits
+    category: dos
+    description: "DoS por número/tamanho de contas em stake/unstake"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/dos_account_limits.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.dos_account_limits --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.dos_cpi_loop
+    category: dos
+    description: "Loop/CPI repetido sem limite causa DoS"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/dos_cpi_loop.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.dos_cpi_loop --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.compute_units_exhaustion
+    category: dos
+    description: "Consumo de CU não limitado permite griefing de transações de terceiros"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/compute_units_exhaustion.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.compute_units_exhaustion --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: stake.realloc_state_corruption
+    category: dos
+    description: "realloc sem zero-init corrompe estado do pool"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/stake_pool/realloc_state_corruption.py"
+    command: "python -m defi_recon.exploits.run --scenario stake.realloc_state_corruption --fork local"
+    severity_hint: high
+    source: "internal"

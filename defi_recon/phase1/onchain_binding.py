@@ -472,7 +472,10 @@ def _platform_tools_rust_bin(env: dict[str, str]) -> str | None:
 
 
 def _sbf_sdk_path(env: dict[str, str]) -> str | None:
-    """Resolve the SDK in either supported volume extraction layout."""
+    """Resolve the verified SDK shipped with Agave before optional caches."""
+    active_release = Path("/opt/solana/active_release/bin/platform-tools-sdk/sbf")
+    if active_release.is_dir():
+        return str(active_release)
     configured = str(env.get("SBF_SDK_PATH") or "").strip()
     if configured and os.path.isdir(configured):
         return configured
@@ -531,11 +534,11 @@ def _build_process_env(env: dict[str, str], cargo: str, cargo_build_sbf: str) ->
             process_env[key] = str(env[key])
     # The installed toolchain is read-only for the unprivileged Fly user;
     # Cargo must keep its git registry/cache in an app-writable directory.
-    process_env.setdefault("CARGO_HOME", "/home/app/.cargo")
-    process_env.setdefault("RUSTUP_HOME", "/home/app/.rustup")
-    process_env.setdefault("XDG_CACHE_HOME", "/home/app/.cache")
-    process_env.setdefault("SOLANA_ROOT", "/opt/solana")
-    process_env.setdefault("SOLANA_PLATFORM_TOOLS_DIR", "/home/app/.cache/solana")
+    process_env["CARGO_HOME"] = str(env.get("CARGO_HOME") or "/home/app/.cargo")
+    process_env["RUSTUP_HOME"] = str(env.get("RUSTUP_HOME") or "/home/app/.rustup")
+    process_env["XDG_CACHE_HOME"] = str(env.get("XDG_CACHE_HOME") or "/home/app/.cache")
+    process_env["SOLANA_ROOT"] = str(env.get("SOLANA_ROOT") or "/opt/solana")
+    process_env["SOLANA_PLATFORM_TOOLS_DIR"] = str(env.get("SOLANA_PLATFORM_TOOLS_DIR") or "/home/app/.cache/solana")
     image_tools = "/opt/solana-platform-tools/v1.52/platform-tools"
     if os.path.isdir(image_tools):
         process_env["SOLANA_PLATFORM_TOOLS_DIR"] = image_tools
@@ -543,23 +546,59 @@ def _build_process_env(env: dict[str, str], cargo: str, cargo_build_sbf: str) ->
         process_env["CARGO_HOME"] = "/tmp/verifier-home/.cargo"
         process_env["RUSTUP_HOME"] = "/tmp/verifier-home/.rustup"
         process_env["XDG_CACHE_HOME"] = "/tmp/verifier-home/.cache"
+        active_sdk = "/opt/solana/active_release/bin/platform-tools-sdk/sbf"
+        if os.path.isdir(active_sdk):
+            process_env["SBF_SDK_PATH"] = active_sdk
         for directory in (process_env["HOME"], process_env["CARGO_HOME"],
                           process_env["RUSTUP_HOME"], process_env["XDG_CACHE_HOME"]):
             Path(directory).mkdir(parents=True, exist_ok=True)
+        # Agave's installer/cache probe is independent of SBF_SDK_PATH and
+        # looks below $HOME/.cache/solana/<version>.  Materialize that layout
+        # only when the image build did not already provision it.  Never
+        # remove a real build-time directory: doing so would force a runtime
+        # reinstall and recreate the original permission failure.
+        cache_root = Path(process_env["XDG_CACHE_HOME"]) / "solana" / "v1.52"
+        cache_root.mkdir(parents=True, exist_ok=True)
+        cache_links = {
+            cache_root / "platform-tools": Path(image_tools),
+            cache_root / "platform-tools-sdk" / "sbf": Path(active_sdk),
+        }
+        for link, target in cache_links.items():
+            if not target.exists():
+                continue
+            link.parent.mkdir(parents=True, exist_ok=True)
+            if link.is_symlink():
+                if link.resolve() != target.resolve():
+                    link.unlink()
+                else:
+                    continue
+            elif link.exists():
+                continue
+            link.symlink_to(target, target_is_directory=True)
     else:
-        process_env.setdefault("HOME", "/home/app")
+        process_env["HOME"] = str(env.get("HOME") or "/home/app")
     platform_rust_bin = _platform_tools_rust_bin(process_env)
-    if platform_rust_bin:
+    rustup_bin = "/opt/rust/cargo/bin"
+    rustup_cargo = os.path.join(rustup_bin, "cargo")
+    if os.path.isfile(rustup_cargo):
+        # cargo-build-sbf invokes `cargo +<linked-toolchain>`.  The
+        # platform-tools cargo binary is not a rustup proxy and rejects that
+        # selector, while the image's rustup proxy resolves the toolchain that
+        # the build-time --force-tools-install step linked into RUSTUP_HOME.
+        process_env["CARGO"] = rustup_cargo
+        process_env["RUSTC"] = os.path.join(rustup_bin, "rustc")
+    elif platform_rust_bin:
         # Avoid the image's rustup proxy: its RUSTUP_HOME is intentionally
         # not writable by the application user.  The mounted platform-tools
         # bundle contains the exact Cargo/Rust pair required by SBF.
         process_env.setdefault("CARGO", os.path.join(platform_rust_bin, "cargo"))
         process_env.setdefault("RUSTC", os.path.join(platform_rust_bin, "rustc"))
-    directories = [platform_rust_bin, os.path.dirname(str(cargo)), os.path.dirname(str(cargo_build_sbf)),
+    directories = [rustup_bin, platform_rust_bin, os.path.dirname(str(cargo)), os.path.dirname(str(cargo_build_sbf)),
                    "/usr/local/bin"]
     process_env["PATH"] = os.pathsep.join(dict.fromkeys(
         part for part in directories + [path] if part))
     process_env["CARGO_BUILD_SBF_BIN"] = str(cargo_build_sbf)
+    process_env.setdefault("RUST_LOG", "debug")
     return process_env
 
 
@@ -637,7 +676,11 @@ def _local_reproducible_build(program_id: str, repo_url: str,
     build_env = _build_process_env(env, str(cargo), str(cargo_build_sbf))
     # cargo-build-sbf is a wrapper and invokes cargo by name.  An explicit
     # CARGO_BIN must therefore affect both the preflight and the child process.
-    cargo_dir = os.path.dirname(str(cargo))
+    # _build_process_env may replace the configured platform Cargo with the
+    # rustup proxy. Use the effective child value when rebuilding PATH, or the
+    # standalone binary will take precedence and reject `cargo +toolchain`.
+    effective_cargo = build_env.get("CARGO") or str(cargo)
+    cargo_dir = os.path.dirname(str(effective_cargo))
     sbf_dir = os.path.dirname(str(cargo_build_sbf))
     build_env["PATH"] = os.pathsep.join(
         part for part in (cargo_dir, sbf_dir, build_env.get("PATH", "")) if part)
@@ -669,12 +712,9 @@ def _local_reproducible_build(program_id: str, repo_url: str,
                     **base_evidence}
         effective_library = requested_library or discovered_library
         command = [str(cargo_build_sbf), "--manifest-path", manifest]
-        # A mounted SDK is already provisioned and must not trigger the
-        # network installer.  The standalone platform-tools Cargo/Rust pair
-        # also avoids rustup creating links below the root-owned image path.
+        # The image build has already installed and validated platform-tools.
+        # Runtime must not invoke either installer/repair flag.
         sbf_sdk = _sbf_sdk_path(build_env)
-        if os.path.isdir(build_env.get("SOLANA_PLATFORM_TOOLS_DIR", "")):
-            command[1:1] = ["--skip-tools-install", "--no-rustup-override"]
         if sbf_sdk:
             command[1:1] += ["--sbf-sdk", sbf_sdk]
         try:

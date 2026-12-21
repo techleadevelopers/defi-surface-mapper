@@ -226,5 +226,4 @@ def test_cli_json_jsonl_and_terminal_share_canonical_state(tmp_path):
     report = terminal_scan_report(payload, str(path))
     assert persisted["scan_state"] == payload["scan_state"] == "inconclusive"
     assert persisted["scan_counters"] == payload["scan_counters"]
-    assert "Scan state:      inconclusive" in report
-    assert "Evidence stages:" in report
+    assert "Situação: Inconclusiva" in report

@@ -110,5 +110,5 @@ def test_report_does_not_emit_bytecode_for_non_program():
         "verification_level": "recon_only", "verification_gates": {},
     }
     output = terminal_scan_progress(finding)
-    assert "Account intake: target is not an executable program" in output
+    assert "Leitura da conta: o alvo não é um programa executável" in output
     assert "Bytecode intake" not in output

@@ -1,0 +1,1545 @@
+# Catálogo de técnicas de exploit para o módulo amm (Solana)
+# Fonte de verdade determinística. IDL é enricher opcional, não gate.
+# Handlers em defi_recon/exploits/amm/<handler>.py
+# Runner: python -m defi_recon.exploits.run --scenario <id> --fork local
+# Expansão nível APT / red team — superfícies AMM concentrador/constante, LP, flash, oracle, CPI, Token-2022, Anchor, accounting, invariants.
+
+techniques:
+  # ============================================================
+  # 1. Slippage / limites de troca
+  # ============================================================
+  - id: amm.slippage_check_bypass
+    category: slippage
+    description: "Bypass do limite de slippage permite execução em preço desfavorável"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/slippage_check_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.slippage_check_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.min_out_zero
+    category: slippage
+    description: "min_out igual a zero permite sandwich/execução a qualquer preço"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/min_out_zero.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.min_out_zero --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.deadline_missing
+    category: slippage
+    description: "Ausência de deadline permite execução tardia"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/deadline_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.deadline_missing --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.min_in_bypass
+    category: slippage
+    description: "min_in não verificado (deposit/liquidez) permite relação desfavorável"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/min_in_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.min_in_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.deadline_unit_confusion
+    category: slippage
+    description: "Deadline em slot vs unix timestamp confunde validação (bypass efetivo)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/deadline_unit_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.deadline_unit_confusion --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.slippage_sign_confusion
+    category: slippage
+    description: "Sinal/ordem da checagem de slippage invertido (>= vs <=) aceita preço ruim"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/slippage_sign_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.slippage_sign_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.exact_out_min_in_missing
+    category: slippage
+    description: "Swap exact_out não verifica min_in (drena input)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/exact_out_min_in_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.exact_out_min_in_missing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 2. Reservas / contabilidade / LP shares
+  # ============================================================
+  - id: amm.reserve_manipulation
+    category: reserves
+    description: "Manipulação de reservas altera preço/contabilidade"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/reserve_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.reserve_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.lp_share_inflation
+    category: reserves
+    description: "Inflação de LP shares por doação/mint inconsistente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/lp_share_inflation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.lp_share_inflation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.lp_burn_rounding
+    category: reserves
+    description: "Arredondamento no burn de LP favorece atacante"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/lp_burn_rounding.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.lp_burn_rounding --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.reserve_desync_cpi
+    category: reserves
+    description: "Dessincronização de reservas após CPI parcial/erro"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/reserve_desync_cpi.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.reserve_desync_cpi --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.reserve_lamport_vs_token_mismatch
+    category: reserves
+    description: "Reserva lida de lamports nativos diverge do token account real"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/reserve_lamport_vs_token_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.reserve_lamport_vs_token_mismatch --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.vault_authority_pda_confusion
+    category: reserves
+    description: "Vault authority PDA confundida com signer; drain de vault"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/vault_authority_pda_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.vault_authority_pda_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.lp_mint_to_unexpected_account
+    category: reserves
+    description: "Mint de LP share para conta não validada (atacante recebe shares)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/lp_mint_to_unexpected_account.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.lp_mint_to_unexpected_account --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.pool_initialization_frontrun
+    category: reserves
+    description: "Pool/PDA não inicializado é reivindicado por atacante (init frontrun)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/pool_initialization_frontrun.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.pool_initialization_frontrun --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.first_lp_donation_inflation
+    category: reserves
+    description: "First-LP donation inflation ataca vault recém-criado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/first_lp_donation_inflation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.first_lp_donation_inflation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.pool_state_account_size_mismatch
+    category: reserves
+    description: "Tamanho da conta de pool diverge do layout esperado (deserialização)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/pool_state_account_size_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.pool_state_account_size_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.lp_total_supply_accounting
+    category: reserves
+    description: "Total supply de LP calculado por campo mutável diverge do real"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/lp_total_supply_accounting.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.lp_total_supply_accounting --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 3. Flash loan / reentrância / CPI
+  # ============================================================
+  - id: amm.flash_loan_price_manipulation
+    category: flash_loan
+    description: "Flash loan manipula preço/reservas durante a transação"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/flash_loan_price_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.flash_loan_price_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.unsafe_cpi
+    category: cpi
+    description: "CPI arbitrário/não validado no fluxo de swap/liquidez"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/unsafe_cpi.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.unsafe_cpi --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.reentrancy_swap
+    category: reentrancy
+    description: "Reentrância via CPI durante swap/liquidez antes de atualizar estado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/reentrancy_swap.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.reentrancy_swap --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.cpi_program_id_unchecked
+    category: cpi
+    description: "Programa CPI não validado contra whitelist (arbitrary program invocation)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/cpi_program_id_unchecked.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.cpi_program_id_unchecked --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.cpi_account_passthrough
+    category: cpi
+    description: "Contas repassadas em CPI sem validação origem/destino"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/cpi_account_passthrough.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.cpi_account_passthrough --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.cpi_signer_privilege_escalation
+    category: cpi
+    description: "Signer seeds da PDA concedem privilégio excessivo no CPI"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/cpi_signer_privilege_escalation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.cpi_signer_privilege_escalation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.cpi_readonly_to_writable_escalation
+    category: cpi
+    description: "Conta readonly promovida a writable dentro de CPI"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/cpi_readonly_to_writable_escalation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.cpi_readonly_to_writable_escalation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.cpi_state_inconsistency
+    category: cpi
+    description: "Estado inconsistente após CPI parcial/erro no swap/liquidez"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/cpi_state_inconsistency.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.cpi_state_inconsistency --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.flashloan_callback_reentrancy
+    category: flash_loan
+    description: "Callback de flashloan reentra no pool antes do estado final"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/flashloan_callback_reentrancy.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.flashloan_callback_reentrancy --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.flashloan_fee_bypass
+    category: flash_loan
+    description: "Flashloan sem fee/validação de repay permite drain"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/flashloan_fee_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.flashloan_fee_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.cross_pool_reentrancy
+    category: reentrancy
+    description: "Reentrância cross-pool via composição de dois AMMs"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/cross_pool_reentrancy.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.cross_pool_reentrancy --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 4. Taxas / fee de swap
+  # ============================================================
+  - id: amm.fee_bypass
+    category: fee
+    description: "Bypass de fee de swap via caminho alternativo"
+    applies_when: ["has_bytecode", "has_surface_fees"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/fee_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.fee_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.fee_rounding
+    category: fee
+    description: "Arredondamento de fee favorece atacante em múltiplos swaps"
+    applies_when: ["has_bytecode", "has_surface_fees"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/fee_rounding.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.fee_rounding --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.fee_recipient_substitution
+    category: fee
+    description: "Conta de fee substituível sem validação"
+    applies_when: ["has_bytecode", "has_surface_fees"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/fee_recipient_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.fee_recipient_substitution --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.protocol_fee_bypass
+    category: fee
+    description: "Protocol fee não cobrado (caminho alternativo/flag errada)"
+    applies_when: ["has_bytecode", "has_surface_fees"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/protocol_fee_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.protocol_fee_bypass --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.fee_decimal_confusion
+    category: fee
+    description: "Confusão de decimais/base de fee (bps vs 1e6) cobra 0 ou 100%"
+    applies_when: ["has_bytecode", "has_surface_fees"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/fee_decimal_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.fee_decimal_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.fee_overflow_negative
+    category: fee
+    description: "Overflow/underflow em cálculo de fee permite fee negativa/drenagem"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/fee_overflow_negative.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.fee_overflow_negative --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.fee_account_lamport_mismatch
+    category: fee
+    description: "Fee account aceita qualquer conta (lamport mismatch)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/fee_account_lamport_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.fee_account_lamport_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 5. Oráculo / precificação
+  # ============================================================
+  - id: amm.oracle_price_manipulation
+    category: oracle_pricing
+    description: "Manipulação de oráculo/preço usado no swap/liquidez"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/oracle_price_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.oracle_price_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.stale_oracle_price
+    category: oracle_pricing
+    description: "Preço/oráculo desatualizado aceito sem staleness"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/stale_oracle_price.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.stale_oracle_price --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.oracle_account_substitution
+    category: oracle_pricing
+    description: "Conta de oráculo substituível por conta controlada"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/oracle_account_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.oracle_account_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.pyth_feed_substitution
+    category: oracle_pricing
+    description: "Price feed Pyth substituído (mesma authority, feed diferente)"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/pyth_feed_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.pyth_feed_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.pyth_confidence_bypass
+    category: oracle_pricing
+    description: "Confidence interval Pyth ignorado (preço com banda larga)"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/pyth_confidence_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.pyth_confidence_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.oracle_decimal_confusion
+    category: oracle_pricing
+    description: "Confusão de expoente/decimais no preço do oráculo"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/oracle_decimal_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.oracle_decimal_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.twap_window_manipulation
+    category: oracle_pricing
+    description: "TWAP com janela curta manipulável por flash/ciclo"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/twap_window_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.twap_window_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.spot_price_without_twap
+    category: oracle_pricing
+    description: "Spot price da própria pool usado como oráculo sem TWAP"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/spot_price_without_twap.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.spot_price_without_twap --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.oracle_derived_from_reserves
+    category: oracle_pricing
+    description: "Preço derivado só de reserves é manipulável por doação/flash"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/oracle_derived_from_reserves.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.oracle_derived_from_reserves --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 6. Validação de contas / autorização
+  # ============================================================
+  - id: amm.account_substitution
+    category: account_validation
+    description: "Substituição de conta (pool/mint/vault) sem validação"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/account_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.account_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.pda_seed_collision
+    category: account_validation
+    description: "Colisão/derivação insegura de PDA de pool/vault"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/pda_seed_collision.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.pda_seed_collision --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.owner_check_missing
+    category: account_validation
+    description: "Conta de vault/pool não valida owner esperado"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/owner_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.owner_check_missing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.signer_check_missing
+    category: account_validation
+    description: "Instrução sensível (admin/pause) sem signer"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/signer_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.signer_check_missing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.vault_mint_confusion
+    category: account_validation
+    description: "Confusão entre vault de token A e B pelo mesmo mint/authority"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/vault_mint_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.vault_mint_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.pool_state_account_substitution
+    category: account_validation
+    description: "Conta de estado do pool substituível (mesmo owner/discriminator)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/pool_state_account_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.pool_state_account_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.token_account_owner_spoof
+    category: account_validation
+    description: "Token account owner não verificado (drain por conta atacante)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/token_account_owner_spoof.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.token_account_owner_spoof --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.writable_check_missing
+    category: account_validation
+    description: "Conta usada em escrita não validada como writable"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/writable_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.writable_check_missing --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.sysvar_spoofing
+    category: account_validation
+    description: "Sysvar/relógio passado como conta comum sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/sysvar_spoofing.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.sysvar_spoofing --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.duplicate_mutable_alias
+    category: account_validation
+    description: "Mesma conta em source/destination (alias mutável) drena via swap"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/duplicate_mutable_alias.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.duplicate_mutable_alias --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.unchecked_program_id
+    category: account_validation
+    description: "Programa não validado contra whitelist (arbitrary program)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/unchecked_program_id.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.unchecked_program_id --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.pda_bump_canonical_bypass
+    category: account_validation
+    description: "Canonical bump não verificado permite PDA não canônica"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/pda_bump_canonical_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.pda_bump_canonical_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.associated_token_account_mismatch
+    category: account_validation
+    description: "ATA derivada não coincide com owner esperado"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/associated_token_account_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.associated_token_account_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.token_2022_transfer_hook_abuse
+    category: account_validation
+    description: "TransferHook Token-2022 invocado sem validação de programa/authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/token_2022_transfer_hook_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.token_2022_transfer_hook_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.token_2022_permanent_delegate
+    category: account_validation
+    description: "Permanent delegate Token-2022 drena sem assinatura do dono"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/token_2022_permanent_delegate.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.token_2022_permanent_delegate --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.token_2022_transfer_fee_misuse
+    category: account_validation
+    description: "Transfer fee Token-2022 não considerada no cálculo do swap"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/token_2022_transfer_fee_misuse.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.token_2022_transfer_fee_misuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 7. Aritmética / limites / DoS
+  # ============================================================
+  - id: amm.integer_overflow
+    category: arithmetic
+    description: "Overflow em cálculo de reservas/quantidades"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/integer_overflow.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.integer_overflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.integer_underflow
+    category: arithmetic
+    description: "Underflow em cálculo de reservas/saldos"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/integer_underflow.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.integer_underflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.wrapping_arith_silent_wrap
+    category: arithmetic
+    description: "wrapping_* silencia overflow em fórmula de swap/reserves"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/wrapping_arith_silent_wrap.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.wrapping_arith_silent_wrap --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.saturating_arith_clamp
+    category: arithmetic
+    description: "saturating_* clampa valor e permite lógica inesperada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/saturating_arith_clamp.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.saturating_arith_clamp --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.mul_div_precision_loss
+    category: arithmetic
+    description: "mul_div sem wide-math perde precisão em token 1e18"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/mul_div_precision_loss.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.mul_div_precision_loss --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.const_product_invariant_drift
+    category: arithmetic
+    description: "Invariante x*y=k deriva por arredondamento em swaps repetidos"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/const_product_invariant_drift.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.const_product_invariant_drift --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.concentrated_liquidity_range_bypass
+    category: arithmetic
+    description: "Range/tick de liquidez concentrada ultrapassado sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/concentrated_liquidity_range_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.concentrated_liquidity_range_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.tick_crossing_overflow
+    category: arithmetic
+    description: "Overflow/underflow no cruzamento de ticks da liquidez concentrada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/tick_crossing_overflow.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.tick_crossing_overflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.division_by_zero
+    category: arithmetic
+    description: "Divisão por zero/denominador controlável gera DoS ou bypass"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/division_by_zero.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.division_by_zero --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.decimal_mismatch_pool
+    category: arithmetic
+    description: "Mismatch de decimais entre mint/cofre/instrução de swap"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/decimal_mismatch_pool.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.decimal_mismatch_pool --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.dos_account_limits
+    category: dos
+    description: "DoS por número/tamanho de contas em swap/liquidez"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/dos_account_limits.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.dos_account_limits --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.dos_cpi_loop
+    category: dos
+    description: "Loop/CPI repetido sem limite causa DoS"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/dos_cpi_loop.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.dos_cpi_loop --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.compute_units_exhaustion
+    category: dos
+    description: "Consumo de CU não limitado permite griefing de transações de terceiros"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/compute_units_exhaustion.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.compute_units_exhaustion --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.realloc_state_corruption
+    category: dos
+    description: "realloc sem zero-init corrompe estado do pool"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/realloc_state_corruption.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.realloc_state_corruption --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 8. Ciclo de vida / upgrade / pausa
+  # ============================================================
+  - id: amm.upgrade_authority_misconfig
+    category: lifecycle
+    description: "Upgrade authority fraca/ausente no programa AMM"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/upgrade_authority_misconfig.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.upgrade_authority_misconfig --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.pause_bypass
+    category: lifecycle
+    description: "Bypass de pausa/emergência do pool"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/pause_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.pause_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.reinit_attack
+    category: lifecycle
+    description: "Reinicialização de pool/estado já inicializado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/reinit_attack.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.reinit_attack --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.uninitialized_pool_takeover
+    category: lifecycle
+    description: "Pool/PDA não inicializada reivindicada pelo atacante"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/uninitialized_pool_takeover.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.uninitialized_pool_takeover --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.admin_authorization_bypass
+    category: authorization
+    description: "Instrução administrativa (set_fee/authority) sem checagem"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/admin_authorization_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.admin_authorization_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.set_fee_authority_swap
+    category: lifecycle
+    description: "set_fee/set_authority sem confirmar authority atual"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/set_fee_authority_swap.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.set_fee_authority_swap --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.program_data_not_checked
+    category: lifecycle
+    description: "ProgramData (upgradeable loader) não validada em upgrade"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/program_data_not_checked.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.program_data_not_checked --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.loader_v2_v3_confusion
+    category: lifecycle
+    description: "Confusão loader v2/v3/upgradeable; authority exposta"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/loader_v2_v3_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.loader_v2_v3_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.program_upgrade_race
+    category: lifecycle
+    description: "Corrida entre upgrade e execução permite código inesperado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/program_upgrade_race.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.program_upgrade_race --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 9. Anchor / programação segura (nível APT)
+  # ============================================================
+  - id: amm.anchor_constraint_bypass
+    category: anchor
+    description: "Falta de #[account(constraint=...)] ou seeds mismatch"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/anchor_constraint_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.anchor_constraint_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.anchor_has_one_bypass
+    category: anchor
+    description: "has_one relação não validada (owner/mint divergente)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/anchor_has_one_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.anchor_has_one_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.anchor_remaining_accounts_abuse
+    category: anchor
+    description: "remaining_accounts não validados permitem acesso arbitrário"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/anchor_remaining_accounts_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.anchor_remaining_accounts_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.anchor_duplicate_mutable_account
+    category: anchor
+    description: "Anchor não impede account duplicada em campos mutáveis"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/anchor_duplicate_mutable_account.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.anchor_duplicate_mutable_account --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.anchor_close_safety
+    category: anchor
+    description: "close=true sem validação de authority/signer (drain de conta)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/anchor_close_safety.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.anchor_close_safety --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.anchor_owner_program_check
+    category: anchor
+    description: "Account<'info, T> não garante owner = programa esperado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/anchor_owner_program_check.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.anchor_owner_program_check --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 10. Donation / accounting / balance (nível APT)
+  # ============================================================
+  - id: amm.donation_balance_inflation
+    category: accounting
+    description: "Doação direta infla balance e quebra cálculo de shares"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/donation_balance_inflation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.donation_balance_inflation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.total_supply_accounting_confusion
+    category: accounting
+    description: "Total supply calculado por campo mutável diverge do real"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/total_supply_accounting_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.total_supply_accounting_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.balance_vs_data_mismatch
+    category: accounting
+    description: "Lamport balance da conta diverge do saldo lógico"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/balance_vs_data_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.balance_vs_data_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.native_lamport_accounting
+    category: accounting
+    description: "Lamport accounting mistura saldo nativo com token account"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/native_lamport_accounting.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.native_lamport_accounting --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.account_lamport_rent_griefing
+    category: accounting
+    description: "Griefing de lamports deixa conta não rent-exempt"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/account_lamport_rent_griefing.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.account_lamport_rent_griefing --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.wrapped_sol_swap_confusion
+    category: accounting
+    description: "WSOL account passado como conta de programa sem verificação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/wrapped_sol_swap_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.wrapped_sol_swap_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 11. MEV / composição / cross-protocol (nível APT)
+  # ============================================================
+  - id: amm.sandwich_fee_manipulation
+    category: defi_composition
+    description: "Sandwich/MEV em swap afeta vítima sem proteção"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/sandwich_fee_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.sandwich_fee_manipulation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.jit_liquidity_manipulation
+    category: defi_composition
+    description: "JIT liquidity altera preço médio dentro do mesmo bloco"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/jit_liquidity_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.jit_liquidity_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.cross_program_reentrancy
+    category: defi_composition
+    description: "Reentrância cross-program via composição de dois protocolos"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/cross_program_reentrancy.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.cross_program_reentrancy --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.liquidation_path_price_manipulation
+    category: defi_composition
+    description: "Liquidação/liquidez forçada usa preço manipulado do AMM"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/liquidation_path_price_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.liquidation_path_price_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.multihop_route_manipulation
+    category: defi_composition
+    description: "Rota multi-hop com intermediário manipulado drena input"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/multihop_route_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.multihop_route_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 12. Sessão / replay / multi-tx (nível APT)
+  # ============================================================
+  - id: amm.signature_replay
+    category: session
+    description: "Replay de assinatura/authority sem nonce/slot"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/signature_replay.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.signature_replay --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.expiry_not_enforced
+    category: session
+    description: "Deadline/expiry não aplicado em autorização off-chain"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/expiry_not_enforced.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.expiry_not_enforced --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.multi_tx_state_race
+    category: session
+    description: "Estado entre duas transações permite aprovação/uso em janela"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/multi_tx_state_race.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.multi_tx_state_race --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.approve_race_condition
+    category: session
+    description: "Corrida approve/transfer permite gasto além do autorizado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/approve_race_condition.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.approve_race_condition --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 13. Deserialização / Borsh / memória (nível APT)
+  # ============================================================
+  - id: amm.borsh_deser_inconsistency
+    category: deserialization
+    description: "Borsh aceita tamanho divergente do esperado (len vs payload)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/borsh_deser_inconsistency.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.borsh_deser_inconsistency --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.unchecked_pack_cast
+    category: deserialization
+    description: "Cast unchecked de pack/load lê campos em offset errado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/unchecked_pack_cast.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.unchecked_pack_cast --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.input_length_underflow
+    category: deserialization
+    description: "Subtração do tamanho declarado entra em underflow de usize"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/input_length_underflow.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.input_length_underflow --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.trailing_bytes_ignored
+    category: deserialization
+    description: "Bytes extras no payload ignorados permitem ambiguidade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/trailing_bytes_ignored.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.trailing_bytes_ignored --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 14. Invariantes / fuzzing (nível APT)
+  # ============================================================
+  - id: amm.invariant_const_product
+    category: invariant
+    description: "Fuzzing do invariante k=x*y em swaps e liquidez"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/invariant_const_product.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.invariant_const_product --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.invariant_lp_share_value
+    category: invariant
+    description: "Fuzzing de valor por LP share (não deve diminuir em ops normais)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/invariant_lp_share_value.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.invariant_lp_share_value --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.invariant_fee_conservation
+    category: invariant
+    description: "Fuzzing de conservação de taxa (fee + líquido == total)"
+    applies_when: ["has_bytecode", "has_surface_fees"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/invariant_fee_conservation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.invariant_fee_conservation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.invariant_reserve_monotonic
+    category: invariant
+    description: "Fuzzing de monotonicidade de reservas (não pode diminuir sem burn)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/invariant_reserve_monotonic.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.invariant_reserve_monotonic --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.invariant_no_free_lunch
+    category: invariant
+    description: "Fuzzing de lucro líquido <= 0 em sequências de swap"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/invariant_no_free_lunch.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.invariant_no_free_lunch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 15. Proveniência / build / IDL (nível APT)
+  # ============================================================
+  - id: amm.bytecode_upgrade_mismatch
+    category: provenance
+    description: "Bytecode deployado difere do fonte/build reproduzível"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/bytecode_upgrade_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.bytecode_upgrade_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.unverified_upgrade_authority
+    category: provenance
+    description: "Upgrade authority não verificada/confirmada"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/unverified_upgrade_authority.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.unverified_upgrade_authority --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.idl_impl_mismatch
+    category: provenance
+    description: "IDL publicado não corresponde ao programa (discriminadores divergentes)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/idl_impl_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.idl_impl_mismatch --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.symbol_string_leak
+    category: static_surface
+    description: "Símbolos/strings do ELF expõem caminhos/segredos/lógica sensível"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/symbol_string_leak.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.symbol_string_leak --fork local"
+    severity_hint: low
+    source: "internal"
+
+  - id: amm.entrypoint_misconfig
+    category: provenance
+    description: "Entrypoint/dispatch inclui instrução não documentada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/entrypoint_misconfig.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.entrypoint_misconfig --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.feature_gate_bypass
+    category: provenance
+    description: "Feature gate de runtime ignorado permite instrução desabilitada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/amm/feature_gate_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.feature_gate_bypass --fork local"
+    severity_hint: low
+    source: "internal"
+
+  # ============================================================
+  # 16. Cross-program / foreign data (nível APT)
+  # ============================================================
+  - id: amm.foreign_program_state_read
+    category: cross_program
+    description: "Lê estado de programa externo sem validar owner/version"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/foreign_program_state_read.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.foreign_program_state_read --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.cpi_instruction_construction
+    category: cross_program
+    description: "Instrução CPI montada a partir de input do usuário sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/cpi_instruction_construction.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.cpi_instruction_construction --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.program_owned_data_expectation
+    category: cross_program
+    description: "Conta de programa externo assumida como program-owned"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/program_owned_data_expectation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.program_owned_data_expectation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 17. Timing / clock / sysvar / rent (nível APT)
+  # ============================================================
+  - id: amm.clock_sysvar_manipulation
+    category: sysvar
+    description: "Clock sysvar assumido sem validação (slot/unix_timestamp)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/clock_sysvar_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.clock_sysvar_manipulation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: amm.instructions_sysvar_impersonation
+    category: sysvar
+    description: "Instructions sysvar não validado lê instrução do topo do stack"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/instructions_sysvar_impersonation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.instructions_sysvar_impersonation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.rent_sysvar_assumption
+    category: sysvar
+    description: "Assunção fixa de rent; rent não validado em transfer/close"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/rent_sysvar_assumption.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.rent_sysvar_assumption --fork local"
+    severity_hint: low
+    source: "internal"
+
+  - id: amm.ed25519_sysvar_replay
+    category: sysvar
+    description: "Ed25519 sigverify sysvar não validado; verificação pulada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/ed25519_sysvar_replay.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.ed25519_sysvar_replay --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 18. SPL Token / Token-2022 específico (nível APT)
+  # ============================================================
+  - id: amm.mint_to_unexpected_token_account
+    category: spl_specific
+    description: "Mint executado para token account controlada pelo atacante"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/mint_to_unexpected_token_account.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.mint_to_unexpected_token_account --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.set_authority_authority_swap
+    category: spl_specific
+    description: "set_authority troca authority sem confirmar signer antigo"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/set_authority_authority_swap.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.set_authority_authority_swap --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: amm.transfer_checked_vs_unchecked
+    category: spl_specific
+    description: "transfer_unchecked evita validação de decimals/authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/transfer_checked_vs_unchecked.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.transfer_checked_vs_unchecked --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.transfer_with_fee_bypass
+    category: spl_specific
+    description: "transfer_with_fee bypass em Token-2022 (fee account substituído)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/transfer_with_fee_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.transfer_with_fee_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.interest_bearing_mint_manipulation
+    category: spl_specific
+    description: "InterestBearingMint altera saldo sem transferência"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/interest_bearing_mint_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.interest_bearing_mint_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.default_account_state_bypass
+    category: spl_specific
+    description: "DefaultAccountState (frozen by default) bypass na criação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/default_account_state_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.default_account_state_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.confidential_transfer_misuse
+    category: spl_specific
+    description: "ConfidentialTransfer do Token-2022 em estado inconsistente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/confidential_transfer_misuse.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.confidential_transfer_misuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: amm.associated_token_account_create_race
+    category: spl_specific
+    description: "Corrida na criação da ATA permite controle da conta"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/amm/associated_token_account_create_race.py"
+    command: "python -m defi_recon.exploits.run --scenario amm.associated_token_account_create_race --fork local"
+    severity_hint: high
+    source: "internal"

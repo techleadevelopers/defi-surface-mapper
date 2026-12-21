@@ -147,12 +147,21 @@ def canonical_scan_result(record: dict[str, Any], hypotheses: list[Any], sim: An
     valid = executable
     results = list(getattr(sim, "exploit_results", []) or [])
     statuses = [str(item.get("status", "")).lower() for item in results if isinstance(item, dict)]
-    confirmed = sum(1 for status in statuses if status in {"confirmed", "verified", "exploitable"})
+    not_executable_results = sum(1 for status in statuses
+                                 if status in {"not_executable", "hypothesis_not_executable"})
+    confirmed = sum(
+        1 for item in results
+        if isinstance(item, dict)
+        and item.get("status") == "confirmed"
+        and item.get("confirmed") is True
+        and isinstance(item.get("fork_evidence"), dict)
+        and item["fork_evidence"].get("transaction_executed") is True
+    )
     rejected = sum(1 for status in statuses if status in {"rejected", "refuted", "no_viable_path_found"})
     errors = sum(1 for status in statuses if status in {"error", "failed", "execution_error"})
     inconclusive = sum(1 for status in statuses if status in {"inconclusive", "unverified", "not_assessed"})
-    attempted = len(results)
-    if confirmed or bool(getattr(sim, "reproduction", False) and getattr(sim, "invariant_violated", False)):
+    attempted = len(results) - not_executable_results
+    if confirmed:
         state = "confirmed"
     elif errors or getattr(sim, "status", None) == "error":
         state = "execution_error"
@@ -180,7 +189,7 @@ def canonical_scan_result(record: dict[str, Any], hypotheses: list[Any], sim: An
         "confirmed_exploits": confirmed,
         "rejected_scenarios": rejected,
         "inconclusive_scenarios": inconclusive,
-        "not_executable_scenarios": rejected_hypotheses,
+        "not_executable_scenarios": max(rejected_hypotheses, not_executable_results),
         "execution_errors": errors,
     }
     return {"state": state if state in _CANONICAL_SCAN_STATES else "inconclusive",
@@ -230,13 +239,18 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
                       for doc in documented if doc["contradiction"]]
     precision_present = "precision" in record or "gates_passed" in record
     precision_passed = bool(record.get("gates_passed", False)) if precision_present else True
+    # Missing IDL/source/build provenance is enrichment information.  It may
+    # lower verification_level, but it is never an offensive-flow gate.
+    optional_enrichment_reasons = {
+        "idl_unavailable", "repo_unavailable", "idl_missing_or_empty",
+        "source_repository_unavailable", "source_revision_missing",
+        "reproducible_build_hash_missing", "toolchain_unavailable",
+        "platform_tools_unavailable",
+    }
     blocking_reasons = []
     for reason in record.get("artifact_blocking_reasons", []) or []:
-        if reason not in blocking_reasons:
+        if reason not in optional_enrichment_reasons and reason not in blocking_reasons:
             blocking_reasons.append(str(reason))
-    if (record.get("idl_resolution_status") in {"idl_unavailable", "repo_unavailable"} and
-            "idl_unavailable" not in blocking_reasons):
-        blocking_reasons.append("idl_unavailable")
     if not invariant_ready:
         blocking_reasons.append("hypothesis_incomplete")
     # An inconclusive run has not reached a cap assertion at all.  Keep the
@@ -333,6 +347,17 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
     technical_exploitability = not technical_blocking_reasons
     economic_viability = economic["state"] == "economic_impact_confirmed"
     scan_result = canonical_scan_result(record, hypotheses, sim)
+    catalog = record.get("token_contract_catalog") if isinstance(record.get("token_contract_catalog"), dict) else {}
+    mandatory = catalog.get("mandatory_gates") if isinstance(catalog.get("mandatory_gates"), dict) else {}
+    gate_names = {
+        "program_account": "account_exists",
+        "owner_bpf": "owner_bpf",
+        "executable": "executable_true",
+        "bytecode_elf": "bytecode_elf_present",
+        "fork_local_available": "fork_local_available",
+    }
+    operational_blocking_reasons = [gate_names[key] for key, label in gate_names.items()
+                                    if mandatory.get(key) is False]
     sev = severity_from_pnl(sim.pnl_usd, sim.pool_impact_pct, cfg) if exploitable else "info"
     severity_rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
     for doc in documented:
@@ -417,6 +442,11 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
         hylo_runtime=dict(getattr(sim, "hylo_runtime", {}) or {}),
         ai_security_analysis=dict(getattr(sim, "ai_security_analysis", {}) or {}),
         hypothesis_inventory=dict(record.get("hypothesis_inventory") or {}),
+        token_contract_catalog=dict(record.get("token_contract_catalog") or {}),
+        execution_results=list(getattr(sim, "execution_results", []) or []),
+        inconclusive_scenarios=list(getattr(sim, "inconclusive_scenarios", []) or []),
+        not_executable_scenarios=list(getattr(sim, "not_executable_scenarios", []) or []),
+        techniques_applied=list(getattr(sim, "techniques_applied", []) or []),
         ai_enabled=bool(getattr(sim, "ai_enabled", True)),
         ai_disabled_reason=getattr(sim, "ai_disabled_reason", None),
         autonomous_mode=getattr(sim, "autonomous_mode", "EXECUTION_READY"),
@@ -449,7 +479,9 @@ def finalize_finding(record: dict[str, Any], hypotheses: list[Any], evidence: li
                             "evidence_confidence": not evidence_quality_failed,
                             "technical_exploitability": technical_exploitability,
                             "economic_viability": economic_viability,
-                            "blocking_reasons": blocking_reasons,
+                            "blocking_reasons": operational_blocking_reasons,
+                            "verification_blockers": blocking_reasons,
+                            "operational_gates": mandatory,
                             "precision_present": precision_present,
                             "precision_gate_failures": [reason for reason in blocking_reasons
                                                          if reason.startswith("precision_gate:")],

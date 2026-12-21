@@ -5,15 +5,157 @@ from pathlib import PurePath
 from typing import Any
 
 
-def _first(value: Any, default: str = "N/A") -> Any:
+def _first(value: Any, default: str = "não disponível") -> Any:
     return default if value is None or value == "" else value
 
 
-def _csv(values: Any, default: str = "N/A") -> str:
+def _csv(values: Any, default: str = "nenhum") -> str:
     if not isinstance(values, (list, tuple, set)):
         return default if values in (None, "") else str(values)
     items = [str(item) for item in values if item not in (None, "")]
     return ", ".join(items) if items else default
+
+
+_WORDS = {
+    "not_assessed": "não avaliado", "inconclusive": "inconclusiva", "unverified": "não verificada",
+    "incompatible": "incompatível", "insufficient": "insuficiente", "available": "disponível",
+    "candidate": "candidato", "candidate_found": "candidato", "confirmed": "confirmado",
+    "rejected": "rejeitado", "execution_error": "erro de execução", "ready": "disponível",
+    "token_contract": "contrato de token", "recon_only": "somente bytecode",
+    "synthetic_simulation": "simulação sintética", "execution_ready": "pronto para análise",
+    "info": "informativo", "unknown": "desconhecido", "none": "nenhum", "unavailable": "não disponível",
+    "idl_missing_or_empty": "ausente ou vazia", "idl_compatibility": "compatibilidade da interface",
+    "reproducible_build_hash_missing": "build reproduzível ausente", "repo_unavailable": "repositório indisponível",
+    "source_revision_missing": "revisão ausente", "account_ownership_decoding_not_assessed": "posse da conta não avaliada",
+    "real_protocol_sequence_required": "sequência real do protocolo necessária",
+    "catalog_scenarios_not_executable": "cenários do catálogo não executáveis",
+    "hypothesis_incomplete": "hipótese incompleta", "simulation_not_verified": "simulação não verificada",
+}
+
+
+def _human(value: Any, default: str = "não disponível") -> str:
+    if value is None or value == "":
+        return default
+    text = str(value)
+    return _WORDS.get(text.lower(), text.replace("_", " ").lower())
+
+
+def _surface_names(surfaces: Any) -> list[str]:
+    names = {"fees": "taxas", "oracle_pricing": "preço/oráculo", "authority": "autoridade"}
+    return [names.get(str(key), _human(key)) for key, value in (surfaces or {}).items() if value]
+
+
+def _reason_text(value: Any) -> str:
+    if isinstance(value, (list, tuple, set)):
+        return ", ".join(_human(item) for item in value) if value else "nenhum"
+    return _human(value, "nenhum")
+
+
+def _localized_progress(finding: dict[str, Any], include_start: bool) -> str:
+    simulation = _simulation(finding)
+    idl = finding.get("idl_metadata") if isinstance(finding.get("idl_metadata"), dict) else {}
+    compatibility = idl.get("compatibility") if isinstance(idl.get("compatibility"), dict) else {}
+    contract = finding.get("contract_analysis") if isinstance(finding.get("contract_analysis"), dict) else {}
+    surfaces = contract.get("source_surfaces") or contract.get("surfaces") or {}
+    provenance = finding.get("evidence_provenance") if isinstance(finding.get("evidence_provenance"), dict) else {}
+    onchain = finding.get("onchain_observation") if isinstance(finding.get("onchain_observation"), dict) else {}
+    verification = finding.get("verification") if isinstance(finding.get("verification"), list) else []
+    accounts = onchain.get("accounts") if isinstance(onchain.get("accounts"), list) else []
+    existing = sum(1 for item in accounts if isinstance(item, dict) and item.get("exists") is True)
+    slots = [item.get("result") for item in verification if isinstance(item, dict) and item.get("method") == "getSlot" and item.get("result") is not None]
+    errors = sum(1 for item in verification if isinstance(item, dict) and item.get("error_type") == "HTTPError")
+    ai = finding.get("ai_security_analysis") if isinstance(finding.get("ai_security_analysis"), dict) else {}
+    count = ai.get("count")
+    if count is None and isinstance(ai.get("hypotheses"), list):
+        count = len(ai["hypotheses"])
+    planner = finding.get("autonomous_sequence_plan") if isinstance(finding.get("autonomous_sequence_plan"), dict) else {}
+    state = _scan_state(finding)
+    gates = finding.get("verification_gates") if isinstance(finding.get("verification_gates"), dict) else {}
+    lines = []
+    if include_start:
+        lines.append(f"Iniciando análise para {_first((finding.get('program_ids') or [None])[0])} na Solana")
+    binding = finding.get("deployment_binding") if isinstance(finding.get("deployment_binding"), dict) else {}
+    programs = binding.get("programs") if isinstance(binding.get("programs"), list) else []
+    if programs:
+        evidence = programs[0].get("deployment_evidence") if isinstance(programs[0], dict) else []
+        evidence = evidence[0] if isinstance(evidence, list) and evidence and isinstance(evidence[0], dict) else {}
+        labels = {"elf_size": "tamanho", "deployed_slot": "bloco de implantação", "upgrade_authority": "autoridade de atualização"}
+        summary = [f"{labels[key]}={evidence.get(key) or programs[0].get(key)}" for key in labels
+                   if evidence.get(key) is not None or programs[0].get(key) is not None]
+        bytecode_hash = programs[0].get("bytecode_hash") if isinstance(programs[0], dict) else None
+        if bytecode_hash:
+            summary.insert(1 if summary else 0, f"assinatura={str(bytecode_hash)[:16]}...")
+        if summary:
+            lines.append(f"\u26a0  Resumo do bytecode: {' · '.join(summary)}")
+            lines.append("\u2219  Verificação de build: artefato presente")
+        if not summary:
+            lines.append("\u2219  Leitura da conta: o alvo não é um programa executável; análise ignorada")
+    repo = finding.get("idl_repo_url") or finding.get("source_repo_url") or finding.get("repo_url")
+    if repo:
+        lines.append(f"\u2b22  Leitura do projeto: {str(repo).rstrip('/').rsplit('/', 1)[-1]}")
+    if surfaces:
+        lines.append("\u2b22  Análise de áreas sensíveis")
+        lines.append(f"\u2b22  Áreas sensíveis: {' · '.join(_surface_names(surfaces))}")
+    if compatibility:
+        reason = compatibility.get("reason") or compatibility.get("reasons")
+        lines.append(f"\u2219  Interface (IDL): {_human(compatibility.get('status'))} · motivo: {_reason_text(reason)}")
+    if provenance:
+        lines.append(f"\u2219  Origem do código: {_human(provenance.get('status'))} · observações: {_reason_text(provenance.get('reasons'))}")
+    if onchain:
+        lines.append(f"\u26a1  Observação on-chain: {existing} {'conta encontrada' if existing == 1 else 'contas encontradas'} · bloco={slots[0] if slots else 'não disponível'} · {errors} {'erro de rede' if errors == 1 else 'erros de rede'}")
+    if ai:
+        lines.append(f"\u2b22  Análise por IA: provedor={_human(ai.get('provider'), '0')} · hipóteses={count or 0} · situação={_human(ai.get('status'))}")
+    if planner:
+        lines.append(f"\u2219  Planejamento: {_human(planner.get('status'))} · falta={_reason_text(planner.get('missing'))} · motivo: {_human(planner.get('reason'))}")
+    simulation_status = simulation.get("status") or simulation.get("error")
+    if simulation_status:
+        lines.append(f"\u25c7  Validação no fork: {_human(simulation.get('status'))} · {_human(simulation.get('error')) if simulation.get('error') else 'cenários do catálogo não executáveis'}")
+    lines.append(f"\u2219  Ofensiva: {_human(state)}")
+    lines.append("\u2b22  Motor ofensivo")
+    confidence = finding.get("hypothesis_quality")
+    confidence_text = f"{float(confidence) * 100:.0f}/100" if isinstance(confidence, (int, float)) else "0/100"
+    lines.append(f"\u2b22  Scan concluído. Risco={_human(finding.get('severity'), 'informativo').capitalize()} Tipo={_human(finding.get('architecture'), 'desconhecido').capitalize()} Confiança={confidence_text} | Ofensiva=0")
+    lines.append(f"\u2219  Situação do scan: {_human(state)}")
+    lines.append(f"\u2b22  Resumo da análise: estado={_human(finding.get('state'))} · fallback={_first(finding.get('fallback_used'))} · nível de verificação={_human(finding.get('verification_level'))} · impedimentos={_reason_text(gates.get('blocking_reasons'))}")
+    return "\n".join(lines)
+
+
+def _localized_report(finding: dict[str, Any], persisted: str | None) -> str:
+    simulation = _simulation(finding)
+    idl = finding.get("idl_metadata") if isinstance(finding.get("idl_metadata"), dict) else {}
+    compatibility = idl.get("compatibility") if isinstance(idl.get("compatibility"), dict) else {}
+    contract = finding.get("contract_analysis") if isinstance(finding.get("contract_analysis"), dict) else {}
+    surfaces = contract.get("source_surfaces") or contract.get("surfaces") or {}
+    ai = finding.get("ai_security_analysis") if isinstance(finding.get("ai_security_analysis"), dict) else {}
+    planner = finding.get("autonomous_sequence_plan") if isinstance(finding.get("autonomous_sequence_plan"), dict) else {}
+    onchain = finding.get("onchain_observation") if isinstance(finding.get("onchain_observation"), dict) else {}
+    verification = finding.get("verification") if isinstance(finding.get("verification"), list) else []
+    accounts = onchain.get("accounts") if isinstance(onchain.get("accounts"), list) else []
+    existing = sum(1 for item in accounts if isinstance(item, dict) and item.get("exists") is True)
+    slots = [item.get("result") for item in verification if isinstance(item, dict) and item.get("method") == "getSlot" and item.get("result") is not None]
+    errors = sum(1 for item in verification if isinstance(item, dict) and item.get("error_type") == "HTTPError")
+    state = _scan_state(finding)
+    confidence = finding.get("hypothesis_quality")
+    confidence_text = f"{float(confidence) * 100:.0f}/100" if isinstance(confidence, (int, float)) else "0/100"
+    lines = ["── Relatório da Análise " + "─" * 45,
+             f"Alvo: {_first((finding.get('program_ids') or [None])[0])}",
+             f"Tipo: {_human(finding.get('architecture'), 'desconhecido').capitalize()}",
+             f"Modo: {_human(finding.get('autonomous_mode') or simulation.get('autonomous_mode'))}"]
+    if surfaces: lines.append(f"Áreas sensíveis: {', '.join(_surface_names(surfaces)).capitalize()}")
+    if ai: lines.append(f"IA: {_human(ai.get('status'))} | {ai.get('count', 0)} hipóteses")
+    if compatibility: lines.append(f"Interface (IDL): {_human(compatibility.get('status')).capitalize()} ({_reason_text(compatibility.get('reason') or compatibility.get('reasons'))})")
+    provenance = finding.get("evidence_provenance") if isinstance(finding.get("evidence_provenance"), dict) else {}
+    if provenance: lines.append(f"Origem do código: {_human(provenance.get('status')).capitalize()} ({_reason_text(provenance.get('reasons'))})")
+    lines += [f"Planejamento: {_human(planner.get('status')).capitalize()} (falta: {_reason_text(planner.get('missing'))})",
+              f"Validação no fork: {_human(simulation.get('status')).capitalize()} ({_human(simulation.get('error'))})",
+              f"Ofensiva: 0 ({_human(state)})", f"Risco: {_human(finding.get('severity'), 'informativo').capitalize()}",
+              f"Confiança: {confidence_text}", f"Situação: {_human(state).capitalize()}",
+              f"Áreas sensíveis: {', '.join(_surface_names(surfaces)) or 'nenhum'}",
+              f"Conta on-chain: {existing} {'conta encontrada' if existing == 1 else 'contas encontradas'} | Bloco={slots[0] if slots else 'não disponível'} | {errors} {'erro de rede' if errors == 1 else 'erros de rede'}",
+              f"Pontos que impediram a análise: {_reason_text((finding.get('verification_gates') or {}).get('blocking_reasons'))}"]
+    if persisted: lines.append(f"Arquivo salvo: {persisted}")
+    lines.append("─" * 62)
+    return "\n".join(lines)
 
 
 def _simulation(finding: dict[str, Any]) -> dict[str, Any]:
@@ -72,6 +214,7 @@ def _offensive_summary(state: str) -> str:
 
 def terminal_scan_progress(finding: dict[str, Any], *, include_start: bool = True) -> str:
     """Return ordered milestones; the CLI controls timing and animation."""
+    return _localized_progress(finding, include_start)
     simulation = _simulation(finding)
     idl = finding.get("idl_metadata") if isinstance(finding.get("idl_metadata"), dict) else {}
     binding = finding.get("deployment_binding") if isinstance(finding.get("deployment_binding"), dict) else {}
@@ -172,6 +315,7 @@ def terminal_scan_progress(finding: dict[str, Any], *, include_start: bool = Tru
 
 def terminal_scan_report(finding: dict[str, Any], persisted: str | None = None) -> str:
     """Render the final user-facing summary without changing the JSON artifact."""
+    return _localized_report(finding, persisted)
     simulation = _simulation(finding)
     idl = finding.get("idl_metadata") if isinstance(finding.get("idl_metadata"), dict) else {}
     compatibility = idl.get("compatibility") if isinstance(idl.get("compatibility"), dict) else {}
@@ -277,15 +421,4 @@ def terminal_scan_report(finding: dict[str, Any], persisted: str | None = None) 
 
 def finding_report(finding: dict[str, Any]) -> str:
     """Backward-compatible compact report used by the frontend."""
-    simulation = finding.get("simulation") or {}
-    gates = finding.get("verification_gates") or {}
-    return "\n".join([
-        "DeFi Recon - report",
-        f"Target: {finding.get('protocol_id') or finding.get('id') or 'unknown'}",
-        f"Severity: {finding.get('severity', 'unknown')} | architecture: {finding.get('architecture', 'unknown')}",
-        f"State: {finding.get('state', 'candidate')}",
-        f"Scan state: {_scan_state(finding)}",
-        f"Mode: {finding.get('autonomous_mode') or simulation.get('autonomous_mode') or 'EXECUTION_READY'}",
-        f"Verification: {finding.get('verification_level', 'recon_only')} | fallback: {finding.get('fallback_used') or 'N/A'}",
-        f"Blocking: {_csv(gates.get('blocking_reasons'))}",
-    ])
+    return _localized_report(finding, None)

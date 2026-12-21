@@ -42,7 +42,8 @@ def test_confirmed_execution_has_confirmed_state():
     record = _record()
     record["hypothesis_inventory"]["plans"] = [{"hypothesis_id": "h1", "status": "ready"}]
     sim = SimpleNamespace(status="verified", reproduction=True, invariant_violated=True,
-                          exploit_results=[{"status": "confirmed"}])
+                          exploit_results=[{"status": "confirmed", "confirmed": True,
+                                            "fork_evidence": {"transaction_executed": True}}])
     result = canonical_scan_result(record, [{"id": "h1"}], sim)
     assert result["state"] == "confirmed"
     assert result["counters"]["confirmed_exploits"] == 1
@@ -53,7 +54,7 @@ def test_terminal_ui_uses_canonical_state_for_incomplete_scan():
                "exploit_results": [], "ai_security_analysis": {"status": "ready", "hypotheses": [{}, {}]}}
     progress = terminal_scan_progress(finding)
     report = terminal_scan_report(finding)
-    assert "hypotheses=2" in progress
-    assert "Scan state: not_assessed" in progress
-    assert "Scan state:      not_assessed" in report
+    assert "hipóteses=2" in progress
+    assert "Situação do scan: não avaliado" in progress
+    assert "Situação: Não avaliado" in report
     assert "no viable exploit paths" not in progress

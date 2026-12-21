@@ -29,27 +29,20 @@ def test_execution_collapses_setup_and_keeps_stepper_and_terminal_primary():
     assert "form.hidden = true" in APP
     assert "contextBar.hidden = false" in APP
     assert "runtimeView.hidden = false" in APP
-    assert "logsDetails.open = true" in APP
     assert 'id="stageRail"' in INDEX
-    assert 'id="progressOutput" class="progress-feed" role="log"' in INDEX
     assert 'id="progressCounter"' in INDEX
     assert 'id="retryButton"' in INDEX
     assert "showRuntimeError(event.error)" in APP
-    assert '"status": "running"' in (ROOT / "defi_recon" / "frontend.py").read_text(encoding="utf-8")
-    assert "Runtime calculando" in (ROOT / "defi_recon" / "frontend.py").read_text(encoding="utf-8")
+    assert "Scan logs" not in INDEX
+    frontend = (ROOT / "defi_recon" / "frontend.py").read_text(encoding="utf-8")
+    assert '"type": "heartbeat"' in frontend
+    assert "Runtime calculando" not in frontend
 
 
 def test_complete_promotes_structured_report_and_collapses_logs():
-    assert "findingReport.hidden = false" in APP
-    assert "logsDetails.open = false" in APP
-    assert "renderEvidence(finding)" in APP
-    assert "renderBlocking(finding)" in APP
-    assert 'id="findingMetrics"' in INDEX
-    assert 'id="evidenceGrid"' in INDEX
-    assert 'id="blockingReasons"' in INDEX
-    assert 'id="exportButton"' in INDEX
-    assert 'id="reportNewAnalysis"' in INDEX
-    assert "new Blob([`${JSON.stringify(finalEvent.finding, null, 2)}\\n`]" in APP
+    assert "FINDING REPORT" not in INDEX
+    assert "Structured reading" not in INDEX
+    assert "findingReport" not in APP
 
 
 def test_new_analysis_returns_to_setup_and_accessibility_contract_remains():

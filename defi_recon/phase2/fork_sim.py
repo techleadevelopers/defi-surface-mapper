@@ -424,6 +424,36 @@ def validator_available(cfg: dict, env: dict) -> bool:
     return bool((surfpool and shutil.which(surfpool)) or shutil.which(validator))
 
 
+def _start_catalog_fork(accounts: list[str], cfg: dict, env: dict) -> tuple[Any, dict[str, Any]]:
+    """Start the real cloned validator used by catalog scenarios.
+
+    Catalog handlers are allowed to add a transaction later, but the catalog
+    path must never claim a fork execution while only checking that a binary is
+    installed.  This small lifecycle keeps the receipt fail-closed and gives
+    adapters a live local RPC endpoint.
+    """
+    validator = env.get("SOLANA_TEST_VALIDATOR_BIN") or cfg.get("phase2", {}).get("fork", {}).get("bin") or "solana-test-validator"
+    source = env.get("FORK_URL") or cfg.get("phase2", {}).get("fork", {}).get("url") or "mainnet-beta"
+    rpc_url = _fork_rpc_url(cfg, env)
+    command = [validator, "--reset", "--url", str(source)] + build_clone_args(accounts)
+    try:
+        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as exc:
+        return None, {"started": False, "reason": f"fork_start_failed:{type(exc).__name__}", "command": command}
+    import time
+    slot = None
+    deadline = time.monotonic() + float(env.get("FORK_START_TIMEOUT_S") or 20)
+    while time.monotonic() < deadline:
+        slot = _rpc_call(rpc_url, "getSlot", [{"commitment": "processed"}], timeout=1.0)
+        if isinstance(slot, int):
+            return process, {"started": True, "slot": slot, "rpc_url": rpc_url, "command": command}
+        if getattr(process, "poll", lambda: None)() is not None:
+            break
+        time.sleep(0.25)
+    _stop_validator(process)
+    return None, {"started": False, "reason": "fork_start_timeout", "command": command}
+
+
 def build_clone_args(accounts: list[str]) -> list[str]:
     args = []
     for a in accounts:
@@ -544,13 +574,14 @@ def _autonomous_result_to_simulation(result: dict[str, Any], *, fork_name: str,
 
 
 def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) -> SimulationResult:
+    catalog_mode = bool(case.get("_catalog_enabled") or case.get("_token_catalog_enabled"))
     deterministic_fork = (
         case.get("_ai_enabled") is False and
         case.get("_deterministic_fork_enabled") is True and
         str(case.get("protocol") or "").lower() == "hylo" and
         bool(case.get("p3_executables")) and not dry_run
     )
-    if case.get("_ai_enabled") is False and not deterministic_fork:
+    if case.get("_ai_enabled") is False and not deterministic_fork and (not catalog_mode or dry_run):
         return SimulationResult(
             fork="dry_run" if dry_run else "local", status="inconclusive",
             error=str(case.get("ai_disabled_reason") or "ai_disabled"),
@@ -562,6 +593,59 @@ def run_simulation(case: dict[str, Any], cfg: dict, env: dict, dry_run: bool) ->
             ai_generation=dict(case.get("ai_generation") or {}),
             p3_executable=dict(case.get("p3_executable") or {}),
             p3_executables=list(case.get("p3_executables") or []),
+        )
+    if catalog_mode and not dry_run:
+        # The catalog can execute bytecode-only scenarios without an IDL.  IDL
+        # and reproducible-build data enrich provenance but are not gates.
+        catalog = case.get("token_contract_catalog") if isinstance(case.get("token_contract_catalog"), dict) else {}
+        from .token_contract_catalog import execute_catalog_scenarios
+        from .token_contract_catalog import techniques_applied
+        catalog = dict(catalog)
+        catalog["mandatory_gates"] = dict(catalog.get("mandatory_gates") or {})
+        accounts = list(dict.fromkeys([item for item in (case.get("fork_accounts") or []) if isinstance(item, str) and item] + _case_program_ids(case)))
+        fork_process, fork_meta = _start_catalog_fork(accounts, cfg, env) if validator_available(cfg, env) else (None, {"started": False, "reason": "fork_validator_missing"})
+        catalog["mandatory_gates"]["fork_local_available"] = fork_meta.get("started") is True
+        catalog["reference_slot"] = fork_meta.get("slot")
+        catalog["offensive_ready"] = all(catalog["mandatory_gates"].values())
+        catalog_case = {**case, "fork_accounts": accounts, "fork_start_reason": fork_meta.get("reason")}
+        scenarios = execute_catalog_scenarios(catalog, catalog_case, fork="local")
+        if fork_process is not None:
+            _stop_validator(fork_process)
+        applied = techniques_applied(scenarios)
+        executed = [item for item in applied if item.get("fork_tx") and isinstance(item.get("slot"), int)]
+        counts = {
+            "attempted": sum(1 for item in scenarios if item.get("execution_attempted") is True),
+            "confirmed": sum(1 for item in scenarios if item.get("status") == "confirmed" and item.get("confirmed") is True),
+            "inconclusive": sum(1 for item in scenarios if item.get("status") == "inconclusive"),
+            "not_executable": sum(1 for item in scenarios if item.get("status") == "not_executable"),
+            "not_applicable": sum(1 for item in scenarios if "applies_when_false" in str(item.get("reason") or "")),
+            "transactions_executed": len(executed),
+        }
+        statuses = {"execution_results": scenarios,
+                    "inconclusive_scenarios": [s for s in scenarios if s.get("status") == "inconclusive"],
+                    "not_executable_scenarios": [s for s in scenarios if s.get("status") == "not_executable"]}
+        return SimulationResult(
+            fork="local", status="inconclusive", error="catalog_scenarios_not_executable",
+            verification_level="real_verification" if executed else "recon_only",
+            verification_level_reason="real_fork_receipts" if executed else "no_real_transactions",
+            autonomous_mode="ANALYSIS_READY", ai_enabled=bool(case.get("_ai_enabled", True)),
+            ai_disabled_reason=case.get("ai_disabled_reason"),
+            ai_security_analysis=dict(case.get("ai_security_analysis") or {}),
+            ai_generation=dict(case.get("ai_generation") or {}),
+            p3_executable=dict(case.get("p3_executable") or {}),
+            p3_executables=list(case.get("p3_executables") or []),
+            exploit_results=scenarios, data_source="synthetic_fixture", **statuses,
+            techniques_applied=applied,
+            fork_receipt={"environment": "local_copy_of_mainnet", "network": "mainnet-beta",
+                          "reference_slot": catalog.get("reference_slot"), "techniques": applied,
+                          "fork_start": fork_meta,
+                          "totals": counts, "transactions": executed,
+                          "receipt_policy": "only validator receipts are displayed"},
+            declared={"source": "architecture_catalog", "architecture": catalog.get("architecture"), "scenario_count": len(scenarios)},
+            observed={"catalog_evidence": catalog.get("evidence") or {},
+                      "techniques_considered": len(catalog.get("techniques") or [])},
+            evidence=[{"source": "architecture_catalog", "status": "observed",
+                       "reason": "catalog_handlers_are_the_execution_boundary"}],
         )
     if case.get("_analysis_only") and not dry_run:
         blocking = list(case.get("execution_blocking") or [])

@@ -23,14 +23,17 @@ def _finding():
 def test_terminal_report_is_generic_and_has_no_placeholder_literals():
     output = terminal_scan_report(_finding(), "findings_program-1.jsonl")
     assert "MINI" not in output
-    assert "Protocol:        program-1" in output
-    assert "IDL compat:      unverified (reproducible_build_hash_missing)" in output
-    assert "Exploits:        0 (not assessed)" in output
+    assert "Alvo: program-1" in output
+    assert "Interface (IDL): Não verificada (build reproduzível ausente)" in output
+    assert "Ofensiva: 0 (não avaliado)" in output
+    assert "reproducible_build_hash_missing" not in output
+    assert "N/A" not in output
     assert "<" not in output and ">" not in output
 
 
 def test_terminal_progress_uses_finding_data():
     output = terminal_scan_progress(_finding())
     assert "program-1" in output
-    assert "Extracted 27 instructions from IDL" in output
+    assert "Leitura do projeto: protocol" in output
+    assert "Áreas sensíveis: autoridade · taxas" in output
     assert "⬢" in output

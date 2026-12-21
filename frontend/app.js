@@ -8,15 +8,40 @@ const contextProgram = document.querySelector('#contextProgram');
 const contextMeta = document.querySelector('#contextMeta');
 const contextNewAnalysis = document.querySelector('#contextNewAnalysis');
 const runtimeView = document.querySelector('#runtimeView');
-const progressOutput = document.querySelector('#progressOutput');
 const stageRail = document.querySelector('#stageRail');
-const logsDetails = document.querySelector('#logsDetails');
-const logCount = document.querySelector('#logCount');
-const findingReport = document.querySelector('#findingReport');
 const errorBanner = document.querySelector('#errorBanner');
 const runtimeError = document.querySelector('#runtimeError');
 const progressCounter = document.querySelector('#progressCounter');
 const progressStageLabel = document.querySelector('#progressStageLabel');
+const exportButton = document.querySelector('#exportButton');
+const techniqueSummary = document.querySelector('#techniqueSummary');
+const techniqueSummaryCount = document.querySelector('#techniqueSummaryCount');
+const techniqueSummaryList = document.querySelector('#techniqueSummaryList');
+const proofButton = document.querySelector('#proofButton');
+const proofOverlay = document.querySelector('#forkProofOverlay');
+const proofClose = document.querySelector('#proofClose');
+const proofCloseBottom = document.querySelector('#proofCloseBottom');
+const proofExport = document.querySelector('#proofExport');
+const proofEnvironment = document.querySelector('#proofEnvironment');
+const proofTotals = document.querySelector('#proofTotals');
+const proofTechniques = document.querySelector('#proofTechniques');
+
+const architectureLabels = {
+  token_contract: 'Contrato de token',
+  amm: 'Bolsa automática (AMM)',
+  lending_cdp: 'Empréstimo / CDP',
+  stake_pool: 'Pool de staking',
+  bridge: 'Ponte (bridge)',
+  launchpad: 'Launchpad',
+};
+
+const techniqueStatusLabels = {
+  confirmed: 'confirmada',
+  inconclusive: 'inconclusiva',
+  not_executable: 'não executável',
+  rejected: 'rejeitada',
+  execution_error: 'erro de execução',
+};
 
 const stages = [
   ['discovery', 'Discovery', 'RPC e identidade'],
@@ -31,7 +56,6 @@ let stream = null;
 let currentPayload = null;
 let finalEvent = null;
 let currentStage = null;
-let eventCount = 0;
 let completed = false;
 
 function setHealth(ok) {
@@ -89,25 +113,7 @@ function updateStage(stage) {
 
 function addProgress(event) {
   if (event.type !== 'progress') return;
-  eventCount += 1;
-  const previous = progressOutput.querySelector('.progress-line.active');
-  if (previous) previous.classList.remove('active');
   updateStage(event.stage);
-  const line = document.createElement('div');
-  line.className = 'progress-line active';
-  const message = value(event.message, 'Executando runtime…');
-  const icon = event.icon ? String(event.icon) : '';
-  if (icon && message.startsWith(icon)) {
-    const iconNode = document.createElement('span');
-    iconNode.className = 'progress-icon';
-    iconNode.textContent = icon;
-    line.append(iconNode, document.createTextNode(message.slice(icon.length)));
-  } else {
-    line.textContent = message;
-  }
-  progressOutput.appendChild(line);
-  progressOutput.scrollTop = progressOutput.scrollHeight;
-  logCount.textContent = `${eventCount} ${eventCount === 1 ? 'evento' : 'eventos'}`;
 }
 
 function showExecution(payload) {
@@ -118,16 +124,15 @@ function showExecution(payload) {
   if (setupGhost) setupGhost.hidden = true;
   if (contextBar) contextBar.hidden = false;
   if (contextProgram) contextProgram.textContent = value(payload.program_id);
-  if (contextMeta) contextMeta.textContent = [payload.architecture, payload.protocol].filter(Boolean).join(' · ');
+  if (contextMeta) contextMeta.textContent = [architectureLabels[payload.architecture] || 'Não disponível', payload.protocol].filter(Boolean).join(' · ');
   runtimeView.hidden = false;
-  findingReport.hidden = true;
   if (errorBanner) errorBanner.hidden = true;
-  progressOutput.textContent = '';
-  eventCount = 0;
-  logCount.textContent = '0 eventos';
   currentStage = null;
   resetStages();
-  logsDetails.open = true;
+  if (techniqueSummary) techniqueSummary.hidden = true;
+  if (techniqueSummaryList) techniqueSummaryList.textContent = '';
+  if (proofButton) proofButton.hidden = true;
+  if (proofOverlay) proofOverlay.hidden = true;
   if (progressCounter) progressCounter.textContent = 'Etapa 1 de 6';
   if (progressStageLabel) progressStageLabel.textContent = 'Aguardando eventos';
 }
@@ -143,7 +148,7 @@ function showSetup() {
   if (setupGhost) setupGhost.hidden = false;
   if (contextBar) contextBar.hidden = true;
   runtimeView.hidden = true;
-  findingReport.hidden = true;
+  if (proofOverlay) proofOverlay.hidden = true;
   if (errorBanner) errorBanner.hidden = true;
   errorBox.textContent = '';
   submitButton.disabled = false;
@@ -151,94 +156,32 @@ function showSetup() {
   document.querySelector('#programId').focus();
 }
 
-function metric(label, content) {
-  const item = document.createElement('div');
-  item.className = 'metric';
-  item.innerHTML = '<span></span><strong></strong>';
-  item.querySelector('span').textContent = label;
-  item.querySelector('strong').textContent = value(content);
-  return item;
-}
-
-function evidence(label, content, tone = '') {
-  const item = document.createElement('div');
-  item.className = `evidence-item ${tone}`;
-  item.innerHTML = '<span></span><strong></strong>';
-  item.querySelector('span').textContent = label;
-  item.querySelector('strong').textContent = value(content, 'não avaliado');
-  return item;
-}
-
-function renderEvidence(finding) {
-  const idl = finding.idl_metadata && typeof finding.idl_metadata === 'object' ? finding.idl_metadata : {};
-  const compatibility = idl.compatibility && typeof idl.compatibility === 'object' ? idl.compatibility : {};
-  const provenance = finding.evidence_provenance && typeof finding.evidence_provenance === 'object' ? finding.evidence_provenance : {};
-  const planner = finding.autonomous_sequence_plan && typeof finding.autonomous_sequence_plan === 'object' ? finding.autonomous_sequence_plan : {};
-  const onchain = finding.onchain_observation && typeof finding.onchain_observation === 'object' ? finding.onchain_observation : {};
-  const rpc = onchain.rpc_summary && typeof onchain.rpc_summary === 'object' ? onchain.rpc_summary : {};
-  const accounts = Array.isArray(onchain.accounts) ? onchain.accounts.filter(item => item && item.exists === true).length : null;
-
-  const items = [
-    ['Discovery', finding.program_ids || finding.resolution_source ? 'disponível' : 'não avaliado'],
-    ['Provenance', provenance.status || 'não avaliado'],
-    ['IDL compatibility', compatibility.status ? `${compatibility.status}${compatibility.reason ? ` · ${compatibility.reason}` : ''}` : 'não avaliado'],
-    ['Planner', planner.status || 'não avaliado'],
-    ['Onchain', accounts === null ? 'não avaliado' : `${accounts} accounts exists=true`],
-    ['RPC checks', rpc.successful_checks === undefined ? 'não avaliado' : `ok=${rpc.successful_checks} · failed=${rpc.failed_checks || 0}`],
-  ];
-
-  const grid = document.querySelector('#evidenceGrid');
-  grid.textContent = '';
-  items.forEach(([label, content]) => {
-    grid.appendChild(evidence(label, content, content === 'não avaliado' ? 'muted' : 'available'));
-  });
-}
-
-function renderBlocking(finding) {
-  const gates = finding.verification_gates && typeof finding.verification_gates === 'object' ? finding.verification_gates : {};
-  const provenance = finding.evidence_provenance && typeof finding.evidence_provenance === 'object' ? finding.evidence_provenance : {};
-  const reasons = [...new Set([...values(gates.blocking_reasons), ...values(provenance.reasons)])];
-
-  const box = document.querySelector('#blockingBox');
-  box.hidden = !reasons.length;
-  const list = document.querySelector('#blockingReasons');
-  list.textContent = '';
-
-  reasons.forEach(reason => {
-    const badge = document.createElement('span');
-    badge.className = 'reason-badge';
-    badge.textContent = reason;
-    list.appendChild(badge);
-  });
-}
-
 function renderFinding(event) {
   const finding = event.finding || {};
-  const state = value(event.scan_state || finding.scan_state, 'not_assessed');
-  const confidence = typeof finding.hypothesis_quality === 'number'
-    ? `${Math.round(finding.hypothesis_quality * 100)}/100`
-    : '0/100';
-
-  const metrics = document.querySelector('#findingMetrics');
-  metrics.textContent = '';
-  metrics.append(
-    metric('Severity', value(event.severity || finding.severity, 'INFO').toUpperCase()),
-    metric('State', state),
-    metric('Confidence', confidence),
-    metric('Exploits confirmados', event.confirmed_exploits ?? finding.confirmed_exploits ?? 0)
-  );
-
-  const statePill = document.querySelector('#findingState');
-  statePill.textContent = state.replaceAll('_', ' ');
-  statePill.className = `status-pill ${state}`;
-
-  renderEvidence(finding);
-  renderBlocking(finding);
+  const techniques = Array.isArray(finding.techniques_applied) ? finding.techniques_applied : [];
+  if (techniqueSummary && techniqueSummaryList) {
+    techniqueSummaryList.textContent = '';
+    techniques.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'technique-summary-row';
+      const label = document.createElement('span');
+      label.textContent = item.label || 'Verificação de segurança';
+      const status = document.createElement('strong');
+      const state = item.status || 'not_executable';
+      status.className = `technique-summary-status ${state}`;
+      status.textContent = techniqueStatusLabels[state] || 'não disponível';
+      const reason = document.createElement('small');
+      reason.textContent = item.reason ? String(item.reason).replaceAll('_', ' ') : 'Motivo não disponível';
+      row.append(label, status, reason);
+      techniqueSummaryList.appendChild(row);
+    });
+    techniqueSummaryCount.textContent = `${techniques.length} ${techniques.length === 1 ? 'técnica' : 'técnicas'}`;
+    techniqueSummary.hidden = !techniques.length;
+  }
 
   finalEvent = event;
+  if (proofButton) proofButton.hidden = false;
   completed = true;
-  findingReport.hidden = false;
-  logsDetails.open = false;
   if (errorBanner) errorBanner.hidden = true;
 
   if (currentStage) {
@@ -250,7 +193,44 @@ function renderFinding(event) {
   }
 }
 
+function humanReason(value) {
+  if (value === undefined || value === null || value === '') return 'Não disponível';
+  const labels = { handler_stub_or_unavailable: 'adaptador real ausente', real_transaction_receipt_missing: 'comprovante real ausente', fork_local_unavailable: 'fork local indisponível', mandatory_onchain_gates_failed: 'pré condições on chain não atendidas' };
+  return labels[value] || String(value).replaceAll('_', ' ');
+}
+
+function forkReceipt() {
+  const finding = finalEvent?.finding || {};
+  return finding.fork_receipt || finding.simulation?.fork_receipt || {
+    environment: 'Cópia local do fork', network: 'mainnet beta', reference_slot: null,
+    techniques: finding.techniques_applied || [], totals: {}, transactions: []
+  };
+}
+
+function renderForkProof() {
+  const receipt = forkReceipt();
+  const totals = receipt.totals || {};
+  if (proofEnvironment) proofEnvironment.textContent = `Ambiente: ${receipt.environment || 'Cópia local do fork'} · Rede: ${receipt.network || 'mainnet beta'} · Bloco de referência: ${receipt.reference_slot ?? 'Não disponível'} · Arquivo: ${finalEvent?.finding_path || 'findings_program.jsonl'}`;
+  if (proofTotals) proofTotals.textContent = `Tentados ${totals.attempted || 0} · Confirmados ${totals.confirmed || 0} · Inconclusivos ${totals.inconclusive || 0} · Não executáveis ${totals.not_executable || 0} · Não aplicáveis ${totals.not_applicable || 0} · Transações ${totals.transactions_executed || 0}`;
+  if (proofTechniques) {
+    proofTechniques.textContent = '';
+    (receipt.techniques || []).forEach(item => {
+      const row = document.createElement('article');
+      row.className = 'proof-technique';
+      const status = item.status === 'confirmed' ? 'confirmado' : item.status === 'inconclusive' ? 'inconclusivo' : 'não executável';
+      const tx = item.fork_tx || 'Nenhuma transação';
+      const state = item.state_before || item.state_after || item.state_diff ? 'capturado' : 'Não disponível';
+      row.innerHTML = `<strong>${item.label || 'Verificação de segurança'}</strong><span>${status}</span><small>Motivo: ${humanReason(item.reason)} · Hash: ${tx} · Slot: ${item.slot ?? 'Não disponível'} · Estado antes/depois: ${state} · Invariantes: ${(item.invariants_checked || []).join(', ') || 'Nenhuma'} · Logs: ${(item.logs || []).length || 0}</small>`;
+      proofTechniques.appendChild(row);
+    });
+  }
+  proofOverlay.hidden = false;
+}
+
 function showRuntimeError(message) {
+  if (completed) return;
+  if (runtimeError) runtimeError.textContent = value(message, 'Falha desconhecida no runtime.');
+  if (errorBanner) errorBanner.hidden = false;
   if (completed) return;
   const detail = value(message, 'Falha desconhecida no stream do runtime.');
   if (runtimeError) runtimeError.textContent = detail;
@@ -258,9 +238,10 @@ function showRuntimeError(message) {
 }
 
 async function runAutonomous(payload) {
+  const signals = await visitorSignals();
   const response = await fetch('/api/autonomous/runs', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...signals },
     body: JSON.stringify(payload),
   });
   const started = await response.json();
@@ -339,7 +320,6 @@ form.addEventListener('submit', event => {
   startAnalysis(readPayload());
 });
 
-document.querySelector('#reportNewAnalysis').addEventListener('click', showSetup);
 if (contextNewAnalysis) contextNewAnalysis.addEventListener('click', showSetup);
 
 document.querySelector('#retryButton')?.addEventListener('click', () => {
@@ -349,15 +329,42 @@ document.querySelector('#retryButton')?.addEventListener('click', () => {
   }
 });
 
-document.querySelector('#exportButton').addEventListener('click', () => {
+exportButton?.addEventListener('click', () => {
   if (!finalEvent || !finalEvent.finding) return;
-  const blob = new Blob([`${JSON.stringify(finalEvent.finding, null, 2)}\n`], { type: 'application/jsonl' });
+  const blob = new Blob([`${JSON.stringify(finalEvent.finding, null, 2)}\n`], { type: 'application/json' });
   const link = document.createElement('a');
   link.href = URL.createObjectURL(blob);
-  link.download = finalEvent.finding_path || `finding-${currentPayload?.program_id || 'scan'}.jsonl`;
+  link.download = (finalEvent.finding_path || `finding-${currentPayload?.program_id || 'scan'}.jsonl`).replace(/\.jsonl$/, '.json');
   link.click();
   URL.revokeObjectURL(link.href);
 });
 
+proofButton?.addEventListener('click', renderForkProof);
+function closeProof() { if (proofOverlay) proofOverlay.hidden = true; }
+proofClose?.addEventListener('click', closeProof);
+proofCloseBottom?.addEventListener('click', closeProof);
+proofExport?.addEventListener('click', () => {
+  if (!finalEvent?.finding) return;
+  const blob = new Blob([`${JSON.stringify(finalEvent.finding, null, 2)}\n`], {type: 'application/json'});
+  const link = document.createElement('a'); link.href = URL.createObjectURL(blob);
+  link.download = (finalEvent.finding_path || `findings_${currentPayload?.program_id || 'scan'}.jsonl`).replace(/\.jsonl$/, '.json');
+  link.click(); URL.revokeObjectURL(link.href);
+});
+
 resetStages();
 health();
+// Visitor signals are privacy-light: only a one-way digest leaves the browser.
+// They help protect expensive analysis endpoints and are not used for login.
+async function visitorSignals() {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (ctx) { ctx.textBaseline = 'top'; ctx.font = '14px Arial'; ctx.fillText('dehunt-visitor', 2, 2); }
+  let webgl = '';
+  try { webgl = canvas.getContext('webgl')?.getParameter(7936) || ''; } catch (_) {}
+  const raw = [canvas.toDataURL(), webgl, `${screen.width}x${screen.height}`, navigator.language,
+    navigator.platform, navigator.userAgent].join('|');
+  const bytes = new TextEncoder().encode(raw);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const fingerprint = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  return {'X-Visitor-Fingerprint': fingerprint, 'X-Visitor-Viewport': `${innerWidth}x${innerHeight}`};
+}

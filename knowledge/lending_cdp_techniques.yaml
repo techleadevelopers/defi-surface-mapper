@@ -1,0 +1,1670 @@
+# Catálogo de técnicas de exploit para o módulo lending_cdp (Solana)
+# Fonte de verdade determinística. IDL é enricher opcional, não gate.
+# Handlers em defi_recon/exploits/lending_cdp/<handler>.py
+# Runner: python -m defi_recon.exploits.run --scenario <id> --fork local
+# Expansão nível APT / red team — colateral, LTV, liquidação, oráculo, juros, dívida,
+# empréstimo/repagamento, autorização, CPI, Anchor, accounting, invariants.
+
+techniques:
+  # ============================================================
+  # 1. Colateral / LTV / liquidação
+  # ============================================================
+  - id: lending.collateral_valuation_manipulation
+    category: collateral
+    description: "Manipulação da valoração de colateral via oráculo/preço"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/collateral_valuation_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.collateral_valuation_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.ltv_bypass
+    category: collateral
+    description: "Bypass de LTV/max loan-to-value permite empréstimo excessivo"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/ltv_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.ltv_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.liquidation_threshold_bypass
+    category: liquidation
+    description: "Bypass do threshold de liquidação permite posição insolvente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/liquidation_threshold_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.liquidation_threshold_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.self_liquidation_profit
+    category: liquidation
+    description: "Auto-liquidação lucrativa por manipulação de preço/colateral"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/self_liquidation_profit.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.self_liquidation_profit --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.bad_debt_socialization
+    category: liquidation
+    description: "Má socialização de bad debt/dívida podre"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/bad_debt_socialization.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.bad_debt_socialization --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.close_factor_bypass
+    category: liquidation
+    description: "Bypass de close factor permite liquidação total indevida"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/close_factor_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.close_factor_bypass --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.liquidation_bonus_manipulation
+    category: liquidation
+    description: "Bônus de liquidação manipulado (preço/liquidador) drena colateral"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/liquidation_bonus_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.liquidation_bonus_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.self_liquidation_bonus_theft
+    category: liquidation
+    description: "Atacante auto-liquida posição própria e rouba bônus"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/self_liquidation_bonus_theft.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.self_liquidation_bonus_theft --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.liquidation_repay_substitution
+    category: liquidation
+    description: "Liquidação repaga dívida de terceiro com colateral de outra conta"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/liquidation_repay_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.liquidation_repay_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.liquidation_collateral_seizure_race
+    category: liquidation
+    description: "Corrida na apreensão do colateral (liquidação dupla)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/liquidation_collateral_seizure_race.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.liquidation_collateral_seizure_race --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.liquidation_health_check_bypass
+    category: liquidation
+    description: "Checagem de saúde (health factor) pulada/errada em liquidação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/liquidation_health_check_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.liquidation_health_check_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.bad_debt_mint_share
+    category: liquidation
+    description: "Bad debt convertido em share/mint sem queimar posição"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/bad_debt_mint_share.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.bad_debt_mint_share --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.liquidation_bonus_overflow
+    category: liquidation
+    description: "Overflow no cálculo do bônus de liquidação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/liquidation_bonus_overflow.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.liquidation_bonus_overflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 2. Oráculo / preço / staleness
+  # ============================================================
+  - id: lending.oracle_price_manipulation
+    category: oracle_pricing
+    description: "Manipulação de oráculo de preço do colateral"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/oracle_price_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.oracle_price_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.stale_oracle_price
+    category: oracle_pricing
+    description: "Preço desatualizado aceito sem staleness"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/stale_oracle_price.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.stale_oracle_price --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.oracle_account_substitution
+    category: oracle_pricing
+    description: "Conta de oráculo substituível por conta controlada"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/oracle_account_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.oracle_account_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.oracle_decimal_mismatch
+    category: oracle_pricing
+    description: "Mismatch de decimais entre oráculo e colateral"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/oracle_decimal_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.oracle_decimal_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.pyth_feed_substitution
+    category: oracle_pricing
+    description: "Price feed Pyth substituído (authority divergente)"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/pyth_feed_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.pyth_feed_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.pyth_confidence_bypass
+    category: oracle_pricing
+    description: "Confidence interval Pyth ignorado (preço com banda larga)"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/pyth_confidence_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.pyth_confidence_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.oracle_twap_manipulation
+    category: oracle_pricing
+    description: "TWAP manipulável por flash/ciclo em janela curta"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/oracle_twap_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.oracle_twap_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.amm_spot_oracle_manipulation
+    category: oracle_pricing
+    description: "Spot price de AMM usado como oráculo sem TWAP"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/amm_spot_oracle_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.amm_spot_oracle_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.oracle_zero_price_bypass
+    category: oracle_pricing
+    description: "Preço zero/negativo aceito e permite empréstimo/liquidação inválida"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/oracle_zero_price_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.oracle_zero_price_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.oracle_source_fallback
+    category: oracle_pricing
+    description: "Fallback de oráculo alternativo permite preço controlado"
+    applies_when: ["has_bytecode", "has_surface_oracle_pricing"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/oracle_source_fallback.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.oracle_source_fallback --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 3. Juros / dívida / accrual
+  # ============================================================
+  - id: lending.interest_accrual_manipulation
+    category: interest
+    description: "Manipulação de accrual de juros (tempo/índice)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/interest_accrual_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.interest_accrual_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.interest_rounding
+    category: interest
+    description: "Arredondamento de juros favorece atacante"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/interest_rounding.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.interest_rounding --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.debt_share_inflation
+    category: interest
+    description: "Inflação de debt shares por doação/accrual inconsistente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/debt_share_inflation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.debt_share_inflation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.interest_index_overflow
+    category: interest
+    description: "Índice de juros acumula overflow sem wide-math"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/interest_index_overflow.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.interest_index_overflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.utilization_rate_manipulation
+    category: interest
+    description: "Taxa de utilização manipulada (deposit/borrow) altera juros"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/utilization_rate_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.utilization_rate_manipulation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.interest_bearing_debt_confusion
+    category: interest
+    description: "Dívida com juros vs principal confundidos (repay incorreto)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/interest_bearing_debt_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.interest_bearing_debt_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.debt_ceiling_bypass
+    category: interest
+    description: "Bypass do debt ceiling/limite de empréstimo da reserve"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/debt_ceiling_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.debt_ceiling_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.flashloan_interest_bypass
+    category: interest
+    description: "Flashloan/empréstimo relâmpago sem juros (accrual pulado)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/flashloan_interest_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.flashloan_interest_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 4. Empréstimo / repagamento / colateral
+  # ============================================================
+  - id: lending.borrow_without_collateral
+    category: borrow
+    description: "Empréstimo sem colateral suficiente por validação falha"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/borrow_without_collateral.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.borrow_without_collateral --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.repay_account_substitution
+    category: borrow
+    description: "Repagamento em conta de dívida de terceiro sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/repay_account_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.repay_account_substitution --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.collateral_withdraw_after_borrow
+    category: borrow
+    description: "Saque de colateral após empréstimo sem rechecagem de saúde"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/collateral_withdraw_after_borrow.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.collateral_withdraw_after_borrow --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.repay_with_other_reserve
+    category: borrow
+    description: "Repagamento usa token de outra reserve (mint divergente)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/repay_with_other_reserve.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.repay_with_other_reserve --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.borrow_mint_substitution
+    category: borrow
+    description: "Mint de empréstimo substituído por token controlado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/borrow_mint_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.borrow_mint_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.collateral_mint_substitution
+    category: borrow
+    description: "Mint de colateral substituído (colateral falso aceito)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/collateral_mint_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.collateral_mint_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.flashloan_collateral_loop
+    category: borrow
+    description: "Loop flashloan como colateral infla empréstimo"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/flashloan_collateral_loop.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.flashloan_collateral_loop --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.recursive_borrow_deposit
+    category: borrow
+    description: "Borrow/deposit recursivo amplifica colateral (recursive leverage)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/recursive_borrow_deposit.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.recursive_borrow_deposit --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.repay_no_position_update
+    category: borrow
+    description: "Repagamento não atualiza posição (dívida persiste e credita)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/repay_no_position_update.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.repay_no_position_update --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.borrow_reserve_account_confusion
+    category: borrow
+    description: "Reserve de colateral vs reserve de dívida confundidas (drain)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/borrow_reserve_account_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.borrow_reserve_account_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.withdraw_during_liquidation
+    category: borrow
+    description: "Saque de colateral durante liquidação (corrida de estado)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/withdraw_during_liquidation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.withdraw_during_liquidation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.deposit_as_collateral_zero_shares
+    category: borrow
+    description: "Depósito com zero shares (rounding) credita colateral"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/deposit_as_collateral_zero_shares.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.deposit_as_collateral_zero_shares --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.borrow_against_own_obligation
+    category: borrow
+    description: "Borrow contra obligation própria manipula accounting"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/borrow_against_own_obligation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.borrow_against_own_obligation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 5. Validação de contas / autorização
+  # ============================================================
+  - id: lending.account_substitution
+    category: account_validation
+    description: "Substituição de conta (vault/obligation/reserve) sem validação"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/account_substitution.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.account_substitution --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.owner_check_missing
+    category: account_validation
+    description: "Conta de vault/reserve não valida owner"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/owner_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.owner_check_missing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.signer_check_missing
+    category: account_validation
+    description: "Instrução sensível sem signer"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/signer_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.signer_check_missing --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.admin_authorization_bypass
+    category: authorization
+    description: "Instrução administrativa sem checagem de autoridade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/admin_authorization_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.admin_authorization_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.reserve_vault_confusion
+    category: account_validation
+    description: "Vault de colateral vs vault de dívida confundidos"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/reserve_vault_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.reserve_vault_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.vault_authority_pda_confusion
+    category: account_validation
+    description: "Vault authority PDA confundida com signer (drain)"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/vault_authority_pda_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.vault_authority_pda_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.pda_seed_collision
+    category: account_validation
+    description: "Colisão/derivação insegura de PDA de vault/reserve/obligation"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/pda_seed_collision.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.pda_seed_collision --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.pda_bump_canonical_bypass
+    category: account_validation
+    description: "Canonical bump não verificado permite PDA não canônica"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/pda_bump_canonical_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.pda_bump_canonical_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.obligation_owner_spoof
+    category: account_validation
+    description: "Obligation de terceiro operada sem validação de owner"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/obligation_owner_spoof.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.obligation_owner_spoof --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.duplicate_mutable_alias
+    category: account_validation
+    description: "Mesma conta em source/destination drena via borrow/repay"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/duplicate_mutable_alias.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.duplicate_mutable_alias --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.token_account_owner_spoof
+    category: account_validation
+    description: "Token account owner não verificado (drain por conta atacante)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/token_account_owner_spoof.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.token_account_owner_spoof --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.associated_token_account_mismatch
+    category: account_validation
+    description: "ATA derivada não coincide com owner esperado"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/associated_token_account_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.associated_token_account_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.unchecked_program_id
+    category: account_validation
+    description: "Programa não validado contra whitelist (arbitrary program)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/unchecked_program_id.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.unchecked_program_id --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.writable_check_missing
+    category: account_validation
+    description: "Conta usada em escrita não validada como writable"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/writable_check_missing.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.writable_check_missing --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.sysvar_spoofing
+    category: account_validation
+    description: "Sysvar/relógio passado como conta comum sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/sysvar_spoofing.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.sysvar_spoofing --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.token_2022_transfer_hook_abuse
+    category: account_validation
+    description: "TransferHook Token-2022 invocado sem validação de programa/authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/token_2022_transfer_hook_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.token_2022_transfer_hook_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.token_2022_permanent_delegate
+    category: account_validation
+    description: "Permanent delegate Token-2022 drena sem assinatura do dono"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/token_2022_permanent_delegate.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.token_2022_permanent_delegate --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 6. Aritmética / precisão / unidades
+  # ============================================================
+  - id: lending.integer_overflow
+    category: arithmetic
+    description: "Overflow em cálculo de dívida/colateral"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/integer_overflow.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.integer_overflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.integer_underflow
+    category: arithmetic
+    description: "Underflow em cálculo de dívida/colateral"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/integer_underflow.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.integer_underflow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.wrapping_arith_silent_wrap
+    category: arithmetic
+    description: "wrapping_* silencia overflow em dívida/colateral"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/wrapping_arith_silent_wrap.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.wrapping_arith_silent_wrap --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.saturating_arith_clamp
+    category: arithmetic
+    description: "saturating_* clampa valor e permite lógica inesperada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/saturating_arith_clamp.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.saturating_arith_clamp --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.mul_div_precision_loss
+    category: arithmetic
+    description: "mul_div sem wide-math perde precisão em dívida/colateral"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/mul_div_precision_loss.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.mul_div_precision_loss --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.division_by_zero
+    category: arithmetic
+    description: "Divisão por zero/denominador controlável gera DoS ou bypass"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/division_by_zero.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.division_by_zero --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.decimal_mismatch
+    category: arithmetic
+    description: "Mismatch de decimais entre mint/vault/instrução"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/decimal_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.decimal_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.ltv_bps_confusion
+    category: arithmetic
+    description: "Confusão bps vs decimal no cálculo de LTV/threshold"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/ltv_bps_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.ltv_bps_confusion --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.health_factor_rounding
+    category: arithmetic
+    description: "Arredondamento do health factor favorece atacante"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/health_factor_rounding.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.health_factor_rounding --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.timestamp_drift_monotonicity
+    category: arithmetic
+    description: "Dependência de timestamp sem validação de monotonicidade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/timestamp_drift_monotonicity.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.timestamp_drift_monotonicity --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 7. CPI / reentrância / estado inconsistente
+  # ============================================================
+  - id: lending.unsafe_cpi
+    category: cpi
+    description: "CPI arbitrário/não validado no fluxo de lend/borrow"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/unsafe_cpi.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.unsafe_cpi --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.cpi_program_id_unchecked
+    category: cpi
+    description: "Programa CPI não validado contra whitelist"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/cpi_program_id_unchecked.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.cpi_program_id_unchecked --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.cpi_account_passthrough
+    category: cpi
+    description: "Contas repassadas em CPI sem validação origem/destino"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/cpi_account_passthrough.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.cpi_account_passthrough --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.reentrancy_state
+    category: reentrancy
+    description: "Reentrância via CPI antes de atualizar estado da obligation"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/reentrancy_state.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.reentrancy_state --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.cpi_signer_privilege_escalation
+    category: cpi
+    description: "Signer seeds da PDA concedem privilégio excessivo no CPI"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/cpi_signer_privilege_escalation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.cpi_signer_privilege_escalation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.cpi_state_inconsistency
+    category: cpi
+    description: "Estado inconsistente após CPI parcial/erro"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/cpi_state_inconsistency.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.cpi_state_inconsistency --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.cross_program_reentrancy
+    category: reentrancy
+    description: "Reentrância cross-program via composição de protocolos"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/cross_program_reentrancy.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.cross_program_reentrancy --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.cpi_readonly_to_writable_escalation
+    category: cpi
+    description: "Conta readonly promovida a writable dentro de CPI"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/cpi_readonly_to_writable_escalation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.cpi_readonly_to_writable_escalation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 8. Ciclo de vida / pausa / upgrade
+  # ============================================================
+  - id: lending.upgrade_authority_misconfig
+    category: lifecycle
+    description: "Upgrade authority fraca/ausente no programa de lending"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/upgrade_authority_misconfig.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.upgrade_authority_misconfig --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.reinit_attack
+    category: lifecycle
+    description: "Reinicialização de reserve/obligation já inicializada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/reinit_attack.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.reinit_attack --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.pause_bypass
+    category: lifecycle
+    description: "Bypass de pausa/emergência do mercado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/pause_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.pause_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.uninitialized_reserve_takeover
+    category: lifecycle
+    description: "Reserve/PDA não inicializada reivindicada pelo atacante"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/uninitialized_reserve_takeover.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.uninitialized_reserve_takeover --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.set_authority_without_owner_sig
+    category: lifecycle
+    description: "set_authority sem assinatura do atual authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/set_authority_without_owner_sig.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.set_authority_without_owner_sig --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.program_data_not_checked
+    category: lifecycle
+    description: "ProgramData (upgradeable loader) não validada em upgrade"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/program_data_not_checked.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.program_data_not_checked --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.program_upgrade_race
+    category: lifecycle
+    description: "Corrida entre upgrade e execução permite código inesperado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/program_upgrade_race.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.program_upgrade_race --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.emergency_withdraw_abuse
+    category: lifecycle
+    description: "Emergency withdraw sem validar emergência/signer"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/emergency_withdraw_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.emergency_withdraw_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 9. Anchor / programação segura (nível APT)
+  # ============================================================
+  - id: lending.anchor_constraint_bypass
+    category: anchor
+    description: "Falta de #[account(constraint=...)] ou seeds mismatch"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/lending_cdp/anchor_constraint_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.anchor_constraint_bypass --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.anchor_has_one_bypass
+    category: anchor
+    description: "has_one relação não validada (owner/mint divergente)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/lending_cdp/anchor_has_one_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.anchor_has_one_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.anchor_remaining_accounts_abuse
+    category: anchor
+    description: "remaining_accounts não validados permitem acesso arbitrário"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/lending_cdp/anchor_remaining_accounts_abuse.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.anchor_remaining_accounts_abuse --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.anchor_duplicate_mutable_account
+    category: anchor
+    description: "Anchor não impede account duplicada em campos mutáveis"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/lending_cdp/anchor_duplicate_mutable_account.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.anchor_duplicate_mutable_account --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.anchor_close_safety
+    category: anchor
+    description: "close=true sem validação de authority/signer (drain de conta)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/lending_cdp/anchor_close_safety.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.anchor_close_safety --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.anchor_owner_program_check
+    category: anchor
+    description: "Account<'info, T> não garante owner = programa esperado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/lending_cdp/anchor_owner_program_check.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.anchor_owner_program_check --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 10. Accounting / balance / lamports (nível APT)
+  # ============================================================
+  - id: lending.total_supply_accounting_confusion
+    category: accounting
+    description: "Total supply de shares de colateral/dívida diverge do real"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/total_supply_accounting_confusion.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.total_supply_accounting_confusion --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.balance_vs_data_mismatch
+    category: accounting
+    description: "Lamport balance da conta diverge do saldo lógico"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/balance_vs_data_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.balance_vs_data_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.native_lamport_accounting
+    category: accounting
+    description: "Lamport accounting mistura saldo nativo com token account"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/native_lamport_accounting.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.native_lamport_accounting --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.account_lamport_rent_griefing
+    category: accounting
+    description: "Griefing de lamports deixa conta não rent-exempt"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/account_lamport_rent_griefing.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.account_lamport_rent_griefing --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.vault_lamport_vs_token_mismatch
+    category: accounting
+    description: "Vault lida de lamports nativos diverge do token account real"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/vault_lamport_vs_token_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.vault_lamport_vs_token_mismatch --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.obligation_collateral_debt_mismatch
+    category: accounting
+    description: "Relação colateral x dívida na obligation diverge após accrual"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/obligation_collateral_debt_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.obligation_collateral_debt_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 11. MEV / composição / cross-protocol (nível APT)
+  # ============================================================
+  - id: lending.sandwich_liquidation
+    category: defi_composition
+    description: "Sandwich entre accrual e liquidação altera health"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/sandwich_liquidation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.sandwich_liquidation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.jit_collateral_manipulation
+    category: defi_composition
+    description: "Colateral flash/JIT manipula LTV dentro do bloco"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/jit_collateral_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.jit_collateral_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.flashloan_collateral_inflation
+    category: defi_composition
+    description: "Flashloan infla colateral temporariamente para borrow"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/flashloan_collateral_inflation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.flashloan_collateral_inflation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.liquidation_path_price_manipulation
+    category: defi_composition
+    description: "Liquidação forçada usa preço manipulado do AMM"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/liquidation_path_price_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.liquidation_path_price_manipulation --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.cross_protocol_collateral_drain
+    category: defi_composition
+    description: "Colateral composto desviado via protocolo integrado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/cross_protocol_collateral_drain.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.cross_protocol_collateral_drain --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  # ============================================================
+  # 12. Sessão / replay / multi-tx (nível APT)
+  # ============================================================
+  - id: lending.signature_replay
+    category: session
+    description: "Replay de assinatura/authority sem nonce/slot"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/signature_replay.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.signature_replay --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.expiry_not_enforced
+    category: session
+    description: "Deadline/expiry não aplicado em autorização off-chain"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/expiry_not_enforced.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.expiry_not_enforced --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.multi_tx_state_race
+    category: session
+    description: "Estado entre duas transações permite aprovação/uso em janela"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/multi_tx_state_race.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.multi_tx_state_race --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.approve_race_condition
+    category: session
+    description: "Corrida approve/transfer permite gasto além do autorizado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/approve_race_condition.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.approve_race_condition --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 13. Deserialização / Borsh / memória (nível APT)
+  # ============================================================
+  - id: lending.borsh_deser_inconsistency
+    category: deserialization
+    description: "Borsh aceita tamanho divergente do esperado (len vs payload)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/borsh_deser_inconsistency.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.borsh_deser_inconsistency --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.unchecked_pack_cast
+    category: deserialization
+    description: "Cast unchecked de pack/load lê campos em offset errado"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/unchecked_pack_cast.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.unchecked_pack_cast --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.input_length_underflow
+    category: deserialization
+    description: "Subtração do tamanho declarado entra em underflow de usize"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/input_length_underflow.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.input_length_underflow --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.trailing_bytes_ignored
+    category: deserialization
+    description: "Bytes extras no payload ignorados permitem ambiguidade"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/trailing_bytes_ignored.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.trailing_bytes_ignored --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.account_data_reuse
+    category: deserialization
+    description: "Buffer de conta reutilizado antes de validar tamanho/tipo"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/account_data_reuse.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.account_data_reuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 14. Invariantes / fuzzing (nível APT)
+  # ============================================================
+  - id: lending.invariant_collateral_conservation
+    category: invariant
+    description: "Fuzzing da conservação colateral x shares"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/invariant_collateral_conservation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.invariant_collateral_conservation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.invariant_debt_conservation
+    category: invariant
+    description: "Fuzzing da conservação dívida x shares de débito"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/invariant_debt_conservation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.invariant_debt_conservation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.invariant_health_factor
+    category: invariant
+    description: "Fuzzing: health factor nunca > 1 após borrow válido"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/invariant_health_factor.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.invariant_health_factor --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.invariant_liquidation_solvency
+    category: invariant
+    description: "Fuzzing: liquidação não deixa posição insolvente positiva"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/invariant_liquidation_solvency.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.invariant_liquidation_solvency --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.invariant_no_free_borrow
+    category: invariant
+    description: "Fuzzing: nenhum caminho cria dívida sem colateral"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/invariant_no_free_borrow.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.invariant_no_free_borrow --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.invariant_authority_uniqueness
+    category: invariant
+    description: "Fuzzing de autoridade (apenas uma conta admin)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/invariant_authority_uniqueness.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.invariant_authority_uniqueness --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.invariant_pda_addresses
+    category: invariant
+    description: "Fuzzing de derivação de PDA (seed fixa -> endereço determinístico)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/invariant_pda_addresses.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.invariant_pda_addresses --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  # ============================================================
+  # 15. Proveniência / build / IDL (nível APT)
+  # ============================================================
+  - id: lending.bytecode_upgrade_mismatch
+    category: provenance
+    description: "Bytecode deployado difere do fonte/build reproduzível"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/lending_cdp/bytecode_upgrade_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.bytecode_upgrade_mismatch --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.unverified_upgrade_authority
+    category: provenance
+    description: "Upgrade authority não verificada/confirmada"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/lending_cdp/unverified_upgrade_authority.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.unverified_upgrade_authority --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.idl_impl_mismatch
+    category: provenance
+    description: "IDL publicado não corresponde ao programa (discriminadores divergentes)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/lending_cdp/idl_impl_mismatch.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.idl_impl_mismatch --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.symbol_string_leak
+    category: static_surface
+    description: "Símbolos/strings do ELF expõem caminhos/segredos/lógica sensível"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/lending_cdp/symbol_string_leak.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.symbol_string_leak --fork local"
+    severity_hint: low
+    source: "internal"
+
+  - id: lending.entrypoint_misconfig
+    category: provenance
+    description: "Entrypoint/dispatch inclui instrução não documentada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/lending_cdp/entrypoint_misconfig.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.entrypoint_misconfig --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.feature_gate_bypass
+    category: provenance
+    description: "Feature gate de runtime ignorado permite instrução desabilitada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present"]
+    test_strategy: "static"
+    handler: "defi_recon/exploits/lending_cdp/feature_gate_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.feature_gate_bypass --fork local"
+    severity_hint: low
+    source: "internal"
+
+  # ============================================================
+  # 16. Cross-program / foreign data (nível APT)
+  # ============================================================
+  - id: lending.foreign_program_state_read
+    category: cross_program
+    description: "Lê estado de programa externo sem validar owner/version"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/foreign_program_state_read.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.foreign_program_state_read --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.cpi_instruction_construction
+    category: cross_program
+    description: "Instrução CPI montada a partir de input do usuário sem validação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/cpi_instruction_construction.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.cpi_instruction_construction --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.program_owned_data_expectation
+    category: cross_program
+    description: "Conta de programa externo assumida como program-owned"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/program_owned_data_expectation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.program_owned_data_expectation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 17. Sysvar / clock / rent / timing (nível APT)
+  # ============================================================
+  - id: lending.clock_sysvar_manipulation
+    category: sysvar
+    description: "Clock sysvar assumido sem validação (slot/unix_timestamp)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/clock_sysvar_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.clock_sysvar_manipulation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.instructions_sysvar_impersonation
+    category: sysvar
+    description: "Instructions sysvar não validado lê instrução do topo do stack"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/instructions_sysvar_impersonation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.instructions_sysvar_impersonation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.rent_sysvar_assumption
+    category: sysvar
+    description: "Assunção fixa de rent; rent não validado em transfer/close"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/rent_sysvar_assumption.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.rent_sysvar_assumption --fork local"
+    severity_hint: low
+    source: "internal"
+
+  - id: lending.ed25519_sysvar_replay
+    category: sysvar
+    description: "Ed25519 sigverify sysvar não validado; verificação pulada"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/ed25519_sysvar_replay.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.ed25519_sysvar_replay --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 18. SPL Token / Token-2022 específico (nível APT)
+  # ============================================================
+  - id: lending.mint_to_unexpected_token_account
+    category: spl_specific
+    description: "Mint de dívida/colateral para token account controlada pelo atacante"
+    applies_when: ["has_bytecode", "has_accounts"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/mint_to_unexpected_token_account.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.mint_to_unexpected_token_account --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.set_authority_authority_swap
+    category: spl_specific
+    description: "set_authority troca authority sem confirmar signer antigo"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/set_authority_authority_swap.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.set_authority_authority_swap --fork local"
+    severity_hint: critical
+    source: "internal"
+
+  - id: lending.transfer_checked_vs_unchecked
+    category: spl_specific
+    description: "transfer_unchecked evita validação de decimals/authority"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/transfer_checked_vs_unchecked.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.transfer_checked_vs_unchecked --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.transfer_with_fee_bypass
+    category: spl_specific
+    description: "transfer_with_fee bypass em Token-2022 (fee account substituído)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/transfer_with_fee_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.transfer_with_fee_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.interest_bearing_mint_manipulation
+    category: spl_specific
+    description: "InterestBearingMint altera saldo sem transferência"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/interest_bearing_mint_manipulation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.interest_bearing_mint_manipulation --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.default_account_state_bypass
+    category: spl_specific
+    description: "DefaultAccountState (frozen by default) bypass na criação"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/default_account_state_bypass.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.default_account_state_bypass --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.confidential_transfer_misuse
+    category: spl_specific
+    description: "ConfidentialTransfer do Token-2022 em estado inconsistente"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/confidential_transfer_misuse.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.confidential_transfer_misuse --fork local"
+    severity_hint: high
+    source: "internal"
+
+  - id: lending.associated_token_account_create_race
+    category: spl_specific
+    description: "Corrida na criação da ATA permite controle da conta"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/associated_token_account_create_race.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.associated_token_account_create_race --fork local"
+    severity_hint: high
+    source: "internal"
+
+  # ============================================================
+  # 19. DoS / limites / robustez (nível APT)
+  # ============================================================
+  - id: lending.dos_liquidation
+    category: dos
+    description: "DoS no fluxo de liquidação (contas/limites)"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/dos_liquidation.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.dos_liquidation --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.dos_account_limits
+    category: dos
+    description: "DoS por número/tamanho de contas em borrow/repay"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/dos_account_limits.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.dos_account_limits --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.dos_cpi_loop
+    category: dos
+    description: "Loop/CPI repetido sem limite causa DoS"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/dos_cpi_loop.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.dos_cpi_loop --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.compute_units_exhaustion
+    category: dos
+    description: "Consumo de CU não limitado permite griefing de transações de terceiros"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/compute_units_exhaustion.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.compute_units_exhaustion --fork local"
+    severity_hint: medium
+    source: "internal"
+
+  - id: lending.realloc_state_corruption
+    category: dos
+    description: "realloc sem zero-init corrompe estado da obligation/reserve"
+    applies_when: ["has_bytecode"]
+    preconditions: ["elf_present", "account_executable"]
+    test_strategy: "synthetic_fork"
+    handler: "defi_recon/exploits/lending_cdp/realloc_state_corruption.py"
+    command: "python -m defi_recon.exploits.run --scenario lending.realloc_state_corruption --fork local"
+    severity_hint: high
+    source: "internal"

@@ -77,7 +77,19 @@
       <div id="setupGhost" class="setup-ghost" aria-hidden="true" hidden>Aguardando alvo para iniciar o scan.</div>
 
       <div id="contextBar" class="context-bar" hidden>
-        <div class="context-copy"><strong id="contextProgram"></strong><span id="contextMeta"></span></div>
+        <div class="context-copy">
+          <span class="context-identity">
+            <span class="solana-mark" aria-label="Solana" title="Solana">
+              <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+                <path d="M8.2 10.1a2 2 0 0 1 1.5-.7h13.6a1.2 1.2 0 0 1 .9 2l-2 2.1a2 2 0 0 1-1.5.7H7.1a1.2 1.2 0 0 1-.9-2l2-2.1Z" />
+                <path d="M8.2 16.2a2 2 0 0 1 1.5-.7h13.6a1.2 1.2 0 0 1 .9 2l-2 2.1a2 2 0 0 1-1.5.7H7.1a1.2 1.2 0 0 1-.9-2l2-2.1Z" />
+                <path d="M8.2 22.3a2 2 0 0 1 1.5-.7h13.6a1.2 1.2 0 0 1 .9 2l-2 2.1a2 2 0 0 1-1.5.7H7.1a1.2 1.2 0 0 1-.9-2l2-2.1Z" />
+              </svg>
+            </span>
+            <strong id="contextProgram"></strong>
+          </span>
+          <span id="contextMeta"></span>
+        </div>
         <button id="contextNewAnalysis" class="secondary-button" type="button">Nova análise</button>
       </div>
 
@@ -85,8 +97,19 @@
         <div id="stageRail" class="stage-dots"></div>
         <div class="runtime-progress">
           <span id="progressStageLabel">Aguardando eventos</span>
-          <span id="progressCounter">Etapa 1 de 6</span>
+          <span class="runtime-progress-actions">
+            <span id="progressCounter">Etapa 1 de 6</span>
+            <button id="proofButton" class="secondary-button compact-button" type="button" hidden>Ver comprovante do fork</button>
+          </span>
         </div>
+
+        <section id="techniqueSummary" class="technique-summary" hidden aria-live="polite">
+          <div class="technique-summary-heading">
+            <span class="section-label">TÉCNICAS AVALIADAS</span>
+            <span id="techniqueSummaryCount">0 técnicas</span>
+          </div>
+          <div id="techniqueSummaryList" class="technique-summary-list"></div>
+        </section>
 
         <div id="errorBanner" class="error-banner" hidden>
           <strong>The runtime hit an error.</strong>
@@ -94,34 +117,23 @@
           <button id="retryButton" class="retry-button" type="button">Retry</button>
         </div>
 
-        <details id="logsDetails" class="logs-panel" open>
-          <summary>Scan logs <span id="logCount">0 events</span></summary>
-          <div id="progressOutput" class="progress-feed" role="log" aria-live="polite" aria-atomic="false"></div>
-        </details>
+      </section>
 
-        <section id="findingReport" class="finding-report" hidden>
-          <div class="report-heading">
-            <div>
-              <span class="overline">FINDING REPORT</span>
-              <h3>Structured reading</h3>
-            </div>
-            <span id="findingState" class="status-pill"></span>
+      <div id="forkProofOverlay" class="proof-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="proofTitle">
+        <section class="proof-dialog">
+          <div class="proof-heading">
+            <div><span class="section-label">COMPROVANTE</span><h2 id="proofTitle">Comprovante do fork</h2></div>
+            <button id="proofClose" class="secondary-button compact-button" type="button">Fechar</button>
           </div>
-          <div id="findingMetrics" class="metric-grid"></div>
-          <div class="report-section">
-            <span class="section-label">EVIDENCE</span>
-            <div id="evidenceGrid" class="evidence-grid"></div>
-          </div>
-          <div id="blockingBox" class="blocking-box" hidden>
-            <span class="section-label">BLOCKING REASONS</span>
-            <div id="blockingReasons" class="reason-list"></div>
-          </div>
-          <div class="report-actions">
-            <button id="exportButton" class="secondary-button" type="button">Export JSONL</button>
-            <button id="reportNewAnalysis" class="primary-button compact-button" type="button">New analysis</button>
+          <p id="proofEnvironment" class="proof-muted"></p>
+          <div id="proofTotals" class="proof-totals"></div>
+          <div id="proofTechniques" class="proof-techniques"></div>
+          <div class="proof-actions">
+            <button id="proofExport" class="primary-button" type="button">Exportar JSON técnico</button>
+            <button id="proofCloseBottom" class="secondary-button" type="button">Fechar</button>
           </div>
         </section>
-      </section>
+      </div>
     </section>
 
     <footer class="site-footer">

@@ -1,0 +1,155 @@
+version: 1
+architecture: token_contract
+techniques:
+  - id: token.unknown_instruction_fallback
+    category: fallback
+    description: Unknown instruction or bytecode path may expose an unmodeled state transition.
+    applies_when: {always: true}
+    preconditions: [bytecode_elf]
+    test_strategy: Enumerate reachable instruction boundaries from static evidence; require a concrete decoder before execution.
+    severity_hint: high
+    source: catalog
+  - id: token.account_signer_owner_writable
+    category: account_validation
+    description: Missing signer, owner, or writable checks may permit substitution or unauthorized state mutation.
+    applies_when: {always: true}
+    preconditions: [bytecode_elf, program_account]
+    test_strategy: Mutate signer, owner, and writable flags independently in a fork scenario and compare rejection and state diffs.
+    severity_hint: high
+    source: catalog
+  - id: token.account_substitution
+    category: account_validation
+    description: An instruction may accept a valid-shaped account owned by the wrong program or role.
+    applies_when: {always: true}
+    preconditions: [bytecode_elf, program_account]
+    test_strategy: Substitute same-layout accounts with mismatched owners and assert the program rejects them.
+    severity_hint: high
+    source: catalog
+  - id: token.pda_seed_collision
+    category: pda_seeds
+    description: Ambiguous seeds or missing bump validation may allow a colliding PDA or authority account.
+    applies_when: {always: true}
+    preconditions: [bytecode_elf]
+    test_strategy: Recompute candidate PDA seeds from decoded instructions; execute only when seeds and accounts are concretely resolved.
+    severity_hint: high
+    source: catalog
+  - id: token.overflow_underflow
+    category: arithmetic
+    description: Supply, balance, fee, or rate arithmetic may overflow, underflow, or truncate.
+    applies_when: {always: true}
+    preconditions: [bytecode_elf]
+    test_strategy: Boundary values around integer widths and checked-operation branches; require observed invariant violation.
+    severity_hint: high
+    source: catalog
+  - id: token.precision_rounding
+    category: arithmetic
+    description: Decimal conversion or rounding may create value leakage between mint, burn, transfer, or redeem paths.
+    applies_when: {always: true}
+    preconditions: [bytecode_elf]
+    test_strategy: Differential fixed-point inputs at precision boundaries with before/after supply and balance accounting.
+    severity_hint: medium
+    source: catalog
+  - id: token.fee_manipulation
+    category: fees
+    description: Fee basis, recipient, exemption, or rounding logic may be manipulated.
+    applies_when: {surfaces_any: [fees, fee, transfer_fee, tax]}
+    preconditions: [bytecode_elf]
+    test_strategy: Vary fee payer, recipient, amount, and authority state; reconcile debits, credits, and fee vault deltas.
+    severity_hint: high
+    source: catalog
+  - id: token.oracle_price_manipulation
+    category: oracle_pricing
+    description: Price freshness, source selection, or confidence checks may permit a stale or manipulated valuation.
+    applies_when: {surfaces_any: [oracle_pricing, oracle, price_sources, collateral]}
+    preconditions: [bytecode_elf]
+    test_strategy: Replay stale, divergent, and low-confidence price observations and verify atomic valuation invariants.
+    severity_hint: critical
+    source: catalog
+  - id: token.upgrade_authority
+    category: upgradeability
+    description: Upgrade authority or loader state may permit an unauthorized implementation change.
+    applies_when: {always: true}
+    preconditions: [bytecode_elf, program_account]
+    test_strategy: Inspect loader owner and authority; no upgrade scenario is executable without a verified authority binding.
+    severity_hint: critical
+    source: catalog
+  - id: token.reinitialization
+    category: initialization
+    description: Initialization or reinitialization may reset authority, supply, or configuration after deployment.
+    applies_when: {always: true}
+    preconditions: [bytecode_elf]
+    test_strategy: Call initialization-shaped paths against initialized state only with a concrete instruction decoder and state snapshot.
+    severity_hint: critical
+    source: catalog
+  - id: token.cpi_authority_confusion
+    category: cpi
+    description: Cross-program invocations may forward an incorrect authority, signer seed, or account owner.
+    applies_when: {always: true}
+    preconditions: [bytecode_elf]
+    test_strategy: Trace CPI metas and signer seeds; substitute downstream authorities and require downstream rejection or invariant proof.
+    severity_hint: high
+    source: catalog
+  - id: token.reentrancy_state_order
+    category: state_machine
+    description: State may be updated after an external CPI or callback, enabling repeated or interleaved effects.
+    applies_when: {always: true}
+    preconditions: [bytecode_elf]
+    test_strategy: Execute nested CPI ordering only when a traceable CPI path exists; compare state before and after each boundary.
+    severity_hint: high
+    source: catalog
+  - id: token.dos_compute_accounts
+    category: denial_of_service
+    description: Unbounded account lists, loops, or expensive validation may make a valid operation unexecutable.
+    applies_when: {always: true}
+    preconditions: [bytecode_elf]
+    test_strategy: Increase account and input cardinality under validator compute limits and record deterministic failure thresholds.
+    severity_hint: medium
+    source: catalog
+  - id: token.mint_authority
+    category: mint_controls
+    description: Mint authority checks may allow unauthorized supply creation or authority replacement.
+    applies_when: {surfaces_any: [minting, mint, authority, supply]}
+    preconditions: [bytecode_elf]
+    test_strategy: Attempt mint and authority rotation with wrong signer, wrong owner, and stale authority state.
+    severity_hint: critical
+    source: catalog
+  - id: token.burn_authority
+    category: burn_controls
+    description: Burn paths may destroy another holder's balance or bypass allowance/authority constraints.
+    applies_when: {surfaces_any: [burning, burn, supply]}
+    preconditions: [bytecode_elf]
+    test_strategy: Test owner, delegate, and unrelated signer burn attempts with exact balance conservation checks.
+    severity_hint: high
+    source: catalog
+  - id: token.freeze_thaw_authority
+    category: freeze_controls
+    description: Freeze, thaw, pause, or blacklist controls may be bypassed or applied to unintended accounts.
+    applies_when: {surfaces_any: [freeze_pause, freeze, pause, blacklist]}
+    preconditions: [bytecode_elf]
+    test_strategy: Exercise state transitions for authorized and unauthorized actors and verify transfer/mint behavior.
+    severity_hint: high
+    source: catalog
+  - id: token.close_rent_reclaim
+    category: account_lifecycle
+    description: Close or rent reclamation may release funds to an incorrect recipient or leave reusable state.
+    applies_when: {always: true}
+    preconditions: [bytecode_elf]
+    test_strategy: Close only fully resolved accounts and reconcile lamports, owner, discriminator, and replay behavior.
+    severity_hint: medium
+    source: catalog
+  - id: token.admin_authorization
+    category: administrative_permissions
+    description: Administrative setters may lack role separation, timelocks, or signer constraints.
+    applies_when: {surfaces_any: [authority, admin, upgrades, pause, fees]}
+    preconditions: [bytecode_elf]
+    test_strategy: Enumerate admin-shaped static paths and test unauthorized, stale, and substituted authority accounts.
+    severity_hint: critical
+    source: catalog
+  - id: token.flash_atomicity
+    category: atomicity
+    description: Temporary liquidity or same-transaction state may bypass supply, fee, or price invariants.
+    applies_when: {surfaces_any: [flash_liquidity, oracle_pricing, fees, collateral]}
+    preconditions: [bytecode_elf]
+    test_strategy: Run a fork-local atomic sequence only after instruction, account, and invariant bindings are verified.
+    severity_hint: critical
+    source: catalog
