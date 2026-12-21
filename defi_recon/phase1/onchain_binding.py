@@ -536,7 +536,18 @@ def _build_process_env(env: dict[str, str], cargo: str, cargo_build_sbf: str) ->
     process_env.setdefault("XDG_CACHE_HOME", "/home/app/.cache")
     process_env.setdefault("SOLANA_ROOT", "/opt/solana")
     process_env.setdefault("SOLANA_PLATFORM_TOOLS_DIR", "/home/app/.cache/solana")
-    process_env.setdefault("HOME", "/home/app")
+    image_tools = "/opt/solana-platform-tools/v1.52/platform-tools"
+    if os.path.isdir(image_tools):
+        process_env["SOLANA_PLATFORM_TOOLS_DIR"] = image_tools
+        process_env["HOME"] = "/tmp/verifier-home"
+        process_env["CARGO_HOME"] = "/tmp/verifier-home/.cargo"
+        process_env["RUSTUP_HOME"] = "/tmp/verifier-home/.rustup"
+        process_env["XDG_CACHE_HOME"] = "/tmp/verifier-home/.cache"
+        for directory in (process_env["HOME"], process_env["CARGO_HOME"],
+                          process_env["RUSTUP_HOME"], process_env["XDG_CACHE_HOME"]):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+    else:
+        process_env.setdefault("HOME", "/home/app")
     platform_rust_bin = _platform_tools_rust_bin(process_env)
     if platform_rust_bin:
         # Avoid the image's rustup proxy: its RUSTUP_HOME is intentionally
@@ -662,8 +673,10 @@ def _local_reproducible_build(program_id: str, repo_url: str,
         # network installer.  The standalone platform-tools Cargo/Rust pair
         # also avoids rustup creating links below the root-owned image path.
         sbf_sdk = _sbf_sdk_path(build_env)
+        if os.path.isdir(build_env.get("SOLANA_PLATFORM_TOOLS_DIR", "")):
+            command[1:1] = ["--skip-tools-install", "--no-rustup-override"]
         if sbf_sdk:
-            command[1:1] = ["--skip-tools-install", "--no-rustup-override", "--sbf-sdk", sbf_sdk]
+            command[1:1] += ["--sbf-sdk", sbf_sdk]
         try:
             built = subprocess.run(command, cwd=repo_dir, env=build_env,
                                    capture_output=True, text=True,
